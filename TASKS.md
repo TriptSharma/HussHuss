@@ -34,8 +34,8 @@ These spikes are throwaway scripts, not app code.
 
 ## M2: Spawn test with three sub-agents
 
-- [ ] **T15** Control socket and MCP server added to agents with `--mcp-config`. Minimal tools: `spawn_agent`, `wait_for_agent`, `list_agents`. Results are delivered to the parent. _Needs: T11_
-- [ ] **T16** Spawn test: the main agent splits a small job into three parts. Three sub-agents run at the same time in their own tmux windows, and all three results come back. Record the outcome here. _Needs: T15_
+- [x] **T15** Control socket and MCP server added to agents with `--mcp-config`. Minimal tools: `spawn_agent`, `wait_for_agent`, `list_agents`. Results are delivered to the parent. _Needs: T11_ _Done 2026-12-04: `control.sock` (0600) beside `ui.sock`, one `{token, tool, args}` call per connection, callers known by token hash. The MCP shim (`src/mcp/`, no SDK) reaches Claude Code through `--mcp-config` + `--allowedTools mcp__husshuss`, with the token inherited from the env. Results go to `wait_for_agent`, or else to the parent as a `system` message, held until the parent's turn ends. Sub-agents are indented under their parent in the sidebar. Shortcut: sub-agents share the parent's folder until T22. Report: `reports/T15-T16.md`._
+- [x] **T16** Spawn test: the main agent splits a small job into three parts. Three sub-agents run at the same time in their own tmux windows, and all three results come back. Record the outcome here. _Needs: T15_ _Done 2026-12-04 with real Claude Code: the lead spawned `sum-1-100`, `fib-10` and `vowels` (tmux windows @9–@11), and they ran at the same time. It then waited on each and got 5050, 55 and 5, all correct. The in-app run found results delivered twice when a sub-agent finished before `wait_for_agent`; this is fixed and covered by a test. Report: `reports/T15-T16.md`._
 
 ## M3: Codex adapter
 
@@ -44,7 +44,7 @@ These spikes are throwaway scripts, not app code.
 
 ## M4: Persistence and reattach
 
-- [x] **T19** SQLite store (Node's built-in `node:sqlite` preferred, so the app ships no native modules), holding projects, sessions, agents, conversations, messages, requests, tasks and fork lineage. Migrations and tests. _Needs: T08_ _Done 2026-12-04: `src/agentd/store.ts` on `node:sqlite` (no native module), `husshuss.db` beside the UI socket, migrations by `PRAGMA user_version`. agentd records every launch and event there and serves backlogs from it; tokens are stored only as sha256. `report`, `merge` and `permission_rule` come with T26–T28. Report: `reports/T19.md`._
+- [x] **T19** SQLite store (Node's built-in `node:sqlite` preferred, so the app ships no native modules), holding projects, sessions, agents, conversations, messages, requests, tasks and fork lineage. Migrations and tests. _Needs: T08_ _Done 2026-12-04: `src/agentd/store.ts` on `node:sqlite` (no native module), `husshuss.db` beside the UI socket, migrations by `PRAGMA user_version`. agentd records every launch and event there and serves backlogs from it; tokens are stored only as sha256. `report`, `merge` and `permission_rule` come with T26–T28. Report: `reports/T19.md`. Commit 8c70b81._
 - [ ] **T20** Reattach on launch: find the running agents on the app's tmux server, reconnect their event streams and rebuild the UI. Quitting the app leaves agents running. _Needs: T11, T19_
 - [ ] **T21** Resume after a reboot: history loads from the store, and `resume` starts a new process for the stored session. _Needs: T20_
 

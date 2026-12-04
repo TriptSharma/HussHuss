@@ -1,0 +1,70 @@
+import { connect } from 'node:net'
+import { createInterface } from 'node:readline'
+import { APP_NAME } from '../core/identity'
+import { type ControlCall, type ControlReply, MCP_SERVER, TOOLS } from '../core/control-protocol'
+
+// A stdio MCP server (JSON-RPC, one message per line) that forwards tool calls to agentd's control
+// socket. No SDK: the CLIs need only initialize, tools/list, tools/call and ping (spike T04).
+
+interface RpcMessage {
+  jsonrpc: '2.0'
+  id?: number | string
+  method?: string
+  params?: { protocolVersion?: string; name?: string; arguments?: Record<string, unknown> }
+}
+
+/** Answers one JSON-RPC message; undefined for notifications. `call` runs a tool through agentd. */
+export async function answer(message: RpcMessage, call: (tool: string, args: Record<string, unknown>) => Promise<ControlReply>): Promise<object | undefined> {
+  if (message.id === undefined) return undefined // a notification
+  const reply = (result: object) => ({ jsonrpc: '2.0', id: message.id, result })
+  switch (message.method) {
+    case 'initialize':
+      return reply({
+        protocolVersion: message.params?.protocolVersion ?? '2025-06-18',
+        capabilities: { tools: {} },
+        serverInfo: { name: MCP_SERVER, title: APP_NAME, version: '0.1.0' },
+      })
+    case 'tools/list':
+      return reply({ tools: TOOLS })
+    case 'tools/call': {
+      const { text, isError } = await call(message.params?.name ?? '', message.params?.arguments ?? {}).catch((error: unknown) => ({
+        text: `${APP_NAME} is not reachable: ${error instanceof Error ? error.message : String(error)}`,
+        isError: true,
+      }))
+      return reply({ content: [{ type: 'text', text }], isError: isError ?? false })
+    }
+    case 'ping':
+      return reply({})
+    default:
+      // Both CLIs try newer methods first (server/discover) and fall back on this error (spike T04).
+      return { jsonrpc: '2.0', id: message.id, error: { code: -32601, message: `unknown method ${message.method}` } }
+  }
+}
+
+/** One call over the control socket: write the call, read the one-line reply. */
+export function callControl(socket: string, call: ControlCall): Promise<ControlReply> {
+  return new Promise((resolve, reject) => {
+    const connection = connect(socket)
+    connection.once('error', reject)
+    connection.once('connect', () => connection.write(JSON.stringify(call) + '\n'))
+    createInterface({ input: connection }).once('line', (line) => {
+      connection.end()
+      resolve(JSON.parse(line) as ControlReply)
+    })
+    connection.once('close', () => reject(new Error('agentd closed the connection')))
+  })
+}
+
+/** Serves MCP on `input`/`output` until input ends. Calls run concurrently; replies carry their ids. */
+export function serve(input: NodeJS.ReadableStream, output: NodeJS.WritableStream, call: (tool: string, args: Record<string, unknown>) => Promise<ControlReply>): void {
+  createInterface({ input }).on('line', (line) => {
+    if (!line.trim()) return
+    let message: RpcMessage
+    try {
+      message = JSON.parse(line) as RpcMessage
+    } catch {
+      return void output.write(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }) + '\n')
+    }
+    void answer(message, call).then((reply) => reply && output.write(JSON.stringify(reply) + '\n'))
+  })
+}

@@ -10,6 +10,8 @@ export interface AgentInfo {
   workingDirectory: string
   status: AgentStatus
   capabilities: Capability[]
+  /** The agent that started this one with `spawn_agent`. */
+  parent?: string
   /** Set when the agent runs in tmux: the command that opens its window in a terminal. The raw terminal view needs it too. */
   attachCommand?: string
 }

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import type { AgentKind, AgentStatus } from '../core/agent/interface'
 import type { AgentInfo } from '../preload/api'
+import { agentTree } from './agent-tree'
 import { ChatItem } from './ChatItem'
 import { RequestCard } from './RequestCard'
 import { TerminalView } from './TerminalView'
@@ -36,8 +37,14 @@ export function App() {
     <div className="app">
       <aside className="sidebar">
         <nav className="chats">
-          {agents.map((a) => (
-            <button key={a.id} type="button" className={a.id === selected ? 'chat-link selected' : 'chat-link'} onClick={() => setSelected(a.id)}>
+          {agentTree(agents).map(({ agent: a, depth }) => (
+            <button
+              key={a.id}
+              type="button"
+              className={a.id === selected ? 'chat-link selected' : 'chat-link'}
+              style={{ paddingLeft: 8 + depth * 16 }}
+              onClick={() => setSelected(a.id)}
+            >
               <span className={`dot ${a.status}`} role="img" aria-label={STATUS_LABEL[a.status]} />
               <span className="name">{a.name}</span>
             </button>

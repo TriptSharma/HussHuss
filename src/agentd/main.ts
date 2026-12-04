@@ -21,11 +21,12 @@ const socket = values.socket ?? uiSocketPath()
 // The store sits beside the socket, so a test agentd with its own socket also has its own store.
 mkdirSync(dirname(socket), { recursive: true, mode: 0o700 })
 const store = Store.open(join(dirname(socket), 'husshuss.db'))
+const control = join(dirname(socket), 'control.sock')
 const quit = () => void agentd.close().then(() => (store.close(), process.exit(0)))
 
 const agentd = new Agentd({
   adapters: {
-    'claude-code': tmux && locateClaude() ? new ClaudeCodeAdapter({ tmux, script: runner }) : undefined,
+    'claude-code': tmux && locateClaude() ? new ClaudeCodeAdapter({ tmux, script: runner, mcp: { script: join(__dirname, 'mcp.js'), socket: control } }) : undefined,
     fake: new FakeAgentAdapter(),
   },
   stamp: String(statSync(__filename).mtimeMs),
@@ -34,7 +35,7 @@ const agentd = new Agentd({
   tmux,
 })
 
-agentd.listen(socket).then(
+agentd.listen(socket, control).then(
   () => console.log(`agentd ${process.pid} listening`),
   (error: unknown) => {
     console.error(String(error))

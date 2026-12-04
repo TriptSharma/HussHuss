@@ -9,6 +9,7 @@ import { UiClient } from '../core/ui-client'
 import type { AgentInfo, Entry } from '../core/ui-protocol'
 import { tempDir, waitUntil } from '../test/helpers'
 import { Agentd } from './daemon'
+import { callControl } from '../mcp/server'
 import { Store } from './store'
 
 describe('Agentd', () => {
@@ -95,6 +96,70 @@ describe('Agentd', () => {
     await agentd.close()
     client.close()
     await tmux.kill()
+    await dir.remove()
+  })
+
+  it('gives agents spawn_agent, wait_for_agent and list_agents over the control socket', async () => {
+    const dir = await tempDir('agentd control')
+    const tokens = new Map<string, string>() // agent name → its control token
+    class TokenFake extends FakeAgentAdapter {
+      override launch(config: LaunchConfig): Promise<AgentSession> {
+        tokens.set(config.name, config.agentToken)
+        return super.launch(config)
+      }
+    }
+    const agentd = new Agentd({ adapters: { fake: new TokenFake() }, stamp: 's', onQuit: () => undefined, store: Store.open(':memory:') })
+    await agentd.listen(join(dir.path, 'ui.sock'), join(dir.path, 'control.sock'))
+    const control = (token: string, tool: string, args: Record<string, unknown> = {}) => callControl(join(dir.path, 'control.sock'), { token, tool, args })
+    const lists: AgentInfo[][] = []
+    const entries: Entry[] = []
+    const client = await UiClient.connect(join(dir.path, 'ui.sock'), {
+      agents: (a) => lists.push(a),
+      backlog: () => undefined,
+      entry: (_, e) => entries.push(e),
+      closed: () => undefined,
+    })
+    const lead = (await client.call({ type: 'launch', kind: 'fake', name: 'lead', workingDirectory: dir.path })) as AgentInfo
+    await client.call({ type: 'watch', agent: lead.id })
+    const token = tokens.get('lead')!
+
+    expect(await control('forged', 'list_agents')).toEqual({ text: 'unknown agent token', isError: true })
+    expect(await control(token, 'list_agents')).toEqual({ text: 'You have no sub-agents.' })
+    expect(await control(token, 'spawn_agent', {})).toMatchObject({ isError: true })
+    expect(await control(token, 'no_such_tool')).toMatchObject({ isError: true })
+
+    const spawned = await control(token, 'spawn_agent', { task: 'reply first result', name: 'kid' })
+    const kid = /agent_id ([\w-]+)/.exec(spawned.text)![1]!
+    expect(lists.at(-1)).toContainEqual(expect.objectContaining({ id: kid, name: 'kid', parent: lead.id }))
+    expect(await control(token, 'wait_for_agent', { agent_id: kid })).toEqual({ text: 'first result' })
+    expect(await control(token, 'wait_for_agent', { agent_id: kid })).toEqual({ text: 'first result' }) // already finished
+    expect(JSON.parse((await control(token, 'list_agents')).text)).toEqual([{ agent_id: kid, name: 'kid', kind: 'fake', status: 'idle', parent_id: lead.id }])
+    // Only descendants are reachable: the child can't wait on its parent.
+    expect(await control(tokens.get('kid')!, 'wait_for_agent', { agent_id: lead.id })).toMatchObject({ isError: true })
+
+    // Nobody waiting: the result reaches the parent as a message.
+    await control(token, 'spawn_agent', { task: 'reply second result' })
+    const delivered = (e: Entry) => e.event.type === 'userMessage' && e.event.message.author === 'system' && e.event.message.text.includes('second result')
+    await waitUntil('result message to the parent', () => entries.some(delivered))
+    expect(tokens.has('lead-2')).toBe(true) // the default name
+
+    // Mid-turn, results wait for the turn to end, and one picked up by wait_for_agent isn't sent again.
+    await client.call({ type: 'send', agent: lead.id, text: 'question' })
+    await waitUntil('lead asks', () => lists.at(-1)?.find((a) => a.id === lead.id)?.status === 'waitingInput')
+    const spawn = async (task: string) => /agent_id ([\w-]+)/.exec((await control(token, 'spawn_agent', { task })).text)![1]!
+    const [alpha, beta] = [await spawn('reply alpha'), await spawn('reply beta')]
+    await waitUntil('both finish', () => [alpha, beta].every((id) => lists.at(-1)?.find((a) => a.id === id)?.status === 'idle'))
+    expect(await control(token, 'wait_for_agent', { agent_id: alpha })).toEqual({ text: 'alpha' })
+    expect(entries.some((e) => e.event.type === 'userMessage' && e.event.message.text.includes('beta'))).toBe(false)
+    const question = [...entries].reverse().find((e) => e.event.type === 'request')!.event as { request: UserRequest }
+    await client.call({ type: 'respond', agent: lead.id, request: question.request.id, answer: { type: 'answers', answers: ['red'] } })
+    const system = (e: Entry) => e.event.type === 'userMessage' && e.event.message.author === 'system' && e.event.message.text.includes('beta')
+    await waitUntil('held result after the turn', () => entries.some(system))
+    expect(entries.some((e) => e.event.type === 'userMessage' && e.event.message.text.includes('alpha'))).toBe(false)
+
+    await agentd.stopAll()
+    await agentd.close()
+    client.close()
     await dir.remove()
   })
 })

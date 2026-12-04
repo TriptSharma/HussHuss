@@ -1,0 +1,54 @@
+// The control protocol between the MCP shim inside an agent's CLI and agentd (DESIGN.md §7): one JSON
+// object per line over control.sock, one call per connection. The shim sends its agent's token with
+// every call; agentd knows the caller only by that token.
+
+export interface ControlCall {
+  token: string
+  tool: string
+  args: Record<string, unknown>
+}
+
+export interface ControlReply {
+  text: string
+  isError?: boolean
+}
+
+/** The MCP server name: tools appear to the CLI as `mcp__husshuss__<tool>`. */
+export const MCP_SERVER = 'husshuss'
+
+/** The env var that tells the shim where the control socket is. */
+export const CONTROL_SOCKET_ENV = 'HUSSHUSS_CONTROL'
+
+export const TOOLS = [
+  {
+    name: 'spawn_agent',
+    description:
+      'Start a sub-agent on a task, in its own terminal window, running at the same time as you. Returns its agent id at once. ' +
+      'Its result comes back when it finishes: from wait_for_agent, or as a message to you if you are not waiting.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task: { type: 'string', description: 'Everything the sub-agent needs: it sees nothing of this conversation.' },
+        name: { type: 'string', description: 'A short name for it, shown in the app.' },
+      },
+      required: ['task'],
+    },
+  },
+  {
+    name: 'wait_for_agent',
+    description: "Wait until one of your sub-agents finishes its task, and get its result. Returns early with a note if it's still running at the timeout.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agent_id: { type: 'string' },
+        timeout_seconds: { type: 'number', description: 'How long to wait; default 600, at most 1800.' },
+      },
+      required: ['agent_id'],
+    },
+  },
+  {
+    name: 'list_agents',
+    description: 'List your sub-agents and theirs, with their status.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+] as const

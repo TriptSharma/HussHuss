@@ -96,6 +96,8 @@ export interface NewAgent {
   tmuxWindow?: string
   sessionRef: SessionRef
   token: string
+  /** Set for a sub-agent: it joins its parent's session, one level deeper. */
+  parentID?: string
 }
 
 export class Store {
@@ -121,24 +123,34 @@ export class Store {
     this.db.close()
   }
 
-  /** Records a newly launched main agent: its project (found by path), a session, the agent and its conversation. */
+  /** Records a newly launched agent and its conversation. A main agent also gets its project (found by path) and a new session. */
   addAgent(agent: NewAgent): void {
     const now = Date.now()
     this.transaction(() => {
-      this.db
-        .prepare('INSERT INTO project (id, path, name, is_git) VALUES (?, ?, ?, ?) ON CONFLICT (path) DO NOTHING')
-        .run(randomUUID(), agent.workingDirectory, basename(agent.workingDirectory), existsSync(join(agent.workingDirectory, '.git')) ? 1 : 0)
-      const { id: project } = this.db.prepare('SELECT id FROM project WHERE path = ?').get(agent.workingDirectory) as { id: string }
-      const session = randomUUID()
-      this.db.prepare('INSERT INTO session (id, project_id, main_agent_id, created_at) VALUES (?, ?, ?, ?)').run(session, project, agent.id, now)
+      let session: string
+      let depth = 0
+      if (agent.parentID) {
+        const parent = this.db.prepare('SELECT session_id, depth FROM agent WHERE id = ?').get(agent.parentID) as { session_id: string; depth: number }
+        session = parent.session_id
+        depth = parent.depth + 1
+      } else {
+        this.db
+          .prepare('INSERT INTO project (id, path, name, is_git) VALUES (?, ?, ?, ?) ON CONFLICT (path) DO NOTHING')
+          .run(randomUUID(), agent.workingDirectory, basename(agent.workingDirectory), existsSync(join(agent.workingDirectory, '.git')) ? 1 : 0)
+        const { id: project } = this.db.prepare('SELECT id FROM project WHERE path = ?').get(agent.workingDirectory) as { id: string }
+        session = randomUUID()
+        this.db.prepare('INSERT INTO session (id, project_id, main_agent_id, created_at) VALUES (?, ?, ?, ?)').run(session, project, agent.id, now)
+      }
       this.db
         .prepare(
-          `INSERT INTO agent (id, session_id, kind, name, status, writes, tmux_window, cli_session_ref, token_hash, created_at)
-           VALUES (?, ?, ?, ?, 'idle', ?, ?, ?, ?, ?)`,
+          `INSERT INTO agent (id, session_id, parent_id, depth, kind, name, status, writes, tmux_window, cli_session_ref, token_hash, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?, ?, ?)`,
         )
         .run(
           agent.id,
           session,
+          agent.parentID ?? null,
+          depth,
           agent.kind,
           agent.name,
           agent.readOnly ? 0 : 1,

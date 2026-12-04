@@ -1,9 +1,10 @@
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { chmod, mkdir, rm } from 'node:fs/promises'
 import { type Server, type Socket, connect, createServer } from 'node:net'
 import { dirname } from 'node:path'
 import { createInterface } from 'node:readline'
-import { type AgentAdapter, type AgentKind, type AgentSession, type Answer, AgentError, AgentStatusTracker } from '../core/agent/interface'
+import { type AgentAdapter, type AgentEvent, type AgentKind, type AgentSession, type Answer, AgentError, AgentStatusTracker } from '../core/agent/interface'
+import type { ControlCall, ControlReply } from '../core/control-protocol'
 import { PaneView } from '../core/tmux/pane-view'
 import { TmuxServer } from '../core/tmux/server'
 import type { AgentInfo, Entry, UiPush, UiRequest } from '../core/ui-protocol'
@@ -17,7 +18,21 @@ interface Agent {
   answers: Map<string, Answer>
   /** The agent's tmux window id, when it runs in tmux. */
   window?: string
+  /** The agent that spawned this one through `spawn_agent`. */
+  parent?: Agent
+  /** Text of each agent message in the running turn, by message id: the turn's result is the last one. */
+  turnText: Map<string, string>
+  /** How its last turn ended, for `wait_for_agent`. */
+  lastResult?: string
+  /** `wait_for_agent` calls waiting for this agent's turn to end. */
+  waiters: Set<(result: string) => void>
+  /** Sub-agent results that came in mid-turn, by sub-agent id: sent as one message when the turn ends,
+   *  unless `wait_for_agent` picks them up first. */
+  unread: Map<string, string>
 }
+
+const hash = (token: string) => createHash('sha256').update(token).digest('hex')
+const isDescendant = (agent: Agent, ancestor: Agent): boolean => !!agent.parent && (agent.parent === ancestor || isDescendant(agent.parent, ancestor))
 
 interface Connection {
   send(push: UiPush): void
@@ -42,7 +57,9 @@ export class Agentd {
   private readonly agents = new Map<string, Agent>()
   private readonly connections = new Set<Connection>()
   private readonly sockets = new Set<Socket>()
-  private server?: Server
+  private readonly servers: Server[] = []
+  /** Agents by the sha256 of their control token. */
+  private readonly byToken = new Map<string, Agent>()
 
   private readonly adapters: AgentdOptions['adapters']
   private readonly stamp: string
@@ -58,20 +75,31 @@ export class Agentd {
     this.tmux = options.tmux
   }
 
-  async listen(path: string): Promise<void> {
-    await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-    if (await answers(path)) throw new Error(`agentd is already running at ${path}`)
-    await rm(path, { force: true }) // a stale socket from an agentd that died
-    const server = createServer((socket) => this.accept(socket))
-    await new Promise<void>((resolve, reject) => server.once('error', reject).listen(path, resolve))
-    await chmod(path, 0o600)
-    this.server = server
+  /** Serves the UI protocol on `path` and, given `control`, the agents' control protocol there (DESIGN.md §7). */
+  async listen(path: string, control?: string): Promise<void> {
+    await this.serve(path, (socket) => this.accept(socket))
+    if (control) await this.serve(control, (socket) => this.acceptControl(socket))
   }
 
   /** Stops listening and drops every client: server.close alone waits for them to hang up. */
   async close(): Promise<void> {
     for (const socket of this.sockets) socket.destroy()
-    await new Promise<void>((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()))
+    await Promise.all(this.servers.map((server) => new Promise((resolve) => server.close(resolve))))
+  }
+
+  private async serve(path: string, accept: (socket: Socket) => void): Promise<void> {
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+    if (await answers(path)) throw new Error(`agentd is already running at ${path}`)
+    await rm(path, { force: true }) // a stale socket from an agentd that died
+    const server = createServer((socket) => {
+      this.sockets.add(socket)
+      socket.on('error', () => undefined) // 'close' follows
+      socket.on('close', () => this.sockets.delete(socket))
+      accept(socket)
+    })
+    await new Promise<void>((resolve, reject) => server.once('error', reject).listen(path, resolve))
+    await chmod(path, 0o600)
+    this.servers.push(server)
   }
 
   /** Stops every agent: for tests and shutdown. */
@@ -82,11 +110,8 @@ export class Agentd {
   private accept(socket: Socket): void {
     const connection: Connection = { send: (push) => void (socket.writable && socket.write(JSON.stringify(push) + '\n')), terminals: new Map() }
     this.connections.add(connection)
-    this.sockets.add(socket)
-    socket.on('error', () => undefined) // 'close' follows
     socket.on('close', () => {
       this.connections.delete(connection)
-      this.sockets.delete(socket)
       for (const view of connection.terminals.values()) void view.close()
       for (const agent of this.agents.values()) agent.watchers.delete(connection)
     })
@@ -106,6 +131,69 @@ export class Agentd {
         },
       )
     })
+  }
+
+  /** One tool call per connection from an agent's MCP shim; the token says which agent is calling. */
+  private acceptControl(socket: Socket): void {
+    createInterface({ input: socket }).once('line', (line) => {
+      const reply = (r: ControlReply) => void (socket.writable && socket.end(JSON.stringify(r) + '\n'))
+      let call: ControlCall
+      try {
+        call = JSON.parse(line) as ControlCall
+      } catch {
+        return reply({ text: 'not a control call', isError: true })
+      }
+      const caller = typeof call.token === 'string' ? this.byToken.get(hash(call.token)) : undefined
+      if (!caller) return reply({ text: 'unknown agent token', isError: true })
+      this.callTool(caller, call.tool, call.args ?? {}).then(
+        (text) => reply({ text }),
+        (error: unknown) => reply({ text: error instanceof Error ? error.message : String(error), isError: true }),
+      )
+    })
+  }
+
+  private async callTool(caller: Agent, tool: string, args: Record<string, unknown>): Promise<string> {
+    switch (tool) {
+      case 'spawn_agent': {
+        const task = typeof args.task === 'string' ? args.task.trim() : ''
+        if (!task) throw new Error('spawn_agent needs a task')
+        const siblings = [...this.agents.values()].filter((a) => a.parent === caller).length
+        const name = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : `${caller.info.name}-${siblings + 1}`
+        // shortcut: sub-agents share the parent's folder until worktrees (T22) give each writer its own.
+        const child = await this.launch(caller.info.kind, name, caller.info.workingDirectory, false, caller)
+        await this.agent(child.id).session.send({ text: task, author: 'parent' })
+        return `Started sub-agent "${name}" with agent_id ${child.id}. Its result comes back when it finishes: call wait_for_agent, or it is sent to you as a message.`
+      }
+      case 'wait_for_agent': {
+        const target = this.agents.get(String(args.agent_id))
+        if (!target || !isDescendant(target, caller)) throw new Error(`no sub-agent ${String(args.agent_id)} of yours`)
+        const seconds = Math.min(Math.max(Number(args.timeout_seconds) || 600, 1), 1800)
+        const finished = target.info.status === 'done' || target.info.status === 'failed' || (target.info.status === 'idle' && target.lastResult !== undefined)
+        if (finished) {
+          if (target.parent === caller) caller.unread.delete(target.info.id)
+          return target.lastResult ?? `${target.info.name} has ended.`
+        }
+        return new Promise((resolve) => {
+          const waiter = (result: string) => (clearTimeout(timer), resolve(result))
+          const timer = setTimeout(() => {
+            target.waiters.delete(waiter)
+            resolve(`${target.info.name} is still working after ${seconds} seconds. Call wait_for_agent again to keep waiting.`)
+          }, seconds * 1000)
+          target.waiters.add(waiter)
+        })
+      }
+      case 'list_agents': {
+        const mine = [...this.agents.values()].filter((agent) => isDescendant(agent, caller))
+        if (mine.length === 0) return 'You have no sub-agents.'
+        return JSON.stringify(
+          mine.map(({ info, parent }) => ({ agent_id: info.id, name: info.name, kind: info.kind, status: info.status, parent_id: parent?.info.id })),
+          null,
+          2,
+        )
+      }
+      default:
+        throw new Error(`unknown tool ${tool}`)
+    }
   }
 
   private async handle(connection: Connection, request: UiRequest): Promise<unknown> {
@@ -174,7 +262,7 @@ export class Agentd {
     return agent
   }
 
-  private async launch(kind: AgentKind, name: string, workingDirectory: string, readOnly: boolean): Promise<AgentInfo> {
+  private async launch(kind: AgentKind, name: string, workingDirectory: string, readOnly: boolean, parent?: Agent): Promise<AgentInfo> {
     const adapter = this.adapters[kind]
     if (!adapter) throw new AgentError('launchFailed', `${kind} is not available`)
     const id = randomUUID()
@@ -183,11 +271,12 @@ export class Agentd {
     const session = await adapter.launch({ agentID: id, name, workingDirectory, readOnly, agentToken: token })
     const { tmux } = this
     const window = tmux && (await tmux.windows()).find((w) => w.agentID === id)?.id
-    const info: AgentInfo = { id, name, kind, workingDirectory, status: 'idle', capabilities: [...adapter.capabilities] }
+    const info: AgentInfo = { id, name, kind, workingDirectory, status: 'idle', capabilities: [...adapter.capabilities], parent: parent?.info.id }
     if (tmux && window) info.attachCommand = `${tmux.tmux.executable} -L ${tmux.tmux.socket} attach -t ${TmuxServer.session}:${window}`
-    this.store.addAgent({ id, kind, name, workingDirectory, readOnly, tmuxWindow: window, sessionRef: session.ref, token })
-    const agent: Agent = { info, session, watchers: new Set(), answers: new Map(), window }
+    this.store.addAgent({ id, kind, name, workingDirectory, readOnly, tmuxWindow: window, sessionRef: session.ref, token, parentID: parent?.info.id })
+    const agent: Agent = { info, session, watchers: new Set(), answers: new Map(), window, parent, turnText: new Map(), waiters: new Set(), unread: new Map() }
     this.agents.set(id, agent)
+    this.byToken.set(hash(token), agent)
     this.broadcastAgents()
     void this.pump(agent)
     return info
@@ -203,6 +292,7 @@ export class Agentd {
         agent.answers.delete(event.id)
       }
       this.store.append(agent.info.id, entry)
+      this.trackResult(agent, event)
       for (const watcher of agent.watchers) watcher.send({ type: 'entry', agent: agent.info.id, entry })
       if (agent.info.status !== entry.status) {
         agent.info.status = entry.status
@@ -210,6 +300,43 @@ export class Agentd {
         this.broadcastAgents()
       }
     }
+  }
+
+  /** Collects each turn's text and hands the result to `wait_for_agent`, or else to the parent as a message. */
+  private trackResult(agent: Agent, event: AgentEvent): void {
+    switch (event.type) {
+      case 'turnStarted':
+        return agent.turnText.clear()
+      case 'textDelta':
+        return void agent.turnText.set(event.id, (agent.turnText.get(event.id) ?? '') + event.text)
+      case 'turnFinished': {
+        const { outcome } = event
+        const text = [...agent.turnText.values()].filter((t) => t.trim()).at(-1) ?? '(no reply)'
+        this.deliver(agent, outcome.type === 'completed' ? text : outcome.type === 'interrupted' ? `Interrupted. Last reply: ${text}` : `Failed: ${outcome.message}`)
+        if (agent.unread.size === 0) return
+        const results = [...agent.unread.values()].join('\n\n')
+        agent.unread.clear()
+        return void agent.session.send({ text: results, author: 'system' }).catch(() => undefined) // it ended meanwhile
+      }
+      case 'ended':
+        // A crash always reaches the parent (DESIGN §8); a stop only answers waiters, so stopping everything wakes no one.
+        if (agent.waiters.size > 0 || event.end.type === 'crashed') this.deliver(agent, event.end.type === 'stopped' ? `${agent.info.name} was stopped.` : `${agent.info.name} crashed: ${event.end.message}`)
+        return
+    }
+  }
+
+  private deliver(agent: Agent, result: string): void {
+    agent.lastResult = result
+    if (agent.waiters.size > 0) {
+      for (const waiter of agent.waiters) waiter(result)
+      return agent.waiters.clear()
+    }
+    const { parent } = agent
+    if (!parent || !isRunning(parent)) return
+    const text = `Sub-agent "${agent.info.name}" (agent_id ${agent.info.id}) finished:\n\n${result}`
+    // Mid-turn the parent may still call wait_for_agent for it: hold it until the turn ends.
+    if (parent.info.status !== 'idle') return void parent.unread.set(agent.info.id, text)
+    parent.session.send({ text, author: 'system' }).catch(() => undefined) // the parent ended meanwhile
   }
 
   private list(): AgentInfo[] {

@@ -3,6 +3,7 @@ import { accessSync, constants, existsSync, readdirSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { CONTROL_SOCKET_ENV, MCP_SERVER } from '../../control-protocol'
 import { SEARCH_PATH } from '../../tmux/tmux'
 import {
   type AgentAdapter,
@@ -51,6 +52,8 @@ export interface ClaudeCodeOptions extends RunnerOptions {
   claude?: string
   /** For launch configs that name no model. */
   defaultModel?: string
+  /** The app's MCP shim and agentd's control socket (DESIGN.md §7); without it agents get no app tools. */
+  mcp?: { script: string; socket: string }
 }
 
 export class ClaudeCodeAdapter implements AgentAdapter {
@@ -89,8 +92,15 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const model = config.model ?? this.options.defaultModel
     if (model) args.push('--model', model)
     if (config.readOnly) args.push('--tools', READ_ONLY_TOOLS)
+    const { mcp } = this.options
+    if (mcp) {
+      // The token is not here: the shim inherits AGENT_TOKEN, and command lines are visible to every user.
+      const server = { command: process.execPath, args: [mcp.script], env: { ELECTRON_RUN_AS_NODE: '1', [CONTROL_SOCKET_ENV]: mcp.socket } }
+      args.push('--mcp-config', JSON.stringify({ mcpServers: { [MCP_SERVER]: server } }), '--allowedTools', `mcp__${MCP_SERVER}`)
+    }
     return startRunner(this.options, { kind: this.kind, id }, this.capabilities, config, [this.claude, ...args], {
       CLAUDE_CODE_ENABLE_ASK_USER_QUESTION_TOOL: '1',
+      MCP_TOOL_TIMEOUT: String(31 * 60 * 1000), // wait_for_agent may wait up to 30 minutes
     })
   }
 }
