@@ -204,14 +204,14 @@ Changes from the v1 sketch, settled while building T10:
 | `session` | id, project_id, main_agent_id, base_branch, session_branch, worktree_path |
 | `agent` | id, session_id, parent_id, kind, name, status, writes, depth, branch, worktree_path, tmux_window, cli_session_ref, token_hash |
 | `conversation` | id, agent_id, forked_from_conversation_id, forked_at_message_id |
-| `message` | id, conversation_id, seq, author (me, agent, parent, system), content_json, created_at |
+| `message` | conversation_id, seq, author (me, agent, parent, system), content_json (one agent event and the answer it carried, as the UI protocol's `Entry`), status (the agent's status after it), created_at |
 | `request` | id, agent_id, kind, payload_json, status (open, answered), answer_json, created_at, answered_at |
 | `task` | id, session_id, title, assignee_agent_id, status (to do, in progress, in review, merged, failed), branch |
 | `report` | id, agent_id, task_id, goal, approach, assumptions_json (each with a verdict), proof_json, submitted_at |
 | `merge` | id, child_agent_id, target_branch, status (pending review, merged, conflict, rejected), reviewer (parent or me), commit_sha |
 | `permission_rule` | id, scope (agent or project), scope_id, pattern, decision. Backs "Always allow". |
 
-The store is the source of truth. tmux holds only running processes, so everything can be rebuilt after a reboot.
+The store is the source of truth. tmux holds only running processes, so everything can be rebuilt after a reboot. The store lives at `~/Library/Application Support/HussHuss/husshuss.db`, beside the UI socket. Migrations are numbered by `PRAGMA user_version`; T19 creates `project`, `session`, `agent`, `conversation`, `message`, `request` and `task`, and the later tables come with the tasks that use them. `request` is keyed by (agent_id, id) because request ids are only unique per agent.
 
 ## 6. Key flows
 

@@ -1,0 +1,75 @@
+import { createHash } from 'node:crypto'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { describe, expect, it } from 'vitest'
+import type { AgentEvent, AgentStatus } from '../core/agent/interface'
+import type { Entry } from '../core/ui-protocol'
+import { tempDir } from '../test/helpers'
+import { Store } from './store'
+
+const entry = (event: AgentEvent, status: AgentStatus = 'running', extra: Partial<Entry> = {}): Entry => ({ event, status, ...extra })
+const agent = (id: string, workingDirectory: string) => ({
+  id,
+  kind: 'claude-code' as const,
+  name: 'worker',
+  workingDirectory,
+  readOnly: false,
+  tmuxWindow: '@3',
+  sessionRef: { kind: 'claude-code' as const, id: `session-${id}` },
+  token: 'secret-token',
+})
+
+describe('Store', () => {
+  it('migrates once, keeps conversations and requests, and survives a reopen', async () => {
+    const dir = await tempDir('store test')
+    const path = join(dir.path, 'husshuss.db')
+    const store = Store.open(path)
+    store.addAgent(agent('a1', dir.path))
+    store.addAgent(agent('a2', dir.path))
+
+    const permission = { id: 'r1', kind: { type: 'permission' as const, tool: 'Write', summary: 'x', inputJSON: '{}' } }
+    const log: Entry[] = [
+      entry({ type: 'userMessage', message: { text: 'hi', author: 'user' } }, 'idle'),
+      entry({ type: 'turnStarted' }),
+      entry({ type: 'request', request: permission }, 'waitingPermission'),
+      entry({ type: 'requestResolved', id: 'r1' }, 'running', { answer: { type: 'allow' } }),
+      entry({ type: 'turnFinished', outcome: { type: 'completed' } }, 'idle'),
+    ]
+    for (const e of log) store.append('a1', e)
+    store.append('a2', entry({ type: 'request', request: permission }, 'waitingPermission')) // same request id, other agent
+    store.append('a2', entry({ type: 'requestResolved', id: 'r1' })) // withdrawn: no answer
+    store.setStatus('a1', 'idle')
+    store.close()
+
+    const reopened = Store.open(path)
+    expect(reopened.entries('a1')).toEqual(log)
+    expect(reopened.entries('nobody')).toEqual([])
+    reopened.close()
+
+    const db = new DatabaseSync(path)
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 1 })
+    expect(db.prepare('SELECT count(*) n FROM project').get()).toEqual({ n: 1 }) // one project for one folder
+    expect(db.prepare('SELECT count(*) n FROM session').get()).toEqual({ n: 2 })
+    expect(db.prepare("SELECT status, token_hash FROM agent WHERE id = 'a1'").get()).toEqual({
+      status: 'idle',
+      token_hash: createHash('sha256').update('secret-token').digest('hex'), // only the hash is kept
+    })
+    expect(db.prepare('SELECT agent_id, status, answer_json FROM request ORDER BY agent_id').all()).toEqual([
+      { agent_id: 'a1', status: 'answered', answer_json: '{"type":"allow"}' },
+      { agent_id: 'a2', status: 'closed', answer_json: null },
+    ])
+    expect(db.prepare("SELECT author FROM message WHERE seq = 1 AND content_json LIKE '%userMessage%'").get()).toEqual({ author: 'me' })
+    db.close()
+    await dir.remove()
+  })
+
+  it('refuses a database from a newer build', async () => {
+    const dir = await tempDir('store test')
+    const path = join(dir.path, 'husshuss.db')
+    const db = new DatabaseSync(path)
+    db.exec('PRAGMA user_version = 99')
+    db.close()
+    expect(() => Store.open(path)).toThrow('newer HussHuss')
+    await dir.remove()
+  })
+})

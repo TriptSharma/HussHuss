@@ -7,12 +7,11 @@ import { type AgentAdapter, type AgentKind, type AgentSession, type Answer, Agen
 import { PaneView } from '../core/tmux/pane-view'
 import { TmuxServer } from '../core/tmux/server'
 import type { AgentInfo, Entry, UiPush, UiRequest } from '../core/ui-protocol'
+import type { Store } from './store'
 
 interface Agent {
   info: AgentInfo
   session: AgentSession
-  /** shortcut: every event in memory until the store (T19) keeps them. */
-  log: Entry[]
   watchers: Set<Connection>
   /** Answers given here, until their `requestResolved` records them. */
   answers: Map<string, Answer>
@@ -28,6 +27,16 @@ interface Connection {
 
 const isRunning = (agent: Agent) => agent.info.status !== 'done' && agent.info.status !== 'failed'
 
+export interface AgentdOptions {
+  adapters: Partial<Record<AgentKind, AgentAdapter>>
+  /** Identifies this build: the app replaces an agentd whose stamp differs. */
+  stamp: string
+  onQuit: () => void
+  store: Store
+  /** The app's tmux server, for raw terminal views; absent without tmux. */
+  tmux?: TmuxServer
+}
+
 /** agentd's core: owns the agents and serves the UI protocol (DESIGN.md §3.1). */
 export class Agentd {
   private readonly agents = new Map<string, Agent>()
@@ -35,14 +44,19 @@ export class Agentd {
   private readonly sockets = new Set<Socket>()
   private server?: Server
 
-  constructor(
-    private readonly adapters: Partial<Record<AgentKind, AgentAdapter>>,
-    /** Identifies this build: the app replaces an agentd whose stamp differs. */
-    private readonly stamp: string,
-    private readonly onQuit: () => void,
-    /** The app's tmux server, for raw terminal views; absent without tmux. */
-    private readonly tmux?: TmuxServer,
-  ) {}
+  private readonly adapters: AgentdOptions['adapters']
+  private readonly stamp: string
+  private readonly onQuit: () => void
+  private readonly store: Store
+  private readonly tmux?: TmuxServer
+
+  constructor(options: AgentdOptions) {
+    this.adapters = options.adapters
+    this.stamp = options.stamp
+    this.onQuit = options.onQuit
+    this.store = options.store
+    this.tmux = options.tmux
+  }
 
   async listen(path: string): Promise<void> {
     await mkdir(dirname(path), { recursive: true, mode: 0o700 })
@@ -119,7 +133,7 @@ export class Agentd {
       case 'watch': {
         const agent = this.agent(request.agent)
         agent.watchers.add(connection)
-        connection.send({ type: 'backlog', agent: request.agent, entries: agent.log })
+        connection.send({ type: 'backlog', agent: request.agent, entries: this.store.entries(request.agent) })
         return
       }
       case 'openTerminal': {
@@ -165,12 +179,14 @@ export class Agentd {
     if (!adapter) throw new AgentError('launchFailed', `${kind} is not available`)
     const id = randomUUID()
     // shortcut: the token is unused until the control socket (T15) checks it.
-    const session = await adapter.launch({ agentID: id, name, workingDirectory, readOnly, agentToken: randomBytes(16).toString('hex') })
+    const token = randomBytes(16).toString('hex')
+    const session = await adapter.launch({ agentID: id, name, workingDirectory, readOnly, agentToken: token })
     const { tmux } = this
     const window = tmux && (await tmux.windows()).find((w) => w.agentID === id)?.id
     const info: AgentInfo = { id, name, kind, workingDirectory, status: 'idle', capabilities: [...adapter.capabilities] }
     if (tmux && window) info.attachCommand = `${tmux.tmux.executable} -L ${tmux.tmux.socket} attach -t ${TmuxServer.session}:${window}`
-    const agent: Agent = { info, session, log: [], watchers: new Set(), answers: new Map(), window }
+    this.store.addAgent({ id, kind, name, workingDirectory, readOnly, tmuxWindow: window, sessionRef: session.ref, token })
+    const agent: Agent = { info, session, watchers: new Set(), answers: new Map(), window }
     this.agents.set(id, agent)
     this.broadcastAgents()
     void this.pump(agent)
@@ -186,10 +202,11 @@ export class Agentd {
         entry.answer = agent.answers.get(event.id)
         agent.answers.delete(event.id)
       }
-      agent.log.push(entry)
+      this.store.append(agent.info.id, entry)
       for (const watcher of agent.watchers) watcher.send({ type: 'entry', agent: agent.info.id, entry })
       if (agent.info.status !== entry.status) {
         agent.info.status = entry.status
+        this.store.setStatus(agent.info.id, entry.status)
         this.broadcastAgents()
       }
     }

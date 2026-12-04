@@ -9,15 +9,16 @@ import { UiClient } from '../core/ui-client'
 import type { AgentInfo, Entry } from '../core/ui-protocol'
 import { tempDir, waitUntil } from '../test/helpers'
 import { Agentd } from './daemon'
+import { Store } from './store'
 
 describe('Agentd', () => {
   it('serves the UI protocol: launch, watch, send, respond, stop, quit', async () => {
     const dir = await tempDir('agentd test')
     const path = join(dir.path, 'ui.sock')
     let quits = 0
-    const agentd = new Agentd({ fake: new FakeAgentAdapter() }, 'stamp-1', () => quits++)
+    const agentd = new Agentd({ adapters: { fake: new FakeAgentAdapter() }, stamp: 'stamp-1', onQuit: () => quits++, store: Store.open(':memory:') })
     await agentd.listen(path)
-    await expect(new Agentd({}, 'other', () => undefined).listen(path)).rejects.toThrow('already running')
+    await expect(new Agentd({ adapters: {}, stamp: 'other', onQuit: () => undefined, store: Store.open(':memory:') }).listen(path)).rejects.toThrow('already running')
 
     const lists: AgentInfo[][] = []
     const entries: Entry[] = []
@@ -65,7 +66,7 @@ describe('Agentd', () => {
         return super.launch(config)
       }
     }
-    const agentd = new Agentd({ fake: new WindowedFake(), 'claude-code': new FakeAgentAdapter() }, 'stamp', () => undefined, tmux)
+    const agentd = new Agentd({ adapters: { fake: new WindowedFake(), 'claude-code': new FakeAgentAdapter() }, stamp: 'stamp', onQuit: () => undefined, store: Store.open(':memory:'), tmux })
     await agentd.listen(join(dir.path, 'ui.sock'))
     let screen = ''
     const client = await UiClient.connect(join(dir.path, 'ui.sock'), {

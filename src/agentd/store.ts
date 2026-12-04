@@ -1,0 +1,205 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import type { AgentKind, AgentStatus, SessionRef } from '../core/agent/interface'
+import type { Entry } from '../core/ui-protocol'
+
+// agentd's store (DESIGN.md §5): SQLite through Node's built-in node:sqlite, so the app ships no
+// native modules. The store is the source of truth; tmux only holds running processes.
+
+/** Each entry runs once, in order, in its own transaction; `PRAGMA user_version` counts those applied. Never edit one that has shipped: add another. */
+const MIGRATIONS = [
+  `
+  CREATE TABLE project (
+    id TEXT PRIMARY KEY,
+    path TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    is_git INTEGER NOT NULL DEFAULT 0,
+    setup_script TEXT,
+    review_required INTEGER NOT NULL DEFAULT 0,
+    proof_required INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE session (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES project(id),
+    main_agent_id TEXT,
+    base_branch TEXT,
+    session_branch TEXT,
+    worktree_path TEXT,
+    created_at INTEGER NOT NULL
+  );
+  CREATE TABLE agent (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES session(id),
+    parent_id TEXT REFERENCES agent(id),
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    writes INTEGER NOT NULL DEFAULT 1,
+    depth INTEGER NOT NULL DEFAULT 0,
+    branch TEXT,
+    worktree_path TEXT,
+    tmux_window TEXT,
+    cli_session_ref TEXT, -- SessionRef as JSON
+    token_hash TEXT, -- sha256 of the control-socket token; the token itself is never stored
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX agent_session ON agent(session_id);
+  CREATE TABLE conversation (
+    id TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL REFERENCES agent(id),
+    forked_from_conversation_id TEXT REFERENCES conversation(id),
+    forked_at_message_id TEXT -- the adapter's MessageID the fork was cut at
+  );
+  CREATE INDEX conversation_agent ON conversation(agent_id);
+  CREATE TABLE message (
+    conversation_id TEXT NOT NULL REFERENCES conversation(id),
+    seq INTEGER NOT NULL,
+    author TEXT NOT NULL, -- me, agent, parent, system
+    content_json TEXT NOT NULL, -- one agent event with its answer, as the UI protocol's Entry without status
+    status TEXT NOT NULL, -- the agent's status after this event
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (conversation_id, seq)
+  );
+  CREATE TABLE request (
+    agent_id TEXT NOT NULL REFERENCES agent(id),
+    id TEXT NOT NULL, -- the adapter's RequestID: unique per agent only
+    kind TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    status TEXT NOT NULL, -- open, answered, closed (answered in the pane, or withdrawn)
+    answer_json TEXT,
+    created_at INTEGER NOT NULL,
+    answered_at INTEGER,
+    PRIMARY KEY (agent_id, id)
+  );
+  CREATE TABLE task (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES session(id),
+    title TEXT NOT NULL,
+    assignee_agent_id TEXT REFERENCES agent(id),
+    status TEXT NOT NULL, -- todo, inProgress, inReview, merged, failed
+    branch TEXT,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX task_session ON task(session_id);
+  `,
+]
+
+export interface NewAgent {
+  id: string
+  kind: AgentKind
+  name: string
+  /** The project folder; a project row is shared by every agent started in it. */
+  workingDirectory: string
+  readOnly: boolean
+  tmuxWindow?: string
+  sessionRef: SessionRef
+  token: string
+}
+
+export class Store {
+  private constructor(private readonly db: DatabaseSync) {}
+
+  /** Opens (or creates) the database at `path` and brings its schema up to date. `:memory:` for tests. */
+  static open(path: string): Store {
+    const db = new DatabaseSync(path)
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000')
+    const store = new Store(db)
+    const { user_version: applied } = db.prepare('PRAGMA user_version').get() as { user_version: number }
+    if (applied > MIGRATIONS.length) throw new Error(`the store is from a newer HussHuss (schema ${applied}, this build knows ${MIGRATIONS.length})`)
+    for (let version = applied; version < MIGRATIONS.length; version++) {
+      store.transaction(() => {
+        db.exec(MIGRATIONS[version]!)
+        db.exec(`PRAGMA user_version = ${version + 1}`)
+      })
+    }
+    return store
+  }
+
+  close(): void {
+    this.db.close()
+  }
+
+  /** Records a newly launched main agent: its project (found by path), a session, the agent and its conversation. */
+  addAgent(agent: NewAgent): void {
+    const now = Date.now()
+    this.transaction(() => {
+      this.db
+        .prepare('INSERT INTO project (id, path, name, is_git) VALUES (?, ?, ?, ?) ON CONFLICT (path) DO NOTHING')
+        .run(randomUUID(), agent.workingDirectory, basename(agent.workingDirectory), existsSync(join(agent.workingDirectory, '.git')) ? 1 : 0)
+      const { id: project } = this.db.prepare('SELECT id FROM project WHERE path = ?').get(agent.workingDirectory) as { id: string }
+      const session = randomUUID()
+      this.db.prepare('INSERT INTO session (id, project_id, main_agent_id, created_at) VALUES (?, ?, ?, ?)').run(session, project, agent.id, now)
+      this.db
+        .prepare(
+          `INSERT INTO agent (id, session_id, kind, name, status, writes, tmux_window, cli_session_ref, token_hash, created_at)
+           VALUES (?, ?, ?, ?, 'idle', ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          agent.id,
+          session,
+          agent.kind,
+          agent.name,
+          agent.readOnly ? 0 : 1,
+          agent.tmuxWindow ?? null,
+          JSON.stringify(agent.sessionRef),
+          createHash('sha256').update(agent.token).digest('hex'),
+          now,
+        )
+      this.db.prepare('INSERT INTO conversation (id, agent_id) VALUES (?, ?)').run(randomUUID(), agent.id)
+    })
+  }
+
+  setStatus(agent: string, status: AgentStatus): void {
+    this.db.prepare('UPDATE agent SET status = ? WHERE id = ?').run(status, agent)
+  }
+
+  /** Appends one entry to the agent's conversation and keeps its requests' state in step. */
+  append(agent: string, entry: Entry): void {
+    const { event, status, ...content } = entry
+    const now = Date.now()
+    const author = event.type !== 'userMessage' ? 'agent' : event.message.author === 'user' ? 'me' : event.message.author
+    this.transaction(() => {
+      const { id: conversation } = this.db.prepare('SELECT id FROM conversation WHERE agent_id = ? ORDER BY rowid DESC LIMIT 1').get(agent) as { id: string }
+      this.db
+        .prepare(
+          `INSERT INTO message (conversation_id, seq, author, content_json, status, created_at)
+           VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM message WHERE conversation_id = ?), ?, ?, ?, ?)`,
+        )
+        .run(conversation, conversation, author, JSON.stringify({ event, ...content }), status, now)
+      if (event.type === 'request') {
+        this.db
+          .prepare("INSERT INTO request (agent_id, id, kind, payload_json, status, created_at) VALUES (?, ?, ?, ?, 'open', ?)")
+          .run(agent, event.request.id, event.request.kind.type, JSON.stringify(event.request.kind), now)
+      } else if (event.type === 'requestResolved') {
+        this.db
+          .prepare("UPDATE request SET status = ?, answer_json = ?, answered_at = ? WHERE agent_id = ? AND id = ? AND status = 'open'")
+          .run(entry.answer ? 'answered' : 'closed', entry.answer ? JSON.stringify(entry.answer) : null, now, agent, event.id)
+      }
+    })
+  }
+
+  /** The agent's conversation, in order, as UI protocol entries. */
+  entries(agent: string): Entry[] {
+    const rows = this.db
+      .prepare(
+        `SELECT content_json, status FROM message
+         WHERE conversation_id = (SELECT id FROM conversation WHERE agent_id = ? ORDER BY rowid DESC LIMIT 1)
+         ORDER BY seq`,
+      )
+      .all(agent) as { content_json: string; status: AgentStatus }[]
+    return rows.map((row) => ({ ...(JSON.parse(row.content_json) as Omit<Entry, 'status'>), status: row.status }))
+  }
+
+  private transaction(work: () => void): void {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      work()
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+}
