@@ -5,6 +5,7 @@ import { tempDir, waitUntil } from '../../test/helpers'
 import { FakeAgentAdapter } from './fake'
 import { Running, configFor, isType, message, messageIDs, textOf } from '../../test/agent-harness'
 import { claudeAvailable, claudeSubject } from '../../test/claude-subject'
+import { codexAvailable, codexSubject } from '../../test/codex-subject'
 import { type AgentAdapter, type Answer, type Capability, type MessageID, AgentStatusTracker, canFork } from './interface'
 
 // The agent contract (DESIGN.md §4): one suite every adapter must pass. Each adapter brings a subject
@@ -53,6 +54,7 @@ const subjects: ContractSubject[] = [
   fakeSubject('fake, like Codex', ['forkAtTurnEnd', 'interrupt']),
   fakeSubject('fake, no fork or interrupt', []),
   ...(claudeAvailable ? [claudeSubject()] : []),
+  ...(codexAvailable ? [codexSubject()] : []),
 ]
 
 // The contract

@@ -2,6 +2,7 @@ import { mkdirSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { ClaudeCodeAdapter, locateClaude } from '../core/agent/claude/adapter'
+import { CodexAdapter, locateCodex } from '../core/agent/codex/adapter'
 import { FakeAgentAdapter } from '../core/agent/fake'
 import { TmuxServer } from '../core/tmux/server'
 import { Tmux, locateTmux } from '../core/tmux/tmux'
@@ -22,11 +23,13 @@ const socket = values.socket ?? uiSocketPath()
 mkdirSync(dirname(socket), { recursive: true, mode: 0o700 })
 const store = Store.open(join(dirname(socket), 'husshuss.db'))
 const control = join(dirname(socket), 'control.sock')
+const mcp = { script: join(__dirname, 'mcp.js'), socket: control }
 const quit = () => void agentd.close().then(() => (store.close(), process.exit(0)))
 
 const agentd = new Agentd({
   adapters: {
-    'claude-code': tmux && locateClaude() ? new ClaudeCodeAdapter({ tmux, script: runner, mcp: { script: join(__dirname, 'mcp.js'), socket: control } }) : undefined,
+    'claude-code': tmux && locateClaude() ? new ClaudeCodeAdapter({ tmux, script: runner, mcp }) : undefined,
+    codex: tmux && locateCodex() ? new CodexAdapter({ tmux, script: runner, mcp }) : undefined,
     fake: new FakeAgentAdapter(),
   },
   stamp: String(statSync(__filename).mtimeMs),

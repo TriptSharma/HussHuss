@@ -16,6 +16,8 @@ const STATUS_LABEL: Record<AgentStatus, string> = {
   failed: 'Failed',
 }
 
+const NEW_CHAT: Record<AgentKind, string> = { 'claude-code': 'New chat', codex: 'New Codex chat', fake: 'New fake chat' }
+
 export function App() {
   const [agents, setAgents] = useState<AgentInfo[]>([])
   const [kinds, setKinds] = useState<AgentKind[]>([])
@@ -52,7 +54,7 @@ export function App() {
         </nav>
         {kinds.map((kind) => (
           <button key={kind} type="button" onClick={() => newChat(kind)}>
-            {kind === 'fake' ? 'New fake chat' : 'New chat'}
+            {NEW_CHAT[kind]}
           </button>
         ))}
         {error && <p className="notice error">{error}</p>}

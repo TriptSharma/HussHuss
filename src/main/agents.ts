@@ -95,15 +95,17 @@ export function serveAgents(): void {
   void agentd().catch((error: unknown) => console.error('agentd:', error))
 
   ipcMain.on('agents:subscribe', ({ sender }) => sender.send('agents:list', agents))
-  ipcMain.handle('agents:kinds', (): AgentKind[] => (app.isPackaged ? ['claude-code'] : ['claude-code', 'fake']))
+  // The kinds agentd can run: the CLIs that are installed, and the fake agent in development.
+  const kinds = async () => ((await call({ type: 'hello' })) as { kinds: AgentKind[] }).kinds.filter((kind) => kind !== 'fake' || !app.isPackaged)
+  ipcMain.handle('agents:kinds', kinds)
   ipcMain.handle('agents:new', async ({ sender }, kind: unknown) => {
-    if (kind !== 'claude-code' && kind !== 'fake') throw new Error('Unknown agent kind')
+    if (!(await kinds()).includes(kind as AgentKind)) throw new Error('Unknown agent kind')
     const window = BrowserWindow.fromWebContents(sender)
     const options: Electron.OpenDialogOptions = { title: 'Choose the project folder', properties: ['openDirectory', 'createDirectory'] }
     const picked = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)
     const folder = picked.filePaths[0]
     if (picked.canceled || !folder) return undefined
-    return call({ type: 'launch', kind, name: basename(folder), workingDirectory: folder })
+    return call({ type: 'launch', kind: kind as AgentKind, name: basename(folder), workingDirectory: folder })
   })
   ipcMain.handle('agent:watch', async (_event, agent: unknown) => {
     await call({ type: 'watch', agent: String(agent) })

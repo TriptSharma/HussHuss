@@ -184,14 +184,14 @@ Changes from the v1 sketch, settled while building T10:
 | `interrupt` | `interrupt` control request | `turn/interrupt` |
 | `turnFinished` | `result` event | `turn/completed` (status completed or interrupted) |
 | Read-only | `--tools Read,Grep,Glob,AskUserQuestion`, plus the app's MCP tools | `sandbox: read-only`, `approvalPolicy: never` |
-| App MCP tools | `--mcp-config <json> --strict-mcp-config` | `-c mcp_servers.app.*`; auto-accept the `mcpServer/elicitation/request` approvals for the app's own server |
+| App MCP tools | `--mcp-config <json> --strict-mcp-config` | `mcp_servers` in the thread's `config` (JSON; `-c` splits keys at every dot), with `env_vars = ["AGENT_TOKEN"]` so the token stays off command lines; auto-accept the `mcpServer/elicitation/request` approvals for the app's own server |
 | `resume` | `--resume <id>` | `thread/resume` |
 | `fork` | `--resume <id> --resume-session-at <message-uuid> --fork-session` (hidden flag); fallback: a cut-down transcript copy | `thread/fork` with `lastTurnId` |
 
 ### 4.2 Launch rules (from the spikes)
 
 - **Clean environment.** Start every agent with an explicit environment: HOME, USER, a fixed PATH, LANG and TERM, plus `AGENT_TOKEN`. Never pass on the helper's or app's own variables.
-- **No stray MCP servers.** Use `--strict-mcp-config` for Claude Code. For Codex, override `mcp_servers` so only the app's server loads. Whether to keep the user's own servers is open (§9).
+- **No stray MCP servers.** Use `--strict-mcp-config` for Claude Code. For Codex, start with `--disable apps --disable plugins` (their servers can't be turned off one by one), and turn off each server from `codex mcp list --json` (listed with the same flags) in the thread's `config`. Whether to keep the user's own servers is open (§9).
 - **Quote everything.** Every path passed to tmux is shell-quoted, because the app's folders live under "Application Support".
 - **Raw keyboard.** The runner reads pane input in raw mode with bracketed paste (`ESC[?2004h`), because terminal line mode drops anything past 1024 bytes. Keep OPOST on so output newlines still work, decode UTF-8 incrementally, buffer escape sequences split across reads, and restore the terminal on exit and on SIGTERM/SIGHUP. The runner reports `runner_started` when it's ready for input.
 - **MCP shim.** Answer unknown methods such as `server/discover` with "method not found", so clients fall back to `initialize`.

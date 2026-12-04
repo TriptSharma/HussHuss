@@ -17,14 +17,14 @@ describe('Agentd', () => {
     const dir = await tempDir('agentd test')
     const path = join(dir.path, 'ui.sock')
     let quits = 0
-    const agentd = new Agentd({ adapters: { fake: new FakeAgentAdapter() }, stamp: 'stamp-1', onQuit: () => quits++, store: Store.open(':memory:') })
+    const agentd = new Agentd({ adapters: { fake: new FakeAgentAdapter(), codex: undefined }, stamp: 'stamp-1', onQuit: () => quits++, store: Store.open(':memory:') })
     await agentd.listen(path)
     await expect(new Agentd({ adapters: {}, stamp: 'other', onQuit: () => undefined, store: Store.open(':memory:') }).listen(path)).rejects.toThrow('already running')
 
     const lists: AgentInfo[][] = []
     const entries: Entry[] = []
     const client = await UiClient.connect(path, { agents: (a) => lists.push(a), backlog: () => undefined, entry: (_, e) => entries.push(e), closed: () => undefined })
-    expect(await client.call({ type: 'hello' })).toEqual({ stamp: 'stamp-1' })
+    expect(await client.call({ type: 'hello' })).toEqual({ stamp: 'stamp-1', kinds: ['fake'] }) // a CLI that isn't installed isn't offered
     await expect(client.call({ type: 'launch', kind: 'codex', name: 'x', workingDirectory: dir.path })).rejects.toMatchObject({ code: 'launchFailed' })
 
     const { id: agent } = (await client.call({ type: 'launch', kind: 'fake', name: 'worker', workingDirectory: dir.path })) as AgentInfo

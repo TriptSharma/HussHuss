@@ -4,6 +4,7 @@ import { build } from 'vite'
 import { ClaudeCodeAdapter, locateClaude } from '../core/agent/claude/adapter'
 import { TmuxServer } from '../core/tmux/server'
 import { Tmux, locateTmux } from '../core/tmux/tmux'
+import type { AgentAdapter } from '../core/agent/interface'
 import type { ContractSubject } from '../core/agent/contract.test'
 import { tempDir } from './helpers'
 
@@ -12,12 +13,15 @@ const root = resolve(__dirname, '../..')
 /** Real Claude Code (haiku) in tmux: costs money and minutes, so only with HUSSHUSS_REAL_AGENTS=1. */
 export const claudeAvailable = process.env.HUSSHUSS_REAL_AGENTS === '1' && !!locateClaude() && !!locateTmux()
 
-export function claudeSubject(): ContractSubject {
+type Prompts = Omit<ContractSubject, 'name' | 'makeAdapter' | 'setup' | 'teardown'>
+
+/** A real CLI in tmux, with its own build of the runner and its own tmux server. */
+export function realSubject(name: string, makeAdapter: (tmux: TmuxServer, script: string) => AgentAdapter, prompts: Prompts): ContractSubject {
   let server: TmuxServer | undefined
   let script = ''
   let removeBuild = async () => undefined as unknown
   return {
-    name: 'Claude Code',
+    name,
     async setup() {
       // Its own build of the runner, so `npm run build` elsewhere can't swap it mid-test.
       const dir = await tempDir('runner build')
@@ -38,7 +42,13 @@ export function claudeSubject(): ContractSubject {
       await server?.kill()
       await removeBuild()
     },
-    makeAdapter: () => new ClaudeCodeAdapter({ tmux: server!, script, defaultModel: 'haiku' }),
+    makeAdapter: () => makeAdapter(server!, script),
+    ...prompts,
+  }
+}
+
+export function claudeSubject(): ContractSubject {
+  return realSubject('Claude Code', (tmux, script) => new ClaudeCodeAdapter({ tmux, script, defaultModel: 'haiku' }), {
     turnTimeoutMs: 120_000,
     reply: (word) => `Reply with exactly the word ${word} and nothing else.`,
     writeNote: 'Use the Write tool to create note.txt in the current folder containing exactly: hi. Then reply DONE.',
@@ -51,5 +61,5 @@ export function claudeSubject(): ContractSubject {
     slowReply: 'Write the numbers from 1 to 300, one per line, each followed by a short word.',
     remember: (word) => `Remember the codeword ${word}. Reply with just OK.`,
     recall: 'List every codeword I have given you, comma-separated, and nothing else.',
-  }
+  })
 }

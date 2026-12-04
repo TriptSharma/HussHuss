@@ -4,17 +4,18 @@ import { basename } from 'node:path'
 import { createInterface } from 'node:readline'
 import { parseArgs } from 'node:util'
 import { ClaudeProtocol } from '../core/agent/claude/protocol'
+import { type CodexStart, CodexProtocol } from '../core/agent/codex/protocol'
 import type { AgentEvent } from '../core/agent/interface'
-import type { CliProtocol, RunnerCommand } from '../core/agent/runner-link'
+import type { CliProtocol, RunnerCommand, RunnerStarted } from '../core/agent/runner-link'
 import { LineEditor } from './line-editor'
 import { Screen, paneAnswer, render } from './pane'
 import { Runner } from './runner'
 
 // agent-runner: runs in an agent's tmux window, owns the CLI's stdio and connects it to the adapter
-// (DESIGN.md §3.3). Usage: runner --socket <path> --protocol <kind> -- <cli> [args...]
+// (DESIGN.md §3.3). Usage: runner --socket <path> --protocol <kind> [--start <json>] -- <cli> [args...]
 
 const { values, positionals } = parseArgs({
-  options: { socket: { type: 'string' }, protocol: { type: 'string' } },
+  options: { socket: { type: 'string' }, protocol: { type: 'string' }, start: { type: 'string' } },
   allowPositionals: true,
 })
 const [command, ...args] = positionals
@@ -25,6 +26,7 @@ if (!values.socket || !command) {
 
 function protocolFor(kind: string | undefined): CliProtocol {
   if (kind === 'claude-code') return new ClaudeProtocol(process.cwd())
+  if (kind === 'codex' && values.start) return new CodexProtocol(process.cwd(), JSON.parse(values.start) as CodexStart)
   process.stderr.write(`unknown protocol: ${kind}\n`)
   process.exit(2)
 }
@@ -62,6 +64,18 @@ function emit(event: AgentEvent): void {
 }
 
 const runner = new Runner(protocol, (text) => cli.stdin.write(text), emit)
+
+// A CLI that picks its own session id hands it over before any event, or says why it couldn't.
+const report = (started: RunnerStarted) => socket.write(JSON.stringify(started) + '\n')
+protocol.start?.((text) => cli.stdin.write(text)).then(
+  (id) => report({ started: id }),
+  (error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error)
+    screen.write(`\x1b[31m${message}\x1b[0m`)
+    report({ startFailed: message })
+    cli.kill('SIGTERM')
+  },
+)
 
 createInterface({ input: cli.stdout }).on('line', (line) => runner.cliLine(line))
 createInterface({ input: socket }).on('line', (line) => {

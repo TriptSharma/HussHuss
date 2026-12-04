@@ -199,7 +199,7 @@ export class Agentd {
   private async handle(connection: Connection, request: UiRequest): Promise<unknown> {
     switch (request.type) {
       case 'hello':
-        return { stamp: this.stamp }
+        return { stamp: this.stamp, kinds: Object.keys(this.adapters).filter((kind) => this.adapters[kind as AgentKind]) }
       case 'launch':
         return this.launch(request.kind, request.name, request.workingDirectory, request.readOnly ?? false)
       case 'send':
