@@ -45,9 +45,9 @@ describe('Agentd', () => {
     await client.call({ type: 'quit' })
     await waitUntil('quit', () => quits === 1)
 
+    await agentd.close() // with clients still connected
     client.close()
     late.close()
-    await agentd.close()
     await dir.remove()
   })
 })

@@ -24,6 +24,7 @@ const isRunning = (agent: Agent) => agent.info.status !== 'done' && agent.info.s
 export class Agentd {
   private readonly agents = new Map<string, Agent>()
   private readonly connections = new Set<Connection>()
+  private readonly sockets = new Set<Socket>()
   private server?: Server
 
   constructor(
@@ -43,7 +44,9 @@ export class Agentd {
     this.server = server
   }
 
+  /** Stops listening and drops every client: server.close alone waits for them to hang up. */
   async close(): Promise<void> {
+    for (const socket of this.sockets) socket.destroy()
     await new Promise<void>((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()))
   }
 
@@ -55,9 +58,11 @@ export class Agentd {
   private accept(socket: Socket): void {
     const connection: Connection = { send: (push) => void (socket.writable && socket.write(JSON.stringify(push) + '\n')) }
     this.connections.add(connection)
+    this.sockets.add(socket)
     socket.on('error', () => undefined) // 'close' follows
     socket.on('close', () => {
       this.connections.delete(connection)
+      this.sockets.delete(socket)
       for (const agent of this.agents.values()) agent.watchers.delete(connection)
     })
     connection.send({ type: 'agents', agents: this.list() })

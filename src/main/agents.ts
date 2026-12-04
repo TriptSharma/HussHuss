@@ -51,7 +51,8 @@ async function connect(): Promise<UiClient> {
     if (theirs === stamp) return adopt(found)
     // An agentd from another build: replace it, unless it still runs agents.
     const quit = await found.call({ type: 'quit' }).then(() => true, () => false)
-    if (!quit) {
+    if (quit) found.close()
+    else {
       console.warn('Using an agentd from another build: it still runs agents.')
       return adopt(found)
     }
