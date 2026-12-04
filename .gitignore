@@ -1,0 +1,13 @@
+# Dependencies and build output
+node_modules/
+out/
+dist/
+
+# Spike output (raw CLI traffic, generated schemas, FIFOs)
+spikes/out/
+
+# macOS
+.DS_Store
+
+# Python bytecode from the spikes
+__pycache__/

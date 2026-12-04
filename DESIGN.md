@@ -1,0 +1,268 @@
+# Design doc: HussHuss
+
+**Status:** draft v1, 2026-12-02. Written from [improved-prompt.md](improved-prompt.md), then updated with the spike results in [spikes/FINDINGS.md](spikes/FINDINGS.md) (Claude Code 2.1.331, Codex 0.173.0). Approved to proceed on 2026-12-02 (T07 in [TASKS.md](TASKS.md)), with the defaults in §9.
+
+---
+
+## 1. Summary
+
+A Mac app (Electron, React and TypeScript) for running Claude Code and Codex agents, with every agent process inside tmux. You talk to one main agent. It is a read-only coordinator: it splits work into tasks and hands each task to a sub-agent. Every sub-agent that changes code works in its own git worktree. Before its work is merged, a worker hands in a completion report: goal, approach and assumptions. Questions and permission prompts appear as cards in the chat. Any conversation can be forked from any message.
+
+## 2. Decisions already made
+
+| Area | Decision |
+|---|---|
+| Platform | Electron 45 with React and TypeScript, macOS only. xterm.js for the terminal, SQLite for storage. Switched from Swift on 2026-12-03 (§2.1). |
+| Project | One npm project. `src/core` is shared by every process; `src/main` is the window process, `src/renderer` the React UI, and `src/agentd`, `src/runner` and `src/mcp` the helpers. electron-vite builds them and electron-builder packages HussHuss.app (§3.5). |
+| Agents | Claude Code and Codex from v1, both behind one common agent interface. |
+| Process host | Each agent runs in its own window on a dedicated tmux server (`tmux -L <app-name>`, own config via `-f`). Agents keep running when the app quits. |
+| Background helper | `agentd` (the final name follows the app name) owns tmux, the store, the worktrees and the control socket. The app window is only a client, so agents keep full function while it's closed. |
+| Main agent | Coordinator only. Read-only, never edits files. Keeps the task list. |
+| Hierarchy | Any agent can start sub-agents. Max depth 3, max 8 running at once. You can message any sub-agent directly. |
+| Worktrees | Every writing agent gets its own worktree and branch. A session branch collects merged work. Your checkout doesn't change until you merge the session branch. |
+| Merging | The parent reviews the report and diff, then merges. An optional review setting makes merges wait for you. |
+| Requests | Permission, multiple-choice, free-text and plan cards. Pinned above the composer, collected in the Needs you inbox, and sent as notifications. They come straight to you, never time out, and are never answered automatically. |
+| Forks | Separate chats nested in the sidebar. A forked worker gets a new worktree; a forked main agent gets a new session branch. |
+| Layout | Sidebar, chat and status bar by default. The agent tree is in a collapsible top pane. The task list sits above the composer. |
+
+### 2.1 Why Electron (decided 2026-12-03)
+
+The first scaffold (T08–T10) was Swift. We switched before any UI existed, when the port cost a few hours:
+
+- **The chat transcript is the hardest part,** and web tools are strongest there: streaming markdown, code highlighting, diffs, and selecting text across messages, which SwiftUI can't do.
+- **One language for everything:** UI, agentd, runner and MCP shim. There are official TypeScript libraries for MCP and the Claude Agent SDK (still to be checked against our needs in T11).
+- **Testing:** Playwright can drive the whole app, and iteration uses hot reload.
+- **The cost:** about 260 MB on disk and more memory than a native app, and Mac look-and-feel has to be imitated.
+
+## 3. Architecture
+
+### 3.1 Processes
+
+```
+┌─────────── UI app (Electron + React) ────────────┐
+│ sidebar · chat · top pane · status bar · cards   │
+└────────────────────────┬─────────────────────────┘
+                         │ local socket (UI protocol)
+┌────────────────────────▼─────────────────────────┐
+│ agentd: background helper inside the app bundle  │
+│   Orchestrator · Store (SQLite) · WorktreeManager │
+│   TmuxController · ControlServer · Notifier       │
+└──────┬──────────────────────────────┬────────────┘
+       │ tmux -L <app-name> -C        │ Unix socket: agent events and MCP calls
+┌──────▼──────────────────────────────▼────────────┐
+│ tmux server, one window per agent:               │
+│   agent-runner ──stdio── claude / codex          │
+│                           └─ MCP shim (stdio)    │
+└──────────────────────────────────────────────────┘
+```
+
+**Why a background helper (decided 2026-12-02):** agents keep running after the app quits, and they still need the control layer while it's closed. Without a helper, a sub-agent's `spawn_agent`, `submit_work` or permission prompt would fail whenever the UI is closed. `agentd` is registered as a LaunchAgent through `SMAppService`, which Electron exposes as `app.setLoginItemSettings({ type: 'agentService' })`. It owns the store, the tmux server, the worktrees and the control socket. The UI app is only a client, so quitting it changes nothing for the agents, and reopening it just reconnects.
+
+**Why `agent-runner` (confirmed by spike T04):** sending JSON through a tmux pane's terminal (pty) is fragile. Typed input gets echoed back, and macOS cuts terminal input lines at 1024 bytes (`MAX_CANON`). So each tmux window runs a small runner instead, `agent-runner --agent <id> -- claude -p --output-format stream-json ...`. The runner holds the CLI's stdin and stdout as pipes and forwards structured events to `agentd`. It also prints a readable transcript into the pane, so `tmux attach` shows a normal conversation instead of raw JSON, and lines typed into the pane are sent on as messages. If `agentd` restarts, the runner buffers events and reconnects. For Codex, the runner starts `codex app-server` and speaks its JSON-RPC protocol over the same pipes.
+
+### 3.2 Components
+
+| Component | Process | Job |
+|---|---|---|
+| `TmuxController` | agentd | Runs the dedicated tmux server, creates and kills windows, reads control-mode (`-C`) notifications, and finds running agents after a restart. Built in T09 as `Tmux`, `TmuxServer` and `TmuxControlClient` (see §3.4). |
+| `AgentAdapter` (Claude Code, Codex) | agentd | Implements the common interface (§4) by building the runner command line and translating each CLI's events. The only place that knows about a specific CLI. |
+| `agent-runner` | tmux window | Connects the CLI's stdio to agentd and shows the readable transcript in the pane. |
+| MCP shim | started by the CLI | A small stdio MCP server that forwards tool calls to `ControlServer`, carrying the agent's token. |
+| `ControlServer` | agentd | Handles MCP tool calls, checks the token and the caller's allowed scope, and calls the Orchestrator. |
+| `Orchestrator` | agentd | The agent tree, tasks, limits, routing of requests, the merge policy and result delivery. |
+| `WorktreeManager` | agentd | Session branches, a worktree per writer, the work-in-progress commit before branching, setup scripts, merges and cleanup. |
+| `Store` | agentd | SQLite, the single source of truth (§5). Node's built-in `node:sqlite` is preferred, so the app ships no native modules. |
+| `Notifier` | agentd | macOS notifications with answer buttons. |
+| UI | app | Views only. Holds no agent state of its own. |
+
+### 3.3 What the tmux pane shows
+
+The program running in each tmux pane is `agent-runner`, not the CLI. The runner starts the CLI as a child process connected by plain pipes, so the CLI's JSON never goes through the terminal. Only the runner's readable text is shown in the pane.
+
+- **Output:** each JSON line from the CLI goes through that CLI's adapter parser and becomes common `AgentEvent`s. The runner sends the events to `agentd` (which feeds the app's chat) and also prints them in the pane as text. Because the pane renders the common events, it looks the same for Claude Code and Codex.
+- **Input:** messages from the app arrive through the `agentd` socket, and lines typed in the pane come from the keyboard. The runner is the only thing that writes to the CLI's stdin, so the two sources never get mixed up. Anything typed in the pane also shows up in the app's chat.
+- **How it looks:** text streams in as it arrives. Each tool call is one line with its result. A file edit shows the file name and the number of lines added and removed. Questions and permission requests appear as a prompt that can be answered in the pane or in the app. Whichever answer comes first is used, and the other side updates.
+- **Keyboard:** the runner switches the terminal to raw mode, turns on bracketed paste and handles line editing itself, so long or pasted input isn't cut at the terminal's 1024-byte limit. A paste, newlines included, becomes part of one message and shows as `[pasted N chars, L lines]`; Backspace removes it whole. Enter sends, Ctrl-U clears the line, and Ctrl-C interrupts the current turn without killing the agent (with no turn running it clears the line). Tested in the pane input spike (spikes/FINDINGS.md).
+- **History:** the pane's scrollback holds the session. When a runner starts for a resumed session, it first prints the stored history it gets from `agentd`.
+
+Example of an attached pane:
+
+```
+─ claude · auth-fix · <app-name>/auth-fix-3f2a ──────────────
+› main: Fix the token refresh bug in AuthClient
+● The refresh only runs after a request has already failed,
+  so concurrent requests race. I'll serialize it.
+  ⎿ Read   Sources/Auth/AuthClient.swift
+  ⎿ Edit   Sources/Auth/AuthClient.swift  +14 −6
+  ⎿ Bash   swift test  ✓ 48 passed
+? Permission: git push origin <app-name>/auth-fix-3f2a
+  [y] allow once  [a] always  [n] deny   (or answer in the app)
+› you: n, don't push, just commit
+```
+
+### 3.4 tmux layer (T09)
+
+- **One session, `agents`,** with a placeholder `home` window, so the session survives when the last agent window closes. One window per agent.
+- **Windows are tracked by tmux window id** (`@3`, stored as `agent.tmux_window`). Each window also carries its agent's id in the `@agent` window option, so agentd can match windows to agents after a restart.
+- **Commands run with `exec`** and every argument single-quoted. The pane's process is then the runner itself, and with `remain-on-exit` a dead pane keeps its exit status.
+- **Clean environment:** every tmux call runs with HOME, USER, LOGNAME, a fixed PATH, LANG, SHELL and TERM only, so the server and its agents inherit nothing from the app. Per-agent variables such as `AGENT_TOKEN` go in with `new-window -e`. tmux is found on the fixed PATH, because an app started from Finder has no Homebrew in its PATH.
+- **Control mode** attaches with `-f no-output,ignore-size`, so only lifecycle notifications arrive: window added, closed and renamed, and server exit. tmux has no pane-died notification, so the client subscribes to `#{pane_dead} #{pane_dead_status}` with `refresh-client -B`, which reports each death with its exit status.
+- **Input** goes through a uniquely named paste buffer with `paste-buffer -p` (bracketed when the program asks for it), then `send-keys Enter`.
+- **Config file:** the packaged app ships `tmux.conf` in `Contents/Resources`; in development it's `config/tmux.conf`.
+
+### 3.5 Packaging and runtime
+
+- **No Node needed on users' Macs.** The helpers run on the Node inside Electron (24.23 in Electron 45): `ELECTRON_RUN_AS_NODE=1 HussHuss.app/Contents/MacOS/HussHuss <script>`. Checked with an empty environment and no Homebrew on the PATH. Electron's `RunAsNode` fuse must stay on.
+- **The app ships no `node_modules`.** electron-vite bundles everything into `out/`, and all packages are dev dependencies. `app.asar` holds `out/` and `package.json` only. The helper scripts (`out/main/**`) are unpacked to `app.asar.unpacked`, because tmux panes and launchd start them as plain files. tmux itself comes from Homebrew, which setup checks.
+- **Tests run on the shipping runtime:** `npm test` runs Vitest on Electron's Node 24, not the system Node.
+- **Pinned development tools:** Node 24, or 26 and later (`devEngines`; 25 is rejected), and npm 11. `.nvmrc` says 24, Electron's Node. Exact versions are saved, the lockfile is committed, and `engine-strict` is on. npm's install-script guard stays on; electron-winstaller's script is blocked, since it's Windows only. `scripts/setup.sh` checks all of this.
+- **Signing:** ad-hoc with the hardened runtime for now. A Developer ID and notarization come with distribution.
+
+## 4. Common agent interface
+
+The rest of the system only sees this. No code outside an adapter checks which agent type it's dealing with.
+
+The interface is in `src/core/agent/interface.ts` (built in T10 in Swift, ported to TypeScript). In short:
+
+```ts
+interface AgentAdapter {
+  readonly kind: AgentKind                        // 'claude-code' | 'codex' | 'fake'
+  readonly capabilities: ReadonlySet<Capability>
+  launch(config: LaunchConfig): Promise<AgentSession>
+  resume(session: SessionRef, config: LaunchConfig): Promise<AgentSession>          // same ref
+  fork(session: SessionRef, message: MessageID, config: LaunchConfig): Promise<AgentSession>
+}
+
+interface AgentSession {
+  readonly ref: SessionRef                        // known at launch
+  readonly events: AsyncIterable<AgentEvent>      // one consumer; ends after 'ended'
+  send(message: OutgoingMessage): Promise<void>   // from me, the parent or the system; allowed mid-turn
+  respond(request: RequestID, answer: Answer): Promise<void>  // 'unknownRequest' if already answered or withdrawn
+  interrupt(): Promise<void>                      // ends the turn, withdraws its requests, keeps the process
+  stop(): Promise<void>                           // safe to call twice
+}
+
+interface LaunchConfig { agentID; name; workingDirectory; readOnly; agentToken; model? }
+
+type Capability = 'forkAtAnyMessage' | 'forkAtTurnEnd' | 'planApproval' | 'builtInQuestions' | 'interrupt'
+
+type AgentEvent =                                 // discriminated on `type`
+  | userMessage        // every message the agent received, from the app or typed in its pane
+  | turnStarted
+  | messageStarted | textDelta | messageFinished
+  | toolCallStarted | toolCallFinished            // file edits carry a FileDiff
+  | request            // permission / question (Question[]) / plan (markdown)
+  | requestResolved    // answered here or in the pane, or withdrawn
+  | turnFinished       // completed, interrupted, failed(message)
+  | ended              // stopped or crashed(exitStatus, message); always last
+
+type Answer = allow | deny(reason?) | answers(string[]) | approvePlan | requestChanges(feedback)
+```
+
+Changes from the v1 sketch, settled while building T10:
+
+- **The session ref is known at launch,** so there's no `sessionStarted` event. Claude Code takes the id from `--session-id <uuid>`, and Codex returns it from `thread/start`.
+- **Status is derived, not reported.** `AgentStatusTracker` works out idle, running, waiting (input or permission), done or failed from the events, in one place, so adapters only report what happened.
+- **New events:** `userMessage` (pane-typed messages reach the chat), `turnStarted`, `requestResolved` (a card answered in the pane updates in the app), and `ended`.
+- **Dropped until needed:** `Usage` on `turnFinished`, the `images` capability (until the composer takes attachments), `LaunchConfig.firstMessage` (call `send` after `launch`), and a separate `error` event (failures arrive as `turnFinished` failed or `ended` crashed).
+- **`fork` takes an agent message id.** To fork from one of my messages (T31), fork at the agent message before it and send the edited text.
+
+**Contract tests** (`src/core/agent/contract.test.ts`): 11 checks covering streaming order, a tool call that writes a file, permission allow and deny (including a wrong-kind answer and a double answer), a question, a plan revised then approved, interrupt (mid-stream and with an open request), messages sent mid-turn, stop, resume and fork. A capability that's off is checked to reject with `notSupported`. Each adapter supplies a `ContractSubject`: the prompts that make its agent do each behaviour. The fake adapter (`FakeAgentAdapter`, also for UI work) runs the suite as three subjects: like Claude Code, like Codex, and with no fork or interrupt.
+
+### 4.1 Adapter mapping (tested in spikes T04–T06)
+
+| Interface | Claude Code 2.1.331 | Codex 0.173.0 |
+|---|---|---|
+| Process | `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio` | `codex app-server` (JSON-RPC over stdio, newline-delimited) |
+| `sessionStarted` | `system` / `init` event with `session_id` | `thread/start` returns `thread.id` |
+| `send` | a `{"type":"user",…}` line on stdin | `turn/start` |
+| `textDelta` | `stream_event` text deltas | `item/agentMessage/delta` |
+| Tool calls | `assistant` tool_use and `user` tool_result | `item/started` / `item/completed` (commandExecution, fileChange, mcpToolCall) |
+| Permission card | `can_use_tool` control request; answer allow, or deny with a reason | `item/commandExecution/requestApproval`, `item/fileChange/requestApproval`; answer accept or decline |
+| Question card | AskUserQuestion through `can_use_tool`; answer with `answers` | Built-in tool is off by default, so use the app's `ask_user` MCP tool |
+| Plan card | ExitPlanMode through `can_use_tool` with the plan text; deny with a message means "request changes" | Not supported, so `planApproval` is off |
+| `interrupt` | `interrupt` control request | `turn/interrupt` |
+| `turnFinished` | `result` event | `turn/completed` (status completed or interrupted) |
+| Read-only | `--tools Read,Grep,Glob,AskUserQuestion`, plus the app's MCP tools | `sandbox: read-only`, `approvalPolicy: never` |
+| App MCP tools | `--mcp-config <json> --strict-mcp-config` | `-c mcp_servers.app.*`; auto-accept the `mcpServer/elicitation/request` approvals for the app's own server |
+| `resume` | `--resume <id>` | `thread/resume` |
+| `fork` | `--resume <id> --resume-session-at <message-uuid> --fork-session` (hidden flag); fallback: a cut-down transcript copy | `thread/fork` with `lastTurnId` |
+
+### 4.2 Launch rules (from the spikes)
+
+- **Clean environment.** Start every agent with an explicit environment: HOME, USER, a fixed PATH, LANG and TERM, plus `AGENT_TOKEN`. Never pass on the helper's or app's own variables.
+- **No stray MCP servers.** Use `--strict-mcp-config` for Claude Code. For Codex, override `mcp_servers` so only the app's server loads. Whether to keep the user's own servers is open (§9).
+- **Quote everything.** Every path passed to tmux is shell-quoted, because the app's folders live under "Application Support".
+- **Raw keyboard.** The runner reads pane input in raw mode with bracketed paste (`ESC[?2004h`), because terminal line mode drops anything past 1024 bytes. Keep OPOST on so output newlines still work, decode UTF-8 incrementally, buffer escape sequences split across reads, and restore the terminal on exit and on SIGTERM/SIGHUP. The runner reports `runner_started` when it's ready for input.
+- **MCP shim.** Answer unknown methods such as `server/discover` with "method not found", so clients fall back to `initialize`.
+
+## 5. Data model (SQLite)
+
+| Table | Key columns |
+|---|---|
+| `project` | id, path, name, is_git, setup_script, review_required, proof_required |
+| `session` | id, project_id, main_agent_id, base_branch, session_branch, worktree_path |
+| `agent` | id, session_id, parent_id, kind, name, status, writes, depth, branch, worktree_path, tmux_window, cli_session_ref, token_hash |
+| `conversation` | id, agent_id, forked_from_conversation_id, forked_at_message_id |
+| `message` | id, conversation_id, seq, author (me, agent, parent, system), content_json, created_at |
+| `request` | id, agent_id, kind, payload_json, status (open, answered), answer_json, created_at, answered_at |
+| `task` | id, session_id, title, assignee_agent_id, status (to do, in progress, in review, merged, failed), branch |
+| `report` | id, agent_id, task_id, goal, approach, assumptions_json (each with a verdict), proof_json, submitted_at |
+| `merge` | id, child_agent_id, target_branch, status (pending review, merged, conflict, rejected), reviewer (parent or me), commit_sha |
+| `permission_rule` | id, scope (agent or project), scope_id, pattern, decision. Backs "Always allow". |
+
+The store is the source of truth. tmux holds only running processes, so everything can be rebuilt after a reboot.
+
+## 6. Key flows
+
+**Start a session.** Pick a project. agentd creates the session branch from your current branch, plus a worktree for it. It starts the main agent read-only in that worktree, in tmux window `main`.
+
+**Spawn a sub-agent.** The main agent calls `spawn_agent(task, agent_type, writes)`. ControlServer checks the token, the depth limit (3) and the concurrency limit (8). If `writes` is set, WorktreeManager commits the parent's work in progress, creates a branch and worktree from the parent's branch, and runs the setup script. The adapter then launches the agent in a new tmux window, and a task row links the agent to the task.
+
+**Question or permission.** The adapter emits `.request`. The Orchestrator stores it, marks the agent as waiting, pins a card in that agent's chat, raises the Needs you count and sends a notification. Your answer goes through `respond`, and the card stays in the chat in its answered state.
+
+**Finish and merge.** The worker commits and calls `submit_work(goal, approach, assumptions, proof?)`. Its parent is notified, reads the report and diff, and calls `merge_agent`. If review is on, the merge waits in the review queue for you. agentd merges into the parent's branch with the report in the commit message. On a conflict, the merge is marked and handed to a worker, or to you. The worktree is removed only after a successful merge or an explicit discard.
+
+**Fork.** "Fork from here" calls the adapter's `fork(session, at)`. A new conversation row records where it came from. A forked worker gets a new worktree; a forked main agent gets a new session branch.
+
+**Quit and relaunch.** Nothing happens to the agents, because agentd keeps running. On launch the UI reconnects to agentd and renders from the store.
+
+**Reboot.** agentd starts at login and finds no tmux windows, so it marks running agents as stopped. Their history stays readable, and "Resume" calls the adapter's `resume` in a new window.
+
+## 7. Control socket and MCP
+
+- Each agent gets a random token in its environment when it launches. The MCP shim sends that token with every call, and agentd stores only its hash.
+- Scope rules: an agent can reach only its own descendants. The main agent can reach every agent in its session. `merge_agent` works only on direct children.
+- Tools: `spawn_agent`, `send_to_agent`, `list_agents`, `get_agent_status`, `wait_for_agent`, `stop_agent` (which also stops descendants), `submit_work`, `merge_agent`, `create_task` / `update_task` / `list_tasks`, `ask_user`.
+- Socket: `~/Library/Application Support/<app-name>/control.sock`, mode 0600.
+
+## 8. Failure handling
+
+| Failure | Behavior |
+|---|---|
+| CLI process exits unexpectedly | Agent marked failed. The parent gets a message, the task is marked failed, and the worktree is kept. |
+| agentd restarts | Runners buffer events and reconnect. agentd rebuilds its state from the store and tmux. |
+| tmux server killed | Agents marked stopped. Resume is available. |
+| Merge conflict | The merge is marked as a conflict and sent to the parent's conflict path (§6). |
+| Limit reached | `spawn_agent` returns a clear error, and the parent decides whether to queue or wait. |
+
+## 9. Open questions
+
+| # | Question | Settled by |
+|---|---|---|
+| 1 | Option A or B for each CLI | **Settled:** option A through `agent-runner` for both. Claude Code uses stream-json; Codex uses `app-server`. |
+| 2 | How Codex approval requests reach the app | **Settled:** `app-server` server requests (§4.1) |
+| 3 | Can each CLI fork from a specific message? | **Settled:** Claude Code at any message; Codex at turn boundaries |
+| 4 | Does Claude Code send every prompt to the app, including plans? | **Settled:** yes. Permissions, AskUserQuestion and ExitPlanMode all arrive as `can_use_tool`. |
+| 5 | Background helper (`agentd`) or the app alone | **Decided 2026-12-02:** keep the helper |
+| 6 | App name, which sets the tmux socket, branch prefix and folder names | **Decided:** `HussHuss` (tmux socket `husshuss`, branch prefix `husshuss/`) |
+| 7 | Should agents load your own CLI setup (CLAUDE.md, settings and hooks, your MCP servers and claude.ai connectors), or run isolated with only the app's tools? | **Default: isolated.** A per-project "Use my CLI setup" setting can turn it on later (task T44). |
+
+## 10. Risks
+
+- **CLI changes:** both CLIs update often and their flags can change. Mitigations: the contract test suite, a version check in `setup.sh`, and adapters that report unsupported versions clearly.
+- **Hidden fork flag:** Claude Code's `--resume-session-at` isn't documented and could disappear. Mitigation: the transcript-copy fallback, with both covered by the contract tests.
+- **Experimental Codex protocol:** `app-server` is marked experimental. Mitigation: pin to the schema generated by `codex app-server generate-json-schema`, and check it in `setup.sh`.
+- **Background helper complexity:** it adds a second process and the LaunchAgent setup. It's the price of agents that keep working while the app is closed.
+- **Electron's `RunAsNode` fuse:** hardening guides often turn it off, but the helpers need it (§3.5). If it's ever turned off, the helpers need their own Node.
+- **Disk use:** many worktrees, each running its setup script. Mitigations: cleanup after merge and a running-agent limit of 8.
