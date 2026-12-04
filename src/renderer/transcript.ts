@@ -1,0 +1,70 @@
+// The chat transcript: agent events folded into display items. Pure, so React can replay it.
+import type { AgentEvent, AgentStatus, OutgoingMessage, ToolCall, ToolResult, UserRequest } from '../core/agent/interface'
+import type { Update } from '../preload/api'
+
+/** `open`: the text is still streaming, the tool still running, the request still unanswered. */
+export type Item =
+  | { kind: 'user'; key: string; message: OutgoingMessage }
+  | { kind: 'text'; key: string; text: string; open: boolean }
+  | { kind: 'tool'; key: string; call: ToolCall; result?: ToolResult; open: boolean }
+  | { kind: 'request'; key: string; request: UserRequest; open: boolean }
+  | { kind: 'notice'; key: string; text: string; error: boolean }
+
+export interface Transcript {
+  items: Item[]
+  status: AgentStatus
+}
+
+export const emptyTranscript: Transcript = { items: [], status: 'idle' }
+
+/** `error` is local: a send or interrupt the main process rejected. */
+export function reduce(state: Transcript, update: Update | { error: string }): Transcript {
+  if ('backlog' in update) return update.backlog.reduce((t, entry) => reduce(t, { entry }), emptyTranscript)
+  if ('error' in update) return { ...state, items: [...state.items, notice(state.items, update.error, true)] }
+  return { items: apply(state.items, update.entry.event), status: update.entry.status }
+}
+
+function apply(items: Item[], event: AgentEvent): Item[] {
+  switch (event.type) {
+    case 'userMessage':
+      return [...items, { kind: 'user', key: `u${items.length}`, message: event.message }]
+    case 'messageStarted':
+      return [...items, { kind: 'text', key: event.id, text: '', open: true }]
+    case 'textDelta':
+      if (!items.some((item) => item.key === event.id)) items = apply(items, { type: 'messageStarted', id: event.id })
+      return update(items, event.id, (item) => (item.kind === 'text' ? { ...item, text: item.text + event.text } : item))
+    case 'messageFinished':
+      return update(items, event.id, (item) => ({ ...item, open: false }))
+    case 'toolCallStarted':
+      return [...items, { kind: 'tool', key: event.call.id, call: event.call, open: true }]
+    case 'toolCallFinished':
+      return update(items, event.id, (item) => (item.kind === 'tool' ? { ...item, result: event.result, open: false } : item))
+    case 'request':
+      return [...items, { kind: 'request', key: event.request.id, request: event.request, open: true }]
+    case 'requestResolved':
+      return update(items, event.id, (item) => ({ ...item, open: false }))
+    case 'turnFinished': {
+      const { outcome } = event
+      const closed = closeAll(items)
+      if (outcome.type === 'interrupted') return [...closed, notice(closed, 'Interrupted', false)]
+      if (outcome.type === 'failed') return [...closed, notice(closed, `Turn failed: ${outcome.message}`, true)]
+      return closed
+    }
+    case 'ended': {
+      const { end } = event
+      const closed = closeAll(items)
+      const text = end.type === 'stopped' ? 'Session ended' : `Agent crashed: ${end.message}`
+      return [...closed, notice(closed, text, end.type === 'crashed')]
+    }
+    case 'turnStarted':
+      return items
+  }
+}
+
+const notice = (items: Item[], text: string, error: boolean): Item => ({ kind: 'notice', key: `n${items.length}`, text, error })
+
+const update = (items: Item[], key: string, change: (item: Item) => Item): Item[] =>
+  items.map((item) => (item.key === key ? change(item) : item))
+
+/** A turn that ends mid-stream (interrupt, crash) leaves nothing looking busy. */
+const closeAll = (items: Item[]): Item[] => items.map((item) => ('open' in item && item.open ? { ...item, open: false } : item))

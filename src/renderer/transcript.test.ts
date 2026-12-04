@@ -1,0 +1,96 @@
+import { describe, expect, it } from 'vitest'
+import type { AgentEvent, AgentStatus } from '../core/agent/interface'
+import type { Entry } from '../preload/api'
+import { diffLineKind, diffLines, diffStats } from './diff'
+import { type Transcript, emptyTranscript, reduce } from './transcript'
+
+const entry = (event: AgentEvent, status: AgentStatus = 'running'): Entry => ({ event, status })
+const play = (events: AgentEvent[], from: Transcript = emptyTranscript) =>
+  events.reduce((t, event) => reduce(t, { entry: entry(event) }), from)
+
+const call = { id: 'c1', name: 'Write', summary: 'note.txt', inputJSON: '{"file_path":"note.txt"}' }
+const diff = { path: 'note.txt', unified: '@@ -0,0 +1 @@\n+hi\n' }
+
+describe('transcript', () => {
+  it('streams text deltas into one message', () => {
+    const t = play([
+      { type: 'userMessage', message: { text: 'reply hi there', author: 'user' } },
+      { type: 'turnStarted' },
+      { type: 'messageStarted', id: 'm1' },
+      { type: 'textDelta', id: 'm1', text: 'hi ' },
+      { type: 'textDelta', id: 'm1', text: 'there' },
+    ])
+    expect(t.items).toMatchObject([
+      { kind: 'user', message: { text: 'reply hi there' } },
+      { kind: 'text', key: 'm1', text: 'hi there', open: true },
+    ])
+    const done = play([{ type: 'messageFinished', id: 'm1' }], t)
+    expect(done.items[1]).toMatchObject({ open: false, text: 'hi there' })
+  })
+
+  it('starts a message for a delta that arrives without messageStarted', () => {
+    expect(play([{ type: 'textDelta', id: 'm1', text: 'x' }]).items).toMatchObject([{ kind: 'text', text: 'x', open: true }])
+  })
+
+  it('pairs a tool result and its diff with the call', () => {
+    const t = play([
+      { type: 'toolCallStarted', call },
+      { type: 'toolCallFinished', id: 'c1', result: { isError: false, output: '', diff } },
+    ])
+    expect(t.items).toEqual([{ kind: 'tool', key: 'c1', call, result: { isError: false, output: '', diff }, open: false }])
+  })
+
+  it('closes a request when it is resolved', () => {
+    const request = { id: 'r1', kind: { type: 'permission' as const, tool: 'Write', summary: 'note.txt', inputJSON: '{}' } }
+    const open = play([{ type: 'request', request }])
+    expect(open.items).toMatchObject([{ kind: 'request', open: true }])
+    expect(play([{ type: 'requestResolved', id: 'r1' }], open).items).toMatchObject([{ kind: 'request', open: false }])
+  })
+
+  it('closes streaming items and notes an interrupt', () => {
+    const t = play([
+      { type: 'messageStarted', id: 'm1' },
+      { type: 'textDelta', id: 'm1', text: '1 2' },
+      { type: 'toolCallStarted', call },
+      { type: 'turnFinished', outcome: { type: 'interrupted' } },
+    ])
+    expect(t.items).toMatchObject([
+      { kind: 'text', open: false },
+      { kind: 'tool', open: false },
+      { kind: 'notice', text: 'Interrupted', error: false },
+    ])
+  })
+
+  it('shows failures and crashes as errors, and a clean turn end as nothing', () => {
+    expect(play([{ type: 'turnFinished', outcome: { type: 'completed' } }]).items).toEqual([])
+    const t = play([
+      { type: 'turnFinished', outcome: { type: 'failed', message: 'boom' } },
+      { type: 'ended', end: { type: 'crashed', message: 'exit 1' } },
+    ])
+    expect(t.items).toMatchObject([
+      { kind: 'notice', text: 'Turn failed: boom', error: true },
+      { kind: 'notice', text: 'Agent crashed: exit 1', error: true },
+    ])
+    expect(new Set(t.items.map((item) => item.key)).size).toBe(2)
+  })
+
+  it('takes the status from each entry and rebuilds from a backlog', () => {
+    const backlog = [entry({ type: 'userMessage', message: { text: 'a', author: 'user' } }), entry({ type: 'turnStarted' }, 'running')]
+    const stale = play([{ type: 'messageStarted', id: 'old' }])
+    expect(reduce(stale, { backlog })).toEqual({ items: [{ kind: 'user', key: 'u0', message: { text: 'a', author: 'user' } }], status: 'running' })
+    expect(reduce(stale, { entry: entry({ type: 'turnFinished', outcome: { type: 'completed' } }, 'idle') }).status).toBe('idle')
+  })
+
+  it('adds local errors as notices', () => {
+    expect(reduce(emptyTranscript, { error: 'sessionEnded' }).items).toMatchObject([{ kind: 'notice', text: 'sessionEnded', error: true }])
+  })
+})
+
+describe('diff', () => {
+  it('classifies unified diff lines and counts changes', () => {
+    const unified = '--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n keep\n-old\n+new\n+more\n\\ No newline at end of file\n'
+    expect(diffLines(unified).map(diffLineKind)).toEqual(['meta', 'meta', 'hunk', 'context', 'removed', 'added', 'added', 'meta'])
+    expect(diffStats(unified)).toEqual({ added: 2, removed: 1 })
+    expect(diffStats(diff.unified)).toEqual({ added: 1, removed: 0 })
+  })
+})
