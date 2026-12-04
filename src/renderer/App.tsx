@@ -17,6 +17,7 @@ const STATUS_LABEL: Record<AgentStatus, string> = {
 }
 
 const NEW_CHAT: Record<AgentKind, string> = { 'claude-code': 'New chat', codex: 'New Codex chat', fake: 'New fake chat' }
+const KIND_LABEL: Record<AgentKind, string> = { 'claude-code': 'Claude Code', codex: 'Codex', fake: 'Fake' }
 
 export function App() {
   const [agents, setAgents] = useState<AgentInfo[]>([])
@@ -91,7 +92,7 @@ function AgentChat({ agent }: { agent: AgentInfo }) {
     <main className="chat">
       <header className="titlebar">
         <span className={`dot ${status}`} aria-hidden />
-        {agent.name} <span className="muted">· {STATUS_LABEL[status]}</span>
+        {agent.name} <span className="muted">· {KIND_LABEL[agent.kind]} · {STATUS_LABEL[status]}</span>
         {agent.attachCommand && (
           <span className="actions">
             <button type="button" aria-pressed={raw} onClick={() => setRaw(!raw)}>

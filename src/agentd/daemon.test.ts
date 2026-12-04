@@ -142,6 +142,7 @@ describe('Agentd', () => {
     const delivered = (e: Entry) => e.event.type === 'userMessage' && e.event.message.author === 'system' && e.event.message.text.includes('second result')
     await waitUntil('result message to the parent', () => entries.some(delivered))
     expect(tokens.has('lead-2')).toBe(true) // the default name
+    expect(await control(token, 'spawn_agent', { task: 'x', agent_type: 'codex' })).toEqual({ text: 'agent_type must be one of: fake', isError: true }) // not installed
 
     // Mid-turn, results wait for the turn to end, and one picked up by wait_for_agent isn't sent again.
     await client.call({ type: 'send', agent: lead.id, text: 'question' })

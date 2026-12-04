@@ -159,8 +159,10 @@ export class Agentd {
         if (!task) throw new Error('spawn_agent needs a task')
         const siblings = [...this.agents.values()].filter((a) => a.parent === caller).length
         const name = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : `${caller.info.name}-${siblings + 1}`
+        const kind = (args.agent_type ?? caller.info.kind) as AgentKind
+        if (!this.adapters[kind]) throw new Error(`agent_type must be one of: ${this.kinds().join(', ')}`)
         // shortcut: sub-agents share the parent's folder until worktrees (T22) give each writer its own.
-        const child = await this.launch(caller.info.kind, name, caller.info.workingDirectory, false, caller)
+        const child = await this.launch(kind, name, caller.info.workingDirectory, false, caller)
         await this.agent(child.id).session.send({ text: task, author: 'parent' })
         return `Started sub-agent "${name}" with agent_id ${child.id}. Its result comes back when it finishes: call wait_for_agent, or it is sent to you as a message.`
       }
@@ -199,7 +201,7 @@ export class Agentd {
   private async handle(connection: Connection, request: UiRequest): Promise<unknown> {
     switch (request.type) {
       case 'hello':
-        return { stamp: this.stamp, kinds: Object.keys(this.adapters).filter((kind) => this.adapters[kind as AgentKind]) }
+        return { stamp: this.stamp, kinds: this.kinds() }
       case 'launch':
         return this.launch(request.kind, request.name, request.workingDirectory, request.readOnly ?? false)
       case 'send':
@@ -266,7 +268,6 @@ export class Agentd {
     const adapter = this.adapters[kind]
     if (!adapter) throw new AgentError('launchFailed', `${kind} is not available`)
     const id = randomUUID()
-    // shortcut: the token is unused until the control socket (T15) checks it.
     const token = randomBytes(16).toString('hex')
     const session = await adapter.launch({ agentID: id, name, workingDirectory, readOnly, agentToken: token })
     const { tmux } = this
@@ -337,6 +338,11 @@ export class Agentd {
     // Mid-turn the parent may still call wait_for_agent for it: hold it until the turn ends.
     if (parent.info.status !== 'idle') return void parent.unread.set(agent.info.id, text)
     parent.session.send({ text, author: 'system' }).catch(() => undefined) // the parent ended meanwhile
+  }
+
+  /** The kinds it can run: an adapter is missing when its CLI isn't installed. */
+  private kinds(): AgentKind[] {
+    return (Object.keys(this.adapters) as AgentKind[]).filter((kind) => this.adapters[kind])
   }
 
   private list(): AgentInfo[] {
