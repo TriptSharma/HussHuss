@@ -1,0 +1,20 @@
+appId: local.husshuss.HussHuss
+productName: HussHuss
+directories:
+  output: dist
+# Everything is bundled by electron-vite, so the app ships no node_modules.
+files:
+  - out/**/*
+  - package.json
+# The helpers run outside the window process (in tmux panes, and later under launchd),
+# so keep them as real files next to the archive.
+asarUnpack:
+  - out/main/**
+extraResources:
+  - from: config/tmux.conf
+    to: tmux.conf
+npmRebuild: false
+mac:
+  category: public.app-category.developer-tools
+  target: dir
+  identity: '-'
