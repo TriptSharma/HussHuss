@@ -1,5 +1,4 @@
-import { spawn } from 'node:child_process'
-import { connect } from 'node:net'
+import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
 import { basename } from 'node:path'
 import { createInterface } from 'node:readline'
 import { parseArgs } from 'node:util'
@@ -7,20 +6,21 @@ import { ClaudeProtocol } from '../core/agent/claude/protocol'
 import { type CodexStart, CodexProtocol } from '../core/agent/codex/protocol'
 import type { AgentEvent } from '../core/agent/interface'
 import type { CliProtocol, RunnerCommand, RunnerStarted } from '../core/agent/runner-link'
+import { HubLink } from './hub-link'
 import { LineEditor } from './line-editor'
 import { Screen, paneAnswer, render } from './pane'
 import { Runner } from './runner'
 
 // agent-runner: runs in an agent's tmux window, owns the CLI's stdio and connects it to the adapter
-// (DESIGN.md §3.3). Usage: runner --socket <path> --protocol <kind> [--start <json>] -- <cli> [args...]
+// (DESIGN.md §3.3). Usage: runner --hub <path> --agent <id> --protocol <kind> [--start <json>] -- <cli> [args...]
 
 const { values, positionals } = parseArgs({
-  options: { socket: { type: 'string' }, protocol: { type: 'string' }, start: { type: 'string' } },
+  options: { hub: { type: 'string' }, agent: { type: 'string' }, protocol: { type: 'string' }, start: { type: 'string' } },
   allowPositionals: true,
 })
 const [command, ...args] = positionals
-if (!values.socket || !command) {
-  process.stderr.write('usage: runner --socket <path> --protocol <kind> -- <cli> [args...]\n')
+if (!values.hub || !values.agent || !command) {
+  process.stderr.write('usage: runner --hub <path> --agent <id> --protocol <kind> -- <cli> [args...]\n')
   process.exit(2)
 }
 
@@ -47,39 +47,21 @@ if (tty) {
 const editor = new LineEditor(onSubmit, onInterrupt)
 const screen = new Screen(process.stdout, () => editor.display)
 
-// The CLI, without the variable that makes Electron run as Node.
-const { ELECTRON_RUN_AS_NODE: _, ...environment } = process.env
-const cli = spawn(command, args, { env: environment, stdio: ['pipe', 'pipe', 'pipe'] })
+const dim = (text: string) => `  \x1b[2m${text}\x1b[0m`
+const link = new HubLink(values.hub, values.agent, onCommand, (notice) => screen.write(dim(notice)))
+let cli: ChildProcessWithoutNullStreams | undefined
+let runner: Runner | undefined
 let stderr = ''
-cli.stderr.on('data', (chunk: Buffer) => (stderr = (stderr + chunk.toString()).slice(-4000)))
-cli.stdin.on('error', () => undefined) // the CLI exited; 'close' reports it
-
-// shortcut: no buffering or reconnect if the adapter goes away; comes with agentd in T15/T20.
-const socket = connect(values.socket)
-socket.on('error', (error) => screen.write(`\x1b[31mlost the app connection: ${error.message}\x1b[0m`))
+// The dead pane keeps this status (remain-on-exit): 0 only for a stop, so a crash shows after a restart.
+let stopped = false
 
 function emit(event: AgentEvent): void {
-  if (!socket.destroyed) socket.write(JSON.stringify(event) + '\n')
+  link.send(event)
   render(screen, event)
 }
 
-const runner = new Runner(protocol, (text) => cli.stdin.write(text), emit)
-
-// A CLI that picks its own session id hands it over before any event, or says why it couldn't.
-const report = (started: RunnerStarted) => socket.write(JSON.stringify(started) + '\n')
-protocol.start?.((text) => cli.stdin.write(text)).then(
-  (id) => report({ started: id }),
-  (error: unknown) => {
-    const message = error instanceof Error ? error.message : String(error)
-    screen.write(`\x1b[31m${message}\x1b[0m`)
-    report({ startFailed: message })
-    cli.kill('SIGTERM')
-  },
-)
-
-createInterface({ input: cli.stdout }).on('line', (line) => runner.cliLine(line))
-createInterface({ input: socket }).on('line', (line) => {
-  const message = JSON.parse(line) as RunnerCommand
+function onCommand(message: RunnerCommand): void {
+  if (!runner || !cli) return
   switch (message.type) {
     case 'send':
       return runner.send(message.message)
@@ -87,28 +69,60 @@ createInterface({ input: socket }).on('line', (line) => {
       return void runner.respond(message.id, message.answer)
     case 'interrupt':
       return void runner.interrupt()
-    case 'stop':
+    case 'stop': {
       stopped = true
       runner.stop()
       cli.stdin.end() // Claude Code exits at the end of its input
-      setTimeout(() => cli.kill('SIGTERM'), 5_000).unref()
+      const running = cli
+      setTimeout(() => running.kill('SIGTERM'), 5_000).unref()
+    }
   }
-})
+}
 
-cli.on('error', (error) => {
-  stderr += `\n${error.message}`
-})
-// The dead pane keeps this status (remain-on-exit): 0 only for a stop, so a crash shows after a restart.
-let stopped = false
-cli.on('close', (code) => {
-  runner.exited(code, stderr)
+/** Starts the CLI once agentd has handed over the agent's token, which the CLI passes to the app's MCP shim. */
+function startCli(token: string | undefined): void {
+  // Without the variable that makes Electron run as Node.
+  const { ELECTRON_RUN_AS_NODE: _, ...environment } = process.env
+  const child = spawn(command!, args, { env: { ...environment, ...(token ? { AGENT_TOKEN: token } : {}) }, stdio: ['pipe', 'pipe', 'pipe'] })
+  cli = child
+  child.stderr.on('data', (chunk: Buffer) => (stderr = (stderr + chunk.toString()).slice(-4000)))
+  child.stdin.on('error', () => undefined) // the CLI exited; 'close' reports it
+  const running = new Runner(protocol, (text) => child.stdin.write(text), emit)
+  runner = running
+
+  // A CLI that picks its own session id hands it over before any event, or says why it couldn't.
+  const report = (started: RunnerStarted) => link.send(started)
+  protocol.start?.((text) => child.stdin.write(text)).then(
+    (id) => report({ started: id }),
+    (error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error)
+      screen.write(`\x1b[31m${message}\x1b[0m`)
+      report({ startFailed: message })
+      child.kill('SIGTERM')
+    },
+  )
+
+  createInterface({ input: child.stdout }).on('line', (line) => running.cliLine(line))
+  child.on('error', (error) => {
+    stderr += `\n${error.message}`
+  })
+  child.on('close', (code) => {
+    running.exited(code, stderr)
+    restoreTerminal()
+    const status = stopped ? 0 : code || 1
+    void link.end().then(() => process.exit(status))
+    setTimeout(() => process.exit(status), 1_000).unref()
+  })
+}
+
+link.open().then(startCli, (error: unknown) => {
+  screen.write(`\x1b[31mcould not reach the app: ${error instanceof Error ? error.message : String(error)}\x1b[0m`)
   restoreTerminal()
-  const status = stopped ? 0 : code || 1
-  socket.end(() => process.exit(status))
-  setTimeout(() => process.exit(status), 1_000).unref()
+  process.exit(1)
 })
 
 function onSubmit(text: string): void {
+  if (!runner) return
   const request = runner.firstRequest
   if (!request) return runner.send({ text, author: 'user' })
   const answer = paneAnswer(request.kind, text)
@@ -117,9 +131,9 @@ function onSubmit(text: string): void {
 }
 
 function onInterrupt(): void {
-  if (runner.isTurnRunning) {
+  if (runner?.isTurnRunning) {
     screen.write('  \x1b[33m^C interrupting…\x1b[0m')
-    runner.interrupt()
+    runner?.interrupt()
   } else {
     editor.clear()
     screen.redraw()
@@ -133,7 +147,7 @@ process.stdin.on('data', (data: Buffer) => {
 
 for (const signal of ['SIGTERM', 'SIGHUP'] as const) {
   process.on(signal, () => {
-    cli.kill('SIGTERM')
+    cli?.kill('SIGTERM')
     restoreTerminal()
     process.exit(0)
   })

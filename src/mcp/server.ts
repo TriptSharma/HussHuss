@@ -1,5 +1,6 @@
 import { connect } from 'node:net'
 import { createInterface } from 'node:readline'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { APP_NAME } from '../core/identity'
 import { type ControlCall, type ControlReply, MCP_SERVER, TOOLS } from '../core/control-protocol'
 
@@ -47,12 +48,35 @@ export function callControl(socket: string, call: ControlCall): Promise<ControlR
     const connection = connect(socket)
     connection.once('error', reject)
     connection.once('connect', () => connection.write(JSON.stringify(call) + '\n'))
-    createInterface({ input: connection }).once('line', (line) => {
-      connection.end()
-      resolve(JSON.parse(line) as ControlReply)
-    })
-    connection.once('close', () => reject(new Error('agentd closed the connection')))
+    createInterface({ input: connection })
+      .once('line', (line) => {
+        connection.end()
+        resolve(JSON.parse(line) as ControlReply)
+      })
+      .on('error', () => undefined) // readline repeats the socket's errors, and throws if nobody listens
+    connection.once('close', () => reject(new Error('agentd closed the connection; the app may have restarted, so check list_agents before repeating this call')))
   })
+}
+
+/** Tools that are safe to repeat when agentd drops the call midway. */
+const REPEATABLE = new Set(['wait_for_agent', 'list_agents'])
+
+/**
+ * `callControl` that rides out agentd restarting (the app relaunching): it keeps trying the next
+ * agentd for `patienceMs` after the first failure. A call dropped midway is repeated only if that is safe.
+ */
+export async function callAgentd(socket: string, call: ControlCall, patienceMs = 30_000, retryMs = 500): Promise<ControlReply> {
+  let deadline: number | undefined
+  for (;;) {
+    try {
+      return await callControl(socket, call)
+    } catch (error) {
+      const unreached = ['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code ?? '')
+      deadline ??= Date.now() + patienceMs
+      if ((!unreached && !REPEATABLE.has(call.tool)) || Date.now() >= deadline) throw error
+      await sleep(retryMs)
+    }
+  }
 }
 
 /** Serves MCP on `input`/`output` until input ends. Calls run concurrently; replies carry their ids. */

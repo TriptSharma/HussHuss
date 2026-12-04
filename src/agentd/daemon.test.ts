@@ -46,9 +46,8 @@ describe('Agentd', () => {
     await late.call({ type: 'watch', agent })
     expect(backlog).toEqual(entries)
 
-    await expect(client.call({ type: 'quit' })).rejects.toThrow('still running')
     await client.call({ type: 'stop', agent })
-    await client.call({ type: 'quit' })
+    await client.call({ type: 'quit' }) // allowed with agents running too: the next agentd reattaches them
     await waitUntil('quit', () => quits === 1)
 
     await agentd.close() // with clients still connected

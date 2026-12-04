@@ -52,7 +52,8 @@ async function connect(): Promise<UiClient> {
   if (found) {
     const { stamp: theirs } = (await found.call({ type: 'hello' })) as { stamp: string }
     if (theirs === stamp) return adopt(found)
-    // An agentd from another build: replace it, unless it still runs agents.
+    // An agentd from another build: replace it. Its agents keep running and the new one reattaches them;
+    // one from before T20 refuses while it runs agents, so it stays.
     const quit = await found.call({ type: 'quit' }).then(() => true, () => false)
     if (quit) found.close()
     else {

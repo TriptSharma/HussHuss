@@ -28,7 +28,9 @@ export class UiClient {
       closed(): void
     },
   ) {
-    createInterface({ input: socket }).on('line', (line) => this.receive(JSON.parse(line) as UiPush))
+    createInterface({ input: socket })
+      .on('line', (line) => this.receive(JSON.parse(line) as UiPush))
+      .on('error', () => undefined) // readline repeats the socket's errors, and throws if nobody listens
     socket.on('error', () => undefined) // 'close' follows
     socket.on('close', () => {
       for (const { reject } of this.pending.values()) reject(new UiError('disconnected', 'agentd went away'))

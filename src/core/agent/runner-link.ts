@@ -1,9 +1,6 @@
-import { randomUUID } from 'node:crypto'
-import { once } from 'node:events'
-import { type Socket, createServer } from 'node:net'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { createInterface } from 'node:readline'
+import { chmod, rm } from 'node:fs/promises'
+import { type Server, type Socket, connect, createServer } from 'node:net'
+import { type Interface, createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { AsyncQueue } from '../async-queue'
 import type { TmuxServer } from '../tmux/server'
@@ -22,9 +19,14 @@ import {
   accepts,
 } from './interface'
 
-// The link between an adapter (in agentd) and the agent-runner in the agent's tmux window
-// (DESIGN.md §3.3). The runner runs the CLI and speaks its protocol; the adapter only builds the
-// command line. Runner → adapter: one `AgentEvent` per JSON line. Adapter → runner: `RunnerCommand`s.
+// The link between agentd and the agent-runner in each agent's tmux window (DESIGN.md §3.3). The
+// runner runs the CLI and speaks its protocol; the adapter only builds the command line.
+//
+// Every runner connects to agentd's runner socket (the hub) and says hello with its agent id. On its
+// first hello the reply carries the agent's control token, so the token is never on a command line.
+// If agentd goes away the runner keeps its CLI running, buffers events and reconnects to the next
+// agentd, which reattaches it (T20). Runner → agentd: one `AgentEvent` per JSON line. agentd →
+// runner: `RunnerCommand`s.
 
 /** A CLI's protocol, for the runner: stdout lines in, stdin lines out. */
 export interface CliProtocol {
@@ -36,7 +38,17 @@ export interface CliProtocol {
   interrupt(): string
 }
 
-/** The runner's first line, before any event, when its protocol has a `start` handshake. */
+/** The runner's first line on every connection. */
+export interface RunnerHello {
+  hello: string
+}
+
+/** The hub's answer: the token on the runner's first connection, nothing on a reconnect. */
+export interface HubWelcome {
+  token?: string
+}
+
+/** The runner's next line after the welcome, when its protocol has a `start` handshake. */
 export type RunnerStarted = { started: string } | { startFailed: string }
 
 export type RunnerCommand =
@@ -49,13 +61,88 @@ export interface RunnerOptions {
   tmux: TmuxServer
   /** The built runner script (out/main/runner.js). It runs on this process's Node: Electron's, as plain Node. */
   script: string
+  hub: RunnerHub
+}
+
+/** A runner's connection, after its hello. */
+export interface RunnerLink {
+  socket: Socket
+  lines: Interface
+}
+
+/** agentd's runner socket: hands each runner's connection to whoever expects that agent. */
+export class RunnerHub {
+  private server?: Server
+  private readonly expected = new Map<string, { token?: string; take: (link: RunnerLink) => void }>()
+
+  /** Keep `path` short: socket paths max out at 104 bytes. */
+  constructor(readonly path: string) {}
+
+  async listen(): Promise<void> {
+    await rm(this.path, { force: true }) // a stale socket from an agentd that died; agentd checked it isn't running
+    this.server = createServer((socket) => this.accept(socket))
+    await new Promise<void>((resolve, reject) => this.server!.once('error', reject).listen(this.path, resolve))
+    await chmod(this.path, 0o600)
+  }
+
+  close(): Promise<void> {
+    return new Promise((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()))
+  }
+
+  /** The next connection from `agentID`'s runner. `token` goes to a runner that is just starting. */
+  expect(agentID: string, token?: string): Promise<RunnerLink> {
+    return new Promise((take) => this.expected.set(agentID, { token, take }))
+  }
+
+  cancel(agentID: string): void {
+    this.expected.delete(agentID)
+  }
+
+  private accept(socket: Socket): void {
+    socket.on('error', () => undefined) // 'close' follows
+    const lines = createInterface({ input: socket }).on('error', () => undefined) // readline repeats the socket's errors, and throws if nobody listens
+    const hello = (line: string) => {
+      lines.off('line', hello)
+      let agentID = ''
+      try {
+        agentID = (JSON.parse(line) as RunnerHello).hello
+      } catch {
+        // not a runner
+      }
+      const expected = this.expected.get(agentID)
+      if (!expected) return void socket.destroy() // not (yet) known: the runner retries
+      this.expected.delete(agentID)
+      socket.write(JSON.stringify({ token: expected.token } satisfies HubWelcome) + '\n')
+      expected.take({ socket, lines }) // synchronously, so the lines after the hello reach the session
+    }
+    lines.on('line', hello)
+  }
+}
+
+/**
+ * Connects to the hub as `agentID`'s runner and resolves with the welcome. Every later line goes to
+ * `onLine`, attached as the welcome arrives: commands can follow it in the same chunk.
+ */
+export function connectHub(path: string, agentID: string, onLine: (line: string) => void): Promise<{ welcome: HubWelcome; socket: Socket }> {
+  return new Promise((resolve, reject) => {
+    const socket = connect(path)
+    const fail = (error: Error) => (socket.destroy(), reject(error))
+    socket.on('error', fail)
+    socket.once('close', () => reject(new Error('agentd closed the connection')))
+    socket.once('connect', () => socket.write(JSON.stringify({ hello: agentID } satisfies RunnerHello) + '\n'))
+    const lines = createInterface({ input: socket }).on('error', () => undefined) // readline repeats the socket's errors, and throws if nobody listens
+    const welcome = (line: string) => {
+      lines.off('line', welcome).on('line', onLine)
+      socket.off('error', fail).removeAllListeners('close')
+      resolve({ welcome: JSON.parse(line) as HubWelcome, socket })
+    }
+    lines.on('line', welcome)
+  })
 }
 
 /**
  * Starts the runner in a new tmux window and resolves once it has connected back. With `start`
  * (JSON, for its protocol's handshake) it resolves once the runner reports the session id.
- * shortcut: one socket per session, served by the adapter; moves to agentd's control socket with
- * reconnects in T15/T20.
  */
 export async function startRunner(
   options: RunnerOptions,
@@ -66,42 +153,65 @@ export async function startRunner(
   environment: Record<string, string>,
   start?: unknown,
 ): Promise<AgentSession> {
-  const path = join(tmpdir(), `husshuss-${randomUUID().slice(0, 8)}.sock`) // short: socket paths max out at 104 bytes
-  const server = createServer()
-  await new Promise<void>((resolve, reject) => server.once('error', reject).listen(path, resolve))
+  const { tmux, hub } = options
+  const linked = hub.expect(config.agentID, config.agentToken)
   let window: string | undefined
   try {
-    const connection = once(server, 'connection', { signal: AbortSignal.timeout(15_000) })
-    window = await options.tmux.createWindow({
+    window = await tmux.createWindow({
       agentID: config.agentID,
       name: config.name,
       directory: config.workingDirectory,
-      command: [process.execPath, options.script, '--socket', path, '--protocol', ref.kind, ...(start ? ['--start', JSON.stringify(start)] : []), '--', ...cli],
-      environment: { ELECTRON_RUN_AS_NODE: '1', AGENT_TOKEN: config.agentToken, ...environment },
+      command: [process.execPath, options.script, '--hub', hub.path, '--agent', config.agentID, '--protocol', ref.kind, ...(start ? ['--start', JSON.stringify(start)] : []), '--', ...cli],
+      environment: { ELECTRON_RUN_AS_NODE: '1', ...environment },
     })
-    const [socket] = (await connection) as [Socket]
-    server.close() // stops listening and removes the socket file; the connection stays
-    const id = window
-    // A stopped agent's window goes; a crashed one stays, so its pane shows what happened.
+    const link = await Promise.race([linked, sleep(15_000).then(() => Promise.reject(new Error('the runner did not connect')))])
     // With a handshake, the runner reports the id even when it is known (resume): it is ready only then.
-    const session = new RunnerSession(start ? { ...ref, id: '' } : ref, capabilities, socket, async (end) => {
-      if (end.type === 'stopped') await options.tmux.killWindow(id).catch(() => undefined)
-    })
+    const session = new RunnerSession(start ? { ...ref, id: '' } : ref, capabilities, killOnStop(tmux, window))
+    session.attach(link)
     await session.started
     return session
   } catch (error) {
-    server.close()
-    const pane = window ? await options.tmux.capture(window).catch(() => '') : ''
-    if (window) await options.tmux.killWindow(window).catch(() => undefined)
+    hub.cancel(config.agentID)
+    const pane = window ? await tmux.capture(window).catch(() => '') : ''
+    if (window) await tmux.killWindow(window).catch(() => undefined)
     if (error instanceof AgentError && error.code === 'unknownSession') throw error
     throw new AgentError('launchFailed', `${String(error)}\n${pane.trim().split('\n').slice(-10).join('\n')}`)
   }
 }
 
+/**
+ * The session of an agent whose runner is still running from a previous agentd: it attaches when the
+ * runner reconnects, and counts as crashed if it doesn't within `timeoutMs`. `open` are the requests
+ * the store still has open; the runner's buffered events close any answered meanwhile.
+ */
+export function reattachRunner(
+  hub: RunnerHub,
+  tmux: TmuxServer,
+  agentID: string,
+  window: string,
+  ref: SessionRef,
+  capabilities: Capabilities,
+  open: UserRequest[],
+  timeoutMs = 30_000,
+): RunnerSession {
+  const session = new RunnerSession(ref, capabilities, killOnStop(tmux, window), open)
+  const timer = setTimeout(() => {
+    hub.cancel(agentID)
+    session.lost('The agent runner did not reconnect after agentd restarted.')
+  }, timeoutMs)
+  void hub.expect(agentID).then((link) => (clearTimeout(timer), session.attach(link)))
+  return session
+}
+
+/** A stopped agent's window goes; a crashed one stays, so its pane shows what happened. */
+const killOnStop = (tmux: TmuxServer, window: string) => async (end: SessionEnd) => {
+  if (end.type === 'stopped') await tmux.killWindow(window).catch(() => undefined)
+}
+
 /** Codex says this when `thread/resume` or `thread/fork` names a thread it doesn't have. */
 const startError = (message: string) => (/no rollout found|invalid session id/.test(message) ? 'unknownSession' : 'launchFailed')
 
-/** The adapter's side of a runner connection. */
+/** agentd's side of a runner: commands written before the runner (re)connects wait for it. */
 export class RunnerSession implements AgentSession {
   readonly events = new AsyncQueue<AgentEvent>()
   /** Settles once the session has its id: at once, or when the runner reports it. */
@@ -110,24 +220,37 @@ export class RunnerSession implements AgentSession {
   private readonly open = new Map<RequestID, UserRequest>()
   private ended = false
   private readonly endedSignal = Promise.withResolvers<void>()
+  private socket?: Socket
+  private readonly unsent: string[] = []
 
   constructor(
     public ref: SessionRef,
     private readonly capabilities: Capabilities,
-    private readonly socket: Socket,
     private readonly cleanup: (end: SessionEnd) => Promise<void>,
+    open: UserRequest[] = [],
   ) {
+    for (const request of open) this.open.set(request.id, request)
     this.started = this.startedSignal.promise
     this.started.catch(() => undefined) // also seen by startRunner
     if (ref.id) this.startedSignal.resolve()
-    createInterface({ input: socket }).on('line', (line) => {
+  }
+
+  /** The runner connected: commands flow, and its lines (Codex's start report first) become events. */
+  attach({ socket, lines }: RunnerLink): void {
+    this.socket = socket
+    lines.on('line', (line) => {
       const message = JSON.parse(line) as AgentEvent | RunnerStarted
       if ('started' in message) return void ((this.ref = { ...this.ref, id: message.started }), this.startedSignal.resolve())
       if ('startFailed' in message) return this.startedSignal.reject(new AgentError(startError(message.startFailed), message.startFailed))
       this.receive(message)
     })
-    socket.on('error', () => undefined) // 'close' follows
-    socket.on('close', () => this.finish({ type: 'crashed', message: 'The agent runner disconnected.' }))
+    socket.on('close', () => this.lost('The agent runner disconnected.'))
+    for (const line of this.unsent.splice(0)) socket.write(line)
+  }
+
+  /** The runner is gone without saying it ended. */
+  lost(message: string): void {
+    this.finish({ type: 'crashed', message })
   }
 
   async send(message: OutgoingMessage): Promise<void> {
@@ -180,7 +303,7 @@ export class RunnerSession implements AgentSession {
     this.startedSignal.reject(new AgentError('launchFailed', end.type === 'crashed' ? end.message : 'stopped while starting'))
     this.events.push({ type: 'ended', end })
     this.events.end()
-    this.socket.destroy()
+    this.socket?.destroy()
     this.endedSignal.resolve()
     void this.cleanup(end)
   }
@@ -190,6 +313,8 @@ export class RunnerSession implements AgentSession {
   }
 
   private write(command: RunnerCommand): void {
-    this.socket.write(JSON.stringify(command) + '\n')
+    const line = JSON.stringify(command) + '\n'
+    if (this.socket) this.socket.write(line)
+    else this.unsent.push(line)
   }
 }

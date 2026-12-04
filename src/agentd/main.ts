@@ -4,6 +4,7 @@ import { parseArgs } from 'node:util'
 import { ClaudeCodeAdapter, locateClaude } from '../core/agent/claude/adapter'
 import { CodexAdapter, locateCodex } from '../core/agent/codex/adapter'
 import { FakeAgentAdapter } from '../core/agent/fake'
+import { RunnerHub } from '../core/agent/runner-link'
 import { TmuxServer } from '../core/tmux/server'
 import { Tmux, locateTmux } from '../core/tmux/tmux'
 import { uiSocketPath } from '../core/paths'
@@ -24,26 +25,35 @@ mkdirSync(dirname(socket), { recursive: true, mode: 0o700 })
 const store = Store.open(join(dirname(socket), 'husshuss.db'))
 const control = join(dirname(socket), 'control.sock')
 const mcp = { script: join(__dirname, 'mcp.js'), socket: control }
+const hub = new RunnerHub(join(dirname(socket), 'runner.sock'))
+// The agents keep running in tmux: the next agentd reattaches them. Not hub.close(): it would wait for
+// the runners' connections, which only this process exiting drops.
 const quit = () => void agentd.close().then(() => (store.close(), process.exit(0)))
 
 const agentd = new Agentd({
   adapters: {
-    'claude-code': tmux && locateClaude() ? new ClaudeCodeAdapter({ tmux, script: runner, mcp }) : undefined,
-    codex: tmux && locateCodex() ? new CodexAdapter({ tmux, script: runner, mcp }) : undefined,
+    'claude-code': tmux && locateClaude() ? new ClaudeCodeAdapter({ tmux, script: runner, hub, mcp }) : undefined,
+    codex: tmux && locateCodex() ? new CodexAdapter({ tmux, script: runner, hub, mcp }) : undefined,
     fake: new FakeAgentAdapter(),
   },
   stamp: String(statSync(__filename).mtimeMs),
   onQuit: quit,
   store,
   tmux,
+  hub,
 })
 
-agentd.listen(socket, control).then(
-  () => console.log(`agentd ${process.pid} listening`),
-  (error: unknown) => {
-    console.error(String(error))
-    process.exit(1)
-  },
-)
-// Agents live in tmux, so agentd exiting leaves them running; their runners lose the connection (T20 reconnects).
+agentd
+  .listen(socket) // refuses when another agentd answers, so the runner socket is free after it
+  .then(() => hub.listen())
+  .then(() => agentd.reattach())
+  .then(() => agentd.listenControl(control))
+  .then(
+    () => console.log(`agentd ${process.pid} listening`),
+    (error: unknown) => {
+      console.error(String(error))
+      process.exit(1)
+    },
+  )
+// Agents live in tmux, so agentd exiting leaves them running; their runners reconnect to the next agentd.
 process.on('SIGTERM', quit)

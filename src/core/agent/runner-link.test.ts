@@ -1,0 +1,79 @@
+import { randomUUID } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, expect, it } from 'vitest'
+import { HubLink } from '../../runner/hub-link'
+import { waitUntil } from '../../test/helpers'
+import type { TmuxServer } from '../tmux/server'
+import type { AgentEvent, UserRequest } from './interface'
+import { type RunnerCommand, RunnerHub, RunnerSession, connectHub, reattachRunner } from './runner-link'
+
+const path = join(tmpdir(), `husshuss-${randomUUID().slice(0, 8)}.sock`)
+const tmux = { killWindow: async () => undefined } as unknown as TmuxServer
+const hubs: RunnerHub[] = []
+const listen = async () => {
+  const hub = new RunnerHub(path)
+  await hub.listen()
+  hubs.push(hub)
+  return hub
+}
+afterEach(async () => {
+  for (const hub of hubs.splice(0)) await hub.close()
+})
+
+function collect(session: RunnerSession): AgentEvent[] {
+  const events: AgentEvent[] = []
+  void (async () => {
+    for await (const event of session.events) events.push(event)
+  })()
+  return events
+}
+
+const request: UserRequest = { id: 'r1', kind: { type: 'permission', tool: 'Bash', summary: 'ls', inputJSON: '{}' } }
+
+it('hands the token to a starting runner, and reattaches it after agentd restarts', async () => {
+  const commands: RunnerCommand[] = []
+  const notices: string[] = []
+  let hub = await listen()
+  const linked = hub.expect('a1', 'secret')
+  const runner = new HubLink(path, 'a1', (command) => commands.push(command), (notice) => notices.push(notice), 20)
+  expect(await runner.open()).toBe('secret')
+
+  const first = new RunnerSession({ kind: 'claude-code', id: 's1' }, new Set(), async () => undefined)
+  const link = await linked
+  first.attach(link)
+  const before = collect(first)
+  runner.send({ type: 'request', request })
+  await first.send({ text: 'hi', author: 'user' })
+  await waitUntil('event and command', () => before.length === 1 && commands.length === 1)
+
+  // agentd dies: its sockets go. The runner keeps its events until a new agentd takes it back.
+  link.socket.destroy()
+  await hub.close()
+  await waitUntil('runner notices', () => notices.includes('lost the app connection; reconnecting…'))
+  runner.send({ type: 'turnStarted' })
+  hub = await listen()
+  await expect(connectHub(path, 'nobody', () => undefined)).rejects.toThrow() // a runner agentd doesn't know is turned away
+
+  const second = reattachRunner(hub, tmux, 'a1', '@1', { kind: 'claude-code', id: 's1' }, new Set(), [request])
+  await second.send({ text: 'queued before the runner is back', author: 'user' })
+  const after = collect(second)
+  await waitUntil('reconnected', () => notices.includes('reconnected to the app'))
+  await waitUntil('buffered event', () => after.length === 1)
+  expect(after).toEqual([{ type: 'turnStarted' }])
+  await second.respond('r1', { type: 'allow' }) // the request it had open before the restart
+  await waitUntil('commands', () => commands.length === 3)
+  expect(commands.slice(1)).toEqual([
+    { type: 'send', message: { text: 'queued before the runner is back', author: 'user' } },
+    { type: 'respond', id: 'r1', answer: { type: 'allow' } },
+  ])
+  await runner.end()
+})
+
+it("counts a runner that doesn't come back as crashed", async () => {
+  const hub = await listen()
+  const session = reattachRunner(hub, tmux, 'ghost', '@2', { kind: 'codex', id: 't1' }, new Set(), [], 50)
+  const events = collect(session)
+  await waitUntil('ended', () => events.length === 1)
+  expect(events).toEqual([{ type: 'ended', end: { type: 'crashed', message: 'The agent runner did not reconnect after agentd restarted.' } }])
+})

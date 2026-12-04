@@ -1,7 +1,12 @@
+import { randomUUID } from 'node:crypto'
+import { type Server, createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { describe, expect, it } from 'vitest'
 import { waitUntil } from '../test/helpers'
-import { answer, serve } from './server'
+import { answer, callAgentd, callControl, serve } from './server'
 
 const ok = async () => ({ text: 'done' })
 
@@ -27,6 +32,35 @@ describe('MCP shim', () => {
     expect(seen).toEqual([['spawn_agent', { task: 't' }]])
     const down = await answer({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'list_agents' } }, () => Promise.reject(new Error('ENOENT')))
     expect(down).toMatchObject({ result: { isError: true, content: [{ text: expect.stringContaining('ENOENT') }] } })
+  })
+
+  it("rejects, and doesn't crash the shim, when agentd isn't there", async () => {
+    await expect(callControl('/tmp/husshuss-no-such-agentd.sock', { token: 't', tool: 'list_agents', args: {} })).rejects.toThrow('ENOENT')
+  })
+
+  it('rides out agentd restarting, repeating only calls that are safe to repeat', async () => {
+    const path = join(tmpdir(), `husshuss-${randomUUID().slice(0, 8)}.sock`)
+    let connections = 0
+    // An agentd that drops each tool's first call midway, as one that quits does, and answers the rest.
+    const seen = new Set<string>()
+    const server: Server = createServer((socket) => {
+      connections++
+      socket.once('data', (data) => {
+        const { tool } = JSON.parse(String(data)) as { tool: string }
+        if (seen.has(tool)) return void socket.end(JSON.stringify({ text: `${tool} answered` }) + '\n')
+        seen.add(tool)
+        socket.destroy()
+      })
+    })
+    const waiting = callAgentd(path, { token: 't', tool: 'wait_for_agent', args: {} }, 5000, 20)
+    await sleep(100) // no agentd yet
+    await new Promise<void>((resolve) => server.listen(path, resolve))
+    expect(await waiting).toEqual({ text: 'wait_for_agent answered' })
+
+    connections = 0
+    await expect(callAgentd(path, { token: 't', tool: 'spawn_agent', args: {} }, 5000, 20)).rejects.toThrow('check list_agents')
+    expect(connections).toBe(1) // not repeated: agentd may have started it
+    await new Promise((resolve) => server.close(resolve))
   })
 
   it('serves calls concurrently over stdio, each reply with its id', async () => {

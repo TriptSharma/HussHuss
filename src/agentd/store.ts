@@ -100,6 +100,9 @@ export interface NewAgent {
   parentID?: string
 }
 
+/** An agent as the store has it: the token only as its hash. */
+export type StoredAgent = Omit<NewAgent, 'token'> & { status: AgentStatus; tokenHash: string }
+
 export class Store {
   private constructor(private readonly db: DatabaseSync) {}
 
@@ -190,6 +193,29 @@ export class Store {
           .run(entry.answer ? 'answered' : 'closed', entry.answer ? JSON.stringify(entry.answer) : null, now, agent, event.id)
       }
     })
+  }
+
+  /** Agents that hadn't ended, oldest first (parents before their sub-agents): what agentd reattaches at start. */
+  liveAgents(): StoredAgent[] {
+    const rows = this.db
+      .prepare(
+        `SELECT agent.id, kind, agent.name, status, parent_id, writes, tmux_window, cli_session_ref, token_hash, project.path
+         FROM agent JOIN session ON session.id = agent.session_id JOIN project ON project.id = session.project_id
+         WHERE status NOT IN ('done', 'failed') ORDER BY agent.rowid`,
+      )
+      .all() as Record<string, string | number | null>[]
+    return rows.map((row) => ({
+      id: String(row.id),
+      kind: row.kind as AgentKind,
+      name: String(row.name),
+      status: row.status as AgentStatus,
+      parentID: row.parent_id === null ? undefined : String(row.parent_id),
+      workingDirectory: String(row.path), // shortcut: the project folder, which every agent uses until worktrees (T22)
+      readOnly: row.writes === 0,
+      tmuxWindow: row.tmux_window === null ? undefined : String(row.tmux_window),
+      sessionRef: JSON.parse(String(row.cli_session_ref)) as SessionRef,
+      tokenHash: String(row.token_hash),
+    }))
   }
 
   /** The agent's conversation, in order, as UI protocol entries. */

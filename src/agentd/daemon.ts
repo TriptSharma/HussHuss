@@ -3,12 +3,13 @@ import { chmod, mkdir, rm } from 'node:fs/promises'
 import { type Server, type Socket, connect, createServer } from 'node:net'
 import { dirname } from 'node:path'
 import { createInterface } from 'node:readline'
-import { type AgentAdapter, type AgentEvent, type AgentKind, type AgentSession, type Answer, AgentError, AgentStatusTracker } from '../core/agent/interface'
+import { type AgentAdapter, type AgentEvent, type AgentKind, type AgentSession, type Answer, type UserRequest, AgentError, AgentStatusTracker } from '../core/agent/interface'
+import { type RunnerHub, reattachRunner } from '../core/agent/runner-link'
 import type { ControlCall, ControlReply } from '../core/control-protocol'
 import { PaneView } from '../core/tmux/pane-view'
 import { TmuxServer } from '../core/tmux/server'
 import type { AgentInfo, Entry, UiPush, UiRequest } from '../core/ui-protocol'
-import type { Store } from './store'
+import type { Store, StoredAgent } from './store'
 
 interface Agent {
   info: AgentInfo
@@ -31,6 +32,9 @@ interface Agent {
   unread: Map<string, string>
 }
 
+/** readline repeats its socket's errors and throws if nobody listens; the socket's own handlers act on them. */
+const lineReader = (socket: Socket) => createInterface({ input: socket }).on('error', () => undefined)
+
 const hash = (token: string) => createHash('sha256').update(token).digest('hex')
 const isDescendant = (agent: Agent, ancestor: Agent): boolean => !!agent.parent && (agent.parent === ancestor || isDescendant(agent.parent, ancestor))
 
@@ -50,6 +54,8 @@ export interface AgentdOptions {
   store: Store
   /** The app's tmux server, for raw terminal views; absent without tmux. */
   tmux?: TmuxServer
+  /** The runner socket the adapters use, for reattaching agents after a restart. */
+  hub?: RunnerHub
 }
 
 /** agentd's core: owns the agents and serves the UI protocol (DESIGN.md §3.1). */
@@ -66,6 +72,7 @@ export class Agentd {
   private readonly onQuit: () => void
   private readonly store: Store
   private readonly tmux?: TmuxServer
+  private readonly hub?: RunnerHub
 
   constructor(options: AgentdOptions) {
     this.adapters = options.adapters
@@ -73,12 +80,58 @@ export class Agentd {
     this.onQuit = options.onQuit
     this.store = options.store
     this.tmux = options.tmux
+    this.hub = options.hub
+  }
+
+  /**
+   * Picks up the agents a previous agentd left running (T20): each one whose tmux window is still
+   * alive is rebuilt from the store and waits for its runner to reconnect. The rest have ended.
+   */
+  async reattach(): Promise<void> {
+    const windows = new Map(((await this.tmux?.windows()) ?? []).map((window) => [window.agentID, window]))
+    for (const stored of this.store.liveAgents()) {
+      const window = windows.get(stored.id)
+      const adapter = this.adapters[stored.kind]
+      if (!window || window.isDead || !adapter || !this.tmux || !this.hub) {
+        this.store.setStatus(stored.id, window?.isDead && window.exitStatus ? 'failed' : 'done')
+        continue
+      }
+      this.adopt(stored, adapter, window.id)
+    }
+    this.broadcastAgents()
+  }
+
+  private adopt(stored: StoredAgent, adapter: AgentAdapter, window: string): void {
+    // Replay the conversation: the status, the open requests and the last result come back as they were.
+    const tracker = new AgentStatusTracker()
+    const open = new Map<string, UserRequest>()
+    const parent = stored.parentID ? this.agents.get(stored.parentID) : undefined
+    const info: AgentInfo = { id: stored.id, name: stored.name, kind: stored.kind, workingDirectory: stored.workingDirectory, status: 'idle', capabilities: [...adapter.capabilities], parent: parent?.info.id }
+    info.attachCommand = `${this.tmux!.tmux.executable} -L ${this.tmux!.tmux.socket} attach -t ${TmuxServer.session}:${window}`
+    const agent: Agent = { info, session: undefined!, watchers: new Set(), answers: new Map(), window, parent, turnText: new Map(), waiters: new Set(), unread: new Map() }
+    for (const { event } of this.store.entries(stored.id)) {
+      tracker.apply(event)
+      this.trackResult(agent, event, false)
+      if (event.type === 'request') open.set(event.request.id, event.request)
+      if (event.type === 'requestResolved') open.delete(event.id)
+      if (event.type === 'turnFinished') open.clear()
+    }
+    info.status = tracker.status
+    agent.session = reattachRunner(this.hub!, this.tmux!, stored.id, window, stored.sessionRef, adapter.capabilities, [...open.values()])
+    this.agents.set(stored.id, agent)
+    this.byToken.set(stored.tokenHash, agent)
+    void this.pump(agent, tracker)
   }
 
   /** Serves the UI protocol on `path` and, given `control`, the agents' control protocol there (DESIGN.md §7). */
   async listen(path: string, control?: string): Promise<void> {
     await this.serve(path, (socket) => this.accept(socket))
-    if (control) await this.serve(control, (socket) => this.acceptControl(socket))
+    if (control) await this.listenControl(control)
+  }
+
+  /** The agents' tool calls. After `reattach()`, so a reattached agent's token is known when its shim retries. */
+  listenControl(path: string): Promise<void> {
+    return this.serve(path, (socket) => this.acceptControl(socket))
   }
 
   /** Stops listening and drops every client: server.close alone waits for them to hang up. */
@@ -116,7 +169,7 @@ export class Agentd {
       for (const agent of this.agents.values()) agent.watchers.delete(connection)
     })
     connection.send({ type: 'agents', agents: this.list() })
-    createInterface({ input: socket }).on('line', (line) => {
+    lineReader(socket).on('line', (line) => {
       let request: UiRequest
       try {
         request = JSON.parse(line) as UiRequest
@@ -135,7 +188,7 @@ export class Agentd {
 
   /** One tool call per connection from an agent's MCP shim; the token says which agent is calling. */
   private acceptControl(socket: Socket): void {
-    createInterface({ input: socket }).once('line', (line) => {
+    lineReader(socket).once('line', (line) => {
       const reply = (r: ControlReply) => void (socket.writable && socket.end(JSON.stringify(r) + '\n'))
       let call: ControlCall
       try {
@@ -252,7 +305,7 @@ export class Agentd {
         return view?.close()
       }
       case 'quit':
-        if ([...this.agents.values()].some(isRunning)) throw new Error('agents are still running')
+        // The agents keep running in tmux; the next agentd reattaches them.
         setImmediate(this.onQuit)
         return
     }
@@ -283,8 +336,7 @@ export class Agentd {
     return info
   }
 
-  private async pump(agent: Agent): Promise<void> {
-    const tracker = new AgentStatusTracker()
+  private async pump(agent: Agent, tracker = new AgentStatusTracker()): Promise<void> {
     for await (const event of agent.session.events) {
       tracker.apply(event)
       const entry: Entry = { event, status: tracker.status }
@@ -303,8 +355,11 @@ export class Agentd {
     }
   }
 
-  /** Collects each turn's text and hands the result to `wait_for_agent`, or else to the parent as a message. */
-  private trackResult(agent: Agent, event: AgentEvent): void {
+  /**
+   * Collects each turn's text and hands the result to `wait_for_agent`, or else to the parent as a
+   * message. Replaying the store (`live` false) only rebuilds the last result.
+   */
+  private trackResult(agent: Agent, event: AgentEvent, live = true): void {
     switch (event.type) {
       case 'turnStarted':
         return agent.turnText.clear()
@@ -313,13 +368,16 @@ export class Agentd {
       case 'turnFinished': {
         const { outcome } = event
         const text = [...agent.turnText.values()].filter((t) => t.trim()).at(-1) ?? '(no reply)'
-        this.deliver(agent, outcome.type === 'completed' ? text : outcome.type === 'interrupted' ? `Interrupted. Last reply: ${text}` : `Failed: ${outcome.message}`)
+        const result = outcome.type === 'completed' ? text : outcome.type === 'interrupted' ? `Interrupted. Last reply: ${text}` : `Failed: ${outcome.message}`
+        if (!live) return void (agent.lastResult = result)
+        this.deliver(agent, result)
         if (agent.unread.size === 0) return
         const results = [...agent.unread.values()].join('\n\n')
         agent.unread.clear()
         return void agent.session.send({ text: results, author: 'system' }).catch(() => undefined) // it ended meanwhile
       }
       case 'ended':
+        if (!live) return
         // A crash always reaches the parent (DESIGN §8); a stop only answers waiters, so stopping everything wakes no one.
         if (agent.waiters.size > 0 || event.end.type === 'crashed') this.deliver(agent, event.end.type === 'stopped' ? `${agent.info.name} was stopped.` : `${agent.info.name} crashed: ${event.end.message}`)
         return
