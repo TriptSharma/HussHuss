@@ -1,0 +1,44 @@
+import type { AgentEvent, AgentKind, AgentStatus, Answer, Capability, RequestID } from './agent/interface'
+
+// The UI protocol between the app window and agentd (DESIGN.md §3.1): one JSON object per line over
+// a Unix socket. The window sends requests; agentd replies to each and pushes agent changes.
+
+export interface AgentInfo {
+  id: string
+  name: string
+  kind: AgentKind
+  workingDirectory: string
+  status: AgentStatus
+  capabilities: Capability[]
+  /** The agent's tmux window, for the raw terminal and the attach command. */
+  window?: string
+}
+
+/** One agent event with the status `AgentStatusTracker` derived after it. */
+export interface Entry {
+  event: AgentEvent
+  status: AgentStatus
+}
+
+export type UiCall =
+  /** Resolves with agentd's build stamp, so the app can replace an agentd left over from an older build. */
+  | { type: 'hello' }
+  | { type: 'launch'; kind: AgentKind; name: string; workingDirectory: string; readOnly?: boolean }
+  | { type: 'send'; agent: string; text: string }
+  | { type: 'respond'; agent: string; request: RequestID; answer: Answer }
+  | { type: 'interrupt'; agent: string }
+  | { type: 'stop'; agent: string }
+  /** Pushes the agent's `backlog`, then each later `entry`, to this connection. */
+  | { type: 'watch'; agent: string }
+  /** Exits agentd, but only while no agent is running. */
+  | { type: 'quit' }
+
+export type UiRequest = UiCall & { id: number }
+
+export type UiPush =
+  | { type: 'reply'; id: number; result?: unknown; error?: { code: string; message: string } }
+  /** Sent on connect and whenever an agent is added or changes status. */
+  | { type: 'agents'; agents: AgentInfo[] }
+  /** Every entry so far, in order with the `entry` pushes: a reply could arrive after a later entry. */
+  | { type: 'backlog'; agent: string; entries: Entry[] }
+  | { type: 'entry'; agent: string; entry: Entry }

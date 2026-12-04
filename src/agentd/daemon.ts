@@ -1,0 +1,162 @@
+import { randomBytes, randomUUID } from 'node:crypto'
+import { chmod, mkdir, rm } from 'node:fs/promises'
+import { type Server, type Socket, connect, createServer } from 'node:net'
+import { dirname } from 'node:path'
+import { createInterface } from 'node:readline'
+import { type AgentAdapter, type AgentKind, type AgentSession, AgentError, AgentStatusTracker } from '../core/agent/interface'
+import type { AgentInfo, Entry, UiPush, UiRequest } from '../core/ui-protocol'
+
+interface Agent {
+  info: AgentInfo
+  session: AgentSession
+  /** shortcut: every event in memory until the store (T19) keeps them. */
+  log: Entry[]
+  watchers: Set<Connection>
+}
+
+interface Connection {
+  send(push: UiPush): void
+}
+
+const isRunning = (agent: Agent) => agent.info.status !== 'done' && agent.info.status !== 'failed'
+
+/** agentd's core: owns the agents and serves the UI protocol (DESIGN.md §3.1). */
+export class Agentd {
+  private readonly agents = new Map<string, Agent>()
+  private readonly connections = new Set<Connection>()
+  private server?: Server
+
+  constructor(
+    private readonly adapters: Partial<Record<AgentKind, AgentAdapter>>,
+    /** Identifies this build: the app replaces an agentd whose stamp differs. */
+    private readonly stamp: string,
+    private readonly onQuit: () => void,
+  ) {}
+
+  async listen(path: string): Promise<void> {
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+    if (await answers(path)) throw new Error(`agentd is already running at ${path}`)
+    await rm(path, { force: true }) // a stale socket from an agentd that died
+    const server = createServer((socket) => this.accept(socket))
+    await new Promise<void>((resolve, reject) => server.once('error', reject).listen(path, resolve))
+    await chmod(path, 0o600)
+    this.server = server
+  }
+
+  async close(): Promise<void> {
+    await new Promise<void>((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()))
+  }
+
+  /** Stops every agent: for tests and shutdown. */
+  async stopAll(): Promise<void> {
+    await Promise.all([...this.agents.values()].map((agent) => agent.session.stop()))
+  }
+
+  private accept(socket: Socket): void {
+    const connection: Connection = { send: (push) => void (socket.writable && socket.write(JSON.stringify(push) + '\n')) }
+    this.connections.add(connection)
+    socket.on('error', () => undefined) // 'close' follows
+    socket.on('close', () => {
+      this.connections.delete(connection)
+      for (const agent of this.agents.values()) agent.watchers.delete(connection)
+    })
+    connection.send({ type: 'agents', agents: this.list() })
+    createInterface({ input: socket }).on('line', (line) => {
+      let request: UiRequest
+      try {
+        request = JSON.parse(line) as UiRequest
+      } catch {
+        return socket.destroy() // not a UI client
+      }
+      this.handle(connection, request).then(
+        (result) => connection.send({ type: 'reply', id: request.id, result }),
+        (error: unknown) => {
+          const code = error instanceof AgentError ? error.code : 'failed'
+          connection.send({ type: 'reply', id: request.id, error: { code, message: error instanceof Error ? error.message : String(error) } })
+        },
+      )
+    })
+  }
+
+  private async handle(connection: Connection, request: UiRequest): Promise<unknown> {
+    switch (request.type) {
+      case 'hello':
+        return { stamp: this.stamp }
+      case 'launch':
+        return this.launch(request.kind, request.name, request.workingDirectory, request.readOnly ?? false)
+      case 'send':
+        return this.agent(request.agent).session.send({ text: request.text, author: 'user' })
+      case 'respond':
+        return this.agent(request.agent).session.respond(request.request, request.answer)
+      case 'interrupt':
+        return this.agent(request.agent).session.interrupt()
+      case 'stop':
+        return this.agent(request.agent).session.stop()
+      case 'watch': {
+        const agent = this.agent(request.agent)
+        agent.watchers.add(connection)
+        connection.send({ type: 'backlog', agent: request.agent, entries: agent.log })
+        return
+      }
+      case 'quit':
+        if ([...this.agents.values()].some(isRunning)) throw new Error('agents are still running')
+        setImmediate(this.onQuit)
+        return
+    }
+  }
+
+  private agent(id: string): Agent {
+    const agent = this.agents.get(id)
+    if (!agent) throw new Error(`unknown agent ${id}`)
+    return agent
+  }
+
+  private async launch(kind: AgentKind, name: string, workingDirectory: string, readOnly: boolean): Promise<AgentInfo> {
+    const adapter = this.adapters[kind]
+    if (!adapter) throw new AgentError('launchFailed', `${kind} is not available`)
+    const id = randomUUID()
+    // shortcut: the token is unused until the control socket (T15) checks it.
+    const session = await adapter.launch({ agentID: id, name, workingDirectory, readOnly, agentToken: randomBytes(16).toString('hex') })
+    const info: AgentInfo = { id, name, kind, workingDirectory, status: 'idle', capabilities: [...adapter.capabilities] }
+    const agent: Agent = { info, session, log: [], watchers: new Set() }
+    this.agents.set(id, agent)
+    this.broadcastAgents()
+    void this.pump(agent)
+    return info
+  }
+
+  private async pump(agent: Agent): Promise<void> {
+    const tracker = new AgentStatusTracker()
+    for await (const event of agent.session.events) {
+      tracker.apply(event)
+      const entry = { event, status: tracker.status }
+      agent.log.push(entry)
+      for (const watcher of agent.watchers) watcher.send({ type: 'entry', agent: agent.info.id, entry })
+      if (agent.info.status !== entry.status) {
+        agent.info.status = entry.status
+        this.broadcastAgents()
+      }
+    }
+  }
+
+  private list(): AgentInfo[] {
+    return [...this.agents.values()].map((agent) => agent.info)
+  }
+
+  private broadcastAgents(): void {
+    const agents = this.list()
+    for (const connection of this.connections) connection.send({ type: 'agents', agents })
+  }
+}
+
+/** Whether something already serves `path`. */
+function answers(path: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect(path)
+    socket.once('connect', () => {
+      socket.destroy()
+      resolve(true)
+    })
+    socket.once('error', () => resolve(false))
+  })
+}

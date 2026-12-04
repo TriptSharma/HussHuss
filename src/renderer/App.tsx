@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
-import type { AgentStatus } from '../core/agent/interface'
+import type { AgentKind, AgentStatus } from '../core/agent/interface'
+import type { AgentInfo } from '../preload/api'
 import { ChatItem } from './ChatItem'
 import { emptyTranscript, reduce } from './transcript'
 
@@ -13,8 +14,55 @@ const STATUS_LABEL: Record<AgentStatus, string> = {
 }
 
 export function App() {
+  const [agents, setAgents] = useState<AgentInfo[]>([])
+  const [kinds, setKinds] = useState<AgentKind[]>([])
+  const [selected, setSelected] = useState<string>()
+  const [error, setError] = useState<string>()
+  useEffect(() => window.husshuss.onAgents(setAgents), [])
+  useEffect(() => void window.husshuss.kinds().then(setKinds), [])
+  const agent = agents.find((a) => a.id === selected)
+
+  const newChat = (kind: AgentKind) => {
+    setError(undefined)
+    window.husshuss.newChat(kind).then(
+      (info) => info && setSelected(info.id),
+      (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
+    )
+  }
+
+  return (
+    <div className="app">
+      <aside className="sidebar">
+        <nav className="chats">
+          {agents.map((a) => (
+            <button key={a.id} type="button" className={a.id === selected ? 'chat-link selected' : 'chat-link'} onClick={() => setSelected(a.id)}>
+              <span className={`dot ${a.status}`} role="img" aria-label={STATUS_LABEL[a.status]} />
+              <span className="name">{a.name}</span>
+            </button>
+          ))}
+        </nav>
+        {kinds.map((kind) => (
+          <button key={kind} type="button" onClick={() => newChat(kind)}>
+            {kind === 'fake' ? 'New fake chat' : 'New chat'}
+          </button>
+        ))}
+        {error && <p className="notice error">{error}</p>}
+      </aside>
+      {agent ? (
+        <AgentChat key={agent.id} agent={agent} />
+      ) : (
+        <main className="chat">
+          <header className="titlebar" />
+          <p className="empty muted">{agents.length === 0 ? 'No chats yet. Start one with New chat.' : 'Pick a chat.'}</p>
+        </main>
+      )}
+    </div>
+  )
+}
+
+function AgentChat({ agent }: { agent: AgentInfo }) {
   const [transcript, dispatch] = useReducer(reduce, emptyTranscript)
-  useEffect(() => window.husshuss.attach(dispatch), [])
+  useEffect(() => window.husshuss.watch(agent.id, dispatch), [agent.id])
   const { items, status } = transcript
   const turnRunning = status === 'running' || status === 'waitingInput' || status === 'waitingPermission'
   const fail = (error: unknown) => dispatch({ error: error instanceof Error ? error.message : String(error) })
@@ -27,38 +75,33 @@ export function App() {
   }, [items])
 
   return (
-    <div className="app">
-      <aside className="sidebar">
-        <p>Fake agent</p>
-      </aside>
-      <main className="chat">
-        <header className="titlebar">
-          <span className={`dot ${status}`} aria-hidden />
-          {STATUS_LABEL[status]}
-        </header>
-        <div
-          ref={scroller}
-          className="transcript"
-          onScroll={({ currentTarget: el }) => (atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40)}
-        >
-          <div className="column">
-            {items.length === 0 && <p className="muted">Try “reply hi”, “slow”, “tool” or “permission”.</p>}
-            {items.map((item) => (
-              <ChatItem key={item.key} item={item} />
-            ))}
-          </div>
+    <main className="chat">
+      <header className="titlebar">
+        <span className={`dot ${status}`} aria-hidden />
+        {agent.name} <span className="muted">· {STATUS_LABEL[status]}</span>
+      </header>
+      <div
+        ref={scroller}
+        className="transcript"
+        onScroll={({ currentTarget: el }) => (atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40)}
+      >
+        <div className="column">
+          {items.length === 0 && <p className="muted">{agent.kind === 'fake' ? 'Try “reply hi”, “slow”, “tool”, “permission”, “question” or “plan”.' : `Working in ${agent.workingDirectory}`}</p>}
+          {items.map((item) => (
+            <ChatItem key={item.key} item={item} />
+          ))}
         </div>
-        <Composer
-          turnRunning={turnRunning}
-          send={(text) => {
-            atBottom.current = true
-            return window.husshuss.send(text)
-          }}
-          stop={() => window.husshuss.interrupt().catch(fail)}
-          fail={fail}
-        />
-      </main>
-    </div>
+      </div>
+      <Composer
+        turnRunning={turnRunning}
+        send={(text) => {
+          atBottom.current = true
+          return window.husshuss.send(agent.id, text)
+        }}
+        stop={() => window.husshuss.interrupt(agent.id).catch(fail)}
+        fail={fail}
+      />
+    </main>
   )
 }
 

@@ -1,0 +1,116 @@
+import { spawn } from 'node:child_process'
+import { mkdirSync, openSync, statSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { BrowserWindow, app, dialog, ipcMain } from 'electron'
+import type { AgentKind, Answer } from '../core/agent/interface'
+import { UiClient } from '../core/ui-client'
+import { supportDir, uiSocketPath } from '../core/paths'
+import type { AgentInfo, UiCall } from '../core/ui-protocol'
+
+// The window process is only a client of agentd (DESIGN.md §3.1): it starts agentd when none answers,
+// and relays between agentd's UI socket and the renderer.
+
+const agentdScript = join(__dirname, 'agentd.js')
+const tmuxConfig = app.isPackaged ? join(process.resourcesPath, 'tmux.conf') : join(app.getAppPath(), 'config/tmux.conf')
+
+let client: UiClient | undefined
+let connecting: Promise<UiClient> | undefined
+let agents: AgentInfo[] = []
+/** Agents the renderer watches; watched again after agentd restarts. */
+const watched = new Set<string>()
+
+const broadcast = (channel: string, ...args: unknown[]) => {
+  for (const window of BrowserWindow.getAllWindows()) window.webContents.send(channel, ...args)
+}
+
+const handlers = {
+  agents(list: AgentInfo[]) {
+    agents = list
+    broadcast('agents:list', list)
+  },
+  backlog: (agent: string, entries: unknown) => broadcast('agent:backlog', agent, entries),
+  entry: (agent: string, entry: unknown) => broadcast('agent:entry', agent, entry),
+  closed() {
+    client = undefined
+    void agentd().catch((error: unknown) => console.error('agentd:', error))
+  },
+}
+
+function agentd(): Promise<UiClient> {
+  if (client) return Promise.resolve(client)
+  connecting ??= connect().finally(() => (connecting = undefined))
+  return connecting
+}
+
+async function connect(): Promise<UiClient> {
+  const stamp = String(statSync(agentdScript).mtimeMs)
+  const found = await UiClient.connect(uiSocketPath(), handlers).catch(() => undefined)
+  if (found) {
+    const { stamp: theirs } = (await found.call({ type: 'hello' })) as { stamp: string }
+    if (theirs === stamp) return adopt(found)
+    // An agentd from another build: replace it, unless it still runs agents.
+    const quit = await found.call({ type: 'quit' }).then(() => true, () => false)
+    if (!quit) {
+      console.warn('Using an agentd from another build: it still runs agents.')
+      return adopt(found)
+    }
+    for (let i = 0; i < 50 && (await answers(uiSocketPath())); i++) await sleep(100)
+  }
+  mkdirSync(supportDir(), { recursive: true })
+  const log = openSync(join(supportDir(), 'agentd.log'), 'a')
+  spawn(process.execPath, [agentdScript, '--tmux-config', tmuxConfig], {
+    detached: true, // outlives the app, and with it the agents
+    stdio: ['ignore', log, log],
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+  }).unref()
+  for (let attempt = 0; attempt < 50; attempt++) {
+    await sleep(100)
+    const started = await UiClient.connect(uiSocketPath(), handlers).catch(() => undefined)
+    if (started) return adopt(started)
+  }
+  throw new Error(`agentd did not start; see ${join(supportDir(), 'agentd.log')}`)
+}
+
+const answers = (path: string) =>
+  UiClient.connect(path, { agents() {}, backlog() {}, entry() {}, closed() {} }).then(
+    (probe) => (probe.close(), true),
+    () => false,
+  )
+
+async function adopt(connected: UiClient): Promise<UiClient> {
+  client = connected
+  for (const agent of watched) await connected.call({ type: 'watch', agent }).catch(() => watched.delete(agent))
+  return connected
+}
+
+const call = async (body: UiCall) => (await agentd()).call(body)
+
+export function serveAgents(): void {
+  void agentd().catch((error: unknown) => console.error('agentd:', error))
+
+  ipcMain.on('agents:subscribe', ({ sender }) => sender.send('agents:list', agents))
+  ipcMain.handle('agents:kinds', (): AgentKind[] => (app.isPackaged ? ['claude-code'] : ['claude-code', 'fake']))
+  ipcMain.handle('agents:new', async ({ sender }, kind: unknown) => {
+    if (kind !== 'claude-code' && kind !== 'fake') throw new Error('Unknown agent kind')
+    const window = BrowserWindow.fromWebContents(sender)
+    const options: Electron.OpenDialogOptions = { title: 'Choose the project folder', properties: ['openDirectory', 'createDirectory'] }
+    const picked = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)
+    const folder = picked.filePaths[0]
+    if (picked.canceled || !folder) return undefined
+    return call({ type: 'launch', kind, name: basename(folder), workingDirectory: folder })
+  })
+  ipcMain.handle('agent:watch', async (_event, agent: unknown) => {
+    await call({ type: 'watch', agent: String(agent) })
+    watched.add(String(agent))
+  })
+  ipcMain.handle('agent:send', (_event, agent: unknown, text: unknown) => {
+    if (typeof text !== 'string' || text.trim() === '') throw new Error('Expected message text')
+    return call({ type: 'send', agent: String(agent), text })
+  })
+  ipcMain.handle('agent:respond', (_event, agent: unknown, request: unknown, answer: unknown) =>
+    call({ type: 'respond', agent: String(agent), request: String(request), answer: answer as Answer }),
+  )
+  ipcMain.handle('agent:interrupt', (_event, agent: unknown) => call({ type: 'interrupt', agent: String(agent) }))
+  ipcMain.handle('agent:stop', (_event, agent: unknown) => call({ type: 'stop', agent: String(agent) }))
+}

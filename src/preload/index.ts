@@ -1,15 +1,37 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { HussHussAPI, Update } from './api'
+import type { AgentInfo, Entry, HussHussAPI } from './api'
+
+const on = <A extends unknown[]>(channel: string, listener: (...args: A) => void) => {
+  const handler = (_event: unknown, ...args: unknown[]) => listener(...(args as A))
+  ipcRenderer.on(channel, handler)
+  return () => void ipcRenderer.removeListener(channel, handler)
+}
 
 const api: HussHussAPI = {
-  attach(listener) {
-    const handler = (_event: unknown, update: Update) => listener(update)
-    ipcRenderer.on('agent:update', handler)
-    ipcRenderer.send('agent:attach')
-    return () => void ipcRenderer.removeListener('agent:update', handler)
+  onAgents(listener) {
+    const off = on('agents:list', listener)
+    ipcRenderer.send('agents:subscribe')
+    return off
   },
-  send: (text) => ipcRenderer.invoke('agent:send', text),
-  interrupt: () => ipcRenderer.invoke('agent:interrupt'),
+  kinds: () => ipcRenderer.invoke('agents:kinds'),
+  newChat: (kind) => ipcRenderer.invoke('agents:new', kind),
+  watch(agent, listener) {
+    // Entries that arrive before the backlog are already in it.
+    let ready = false
+    const offEntry = on('agent:entry', (id: string, entry: Entry) => id === agent && ready && listener({ entry }))
+    const offBacklog = on('agent:backlog', (id: string, backlog: Entry[]) => {
+      if (id !== agent) return
+      ready = true
+      listener({ backlog })
+    })
+    void ipcRenderer.invoke('agent:watch', agent)
+    return () => (offEntry(), offBacklog())
+  },
+  send: (agent, text) => ipcRenderer.invoke('agent:send', agent, text),
+  respond: (agent, request, answer) => ipcRenderer.invoke('agent:respond', agent, request, answer),
+  interrupt: (agent) => ipcRenderer.invoke('agent:interrupt', agent),
+  stop: (agent) => ipcRenderer.invoke('agent:stop', agent),
 }
 
 contextBridge.exposeInMainWorld('husshuss', api)
+export type { AgentInfo }

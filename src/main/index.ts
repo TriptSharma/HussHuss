@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { BrowserWindow, app, shell } from 'electron'
 import { APP_NAME } from '../core/identity'
-import { serveChat } from './chat'
+import { serveAgents } from './agents'
 
 function createWindow(): void {
   const window = new BrowserWindow({
@@ -32,7 +32,7 @@ function createWindow(): void {
 }
 
 void app.whenReady().then(() => {
-  serveChat().catch((error: unknown) => console.error('Chat stopped:', error))
+  serveAgents()
   createWindow()
 })
 // Mac behaviour: closing the window keeps the app; the Dock icon reopens it. Agents run in agentd either way.

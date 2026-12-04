@@ -14,7 +14,13 @@ html, body, #root { height: 100%; margin: 0; }
 .app { display: flex; height: 100%; }
 /* The title bar is hidden: the top strips drag the window, and the sidebar clears the traffic lights. */
 .sidebar { width: 220px; flex: none; padding: 52px 16px 16px; box-sizing: border-box; border-right: 1px solid var(--border); -webkit-app-region: drag; }
-.sidebar p { margin: 0; font-weight: 600; }
+.sidebar { display: flex; flex-direction: column; gap: 8px; }
+.sidebar button { -webkit-app-region: no-drag; }
+.chats { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
+.chat-link { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: none; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; }
+.chat-link .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-link.selected { background: var(--subtle); }
+.empty { margin: auto; }
 .chat { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .titlebar { height: 38px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 16px; border-bottom: 1px solid var(--border); -webkit-app-region: drag; }
 .muted { opacity: 0.55; }
@@ -66,3 +72,4 @@ pre.error { color: var(--failed); }
 .composer textarea { flex: 1; field-sizing: content; min-height: 20px; max-height: 40vh; padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--subtle); color: inherit; font: inherit; line-height: 20px; resize: none; outline: none; }
 .composer textarea:focus { border-color: color-mix(in srgb, currentColor 35%, transparent); }
 .composer button { height: 40px; padding: 0 14px; border-radius: 10px; }
+
