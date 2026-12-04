@@ -3,6 +3,7 @@ import type { AgentKind, AgentStatus } from '../core/agent/interface'
 import type { AgentInfo } from '../preload/api'
 import { ChatItem } from './ChatItem'
 import { RequestCard } from './RequestCard'
+import { TerminalView } from './TerminalView'
 import { type Item, emptyTranscript, reduce } from './transcript'
 
 const STATUS_LABEL: Record<AgentStatus, string> = {
@@ -67,6 +68,7 @@ function AgentChat({ agent }: { agent: AgentInfo }) {
   const { items, status } = transcript
   const turnRunning = status === 'running' || status === 'waitingInput' || status === 'waitingPermission'
   const fail = (error: unknown) => dispatch({ error: error instanceof Error ? error.message : String(error) })
+  const [raw, setRaw] = useState(false)
   const requests = items.filter((item): item is Extract<Item, { kind: 'request' }> => item.kind === 'request' && item.open)
 
   // Follow new output only while the view is scrolled to the bottom.
@@ -74,26 +76,38 @@ function AgentChat({ agent }: { agent: AgentInfo }) {
   const atBottom = useRef(true)
   useLayoutEffect(() => {
     if (atBottom.current) scroller.current?.scrollTo({ top: scroller.current.scrollHeight })
-  }, [items])
+  }, [items, raw])
 
   return (
     <main className="chat">
       <header className="titlebar">
         <span className={`dot ${status}`} aria-hidden />
         {agent.name} <span className="muted">· {STATUS_LABEL[status]}</span>
+        {agent.attachCommand && (
+          <span className="actions">
+            <button type="button" aria-pressed={raw} onClick={() => setRaw(!raw)}>
+              Terminal
+            </button>
+            <CopyButton text={agent.attachCommand} label="Copy attach command" />
+          </span>
+        )}
       </header>
-      <div
-        ref={scroller}
-        className="transcript"
-        onScroll={({ currentTarget: el }) => (atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40)}
-      >
-        <div className="column">
-          {items.length === 0 && <p className="muted">{agent.kind === 'fake' ? 'Try “reply hi”, “slow”, “tool”, “permission”, “question” or “plan”.' : `Working in ${agent.workingDirectory}`}</p>}
-          {items.map((item) => (
-            <ChatItem key={item.key} item={item} />
-          ))}
+      {raw ? (
+        <TerminalView agent={agent.id} />
+      ) : (
+        <div
+          ref={scroller}
+          className="transcript"
+          onScroll={({ currentTarget: el }) => (atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40)}
+        >
+          <div className="column">
+            {items.length === 0 && <p className="muted">{agent.kind === 'fake' ? 'Try “reply hi”, “slow”, “tool”, “permission”, “question” or “plan”.' : `Working in ${agent.workingDirectory}`}</p>}
+            {items.map((item) => (
+              <ChatItem key={item.key} item={item} />
+            ))}
+          </div>
         </div>
-      </div>
+      )}
       <div className="requests column" aria-live="polite">
         {requests.map(({ key, request }) => (
           <RequestCard key={key} request={request} respond={(answer) => window.husshuss.respond(agent.id, request.id, answer).catch(fail)} />
@@ -109,6 +123,20 @@ function AgentChat({ agent }: { agent: AgentInfo }) {
         fail={fail}
       />
     </main>
+  )
+}
+
+function CopyButton({ text, label }: { text: string; label: string }) {
+  const [done, setDone] = useState<string>()
+  const copy = () =>
+    navigator.clipboard.writeText(text).then(
+      () => setDone('Copied'),
+      () => setDone('Copy failed'),
+    )
+  return (
+    <button type="button" title={text} onClick={() => void copy()} onBlur={() => setDone(undefined)}>
+      {done ?? label}
+    </button>
   )
 }
 

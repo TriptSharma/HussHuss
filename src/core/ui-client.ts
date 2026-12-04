@@ -23,6 +23,8 @@ export class UiClient {
       agents(agents: AgentInfo[]): void
       backlog(agent: string, entries: Entry[]): void
       entry(agent: string, entry: Entry): void
+      /** Raw terminal bytes, base64-encoded. */
+      terminal?(agent: string, data: string): void
       closed(): void
     },
   ) {
@@ -73,6 +75,8 @@ export class UiClient {
         return this.handlers.backlog(push.agent, push.entries)
       case 'entry':
         return this.handlers.entry(push.agent, push.entry)
+      case 'terminal':
+        return this.handlers.terminal?.(push.agent, push.data)
     }
   }
 }

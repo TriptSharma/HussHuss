@@ -85,3 +85,8 @@ pre.error { color: var(--failed); }
 .card .plan { max-height: 30vh; overflow-y: auto; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; }
 .mono { font-family: var(--mono); font-size: 12px; }
+
+.titlebar .actions { margin-left: auto; display: flex; gap: 6px; }
+.titlebar button { -webkit-app-region: no-drag; }
+.titlebar button[aria-pressed='true'] { background: var(--subtle); }
+.terminal { flex: 1; min-height: 0; padding: 8px 12px; overflow: hidden; }

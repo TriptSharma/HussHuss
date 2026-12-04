@@ -4,6 +4,8 @@ import { type Server, type Socket, connect, createServer } from 'node:net'
 import { dirname } from 'node:path'
 import { createInterface } from 'node:readline'
 import { type AgentAdapter, type AgentKind, type AgentSession, type Answer, AgentError, AgentStatusTracker } from '../core/agent/interface'
+import { PaneView } from '../core/tmux/pane-view'
+import { TmuxServer } from '../core/tmux/server'
 import type { AgentInfo, Entry, UiPush, UiRequest } from '../core/ui-protocol'
 
 interface Agent {
@@ -14,10 +16,14 @@ interface Agent {
   watchers: Set<Connection>
   /** Answers given here, until their `requestResolved` records them. */
   answers: Map<string, Answer>
+  /** The agent's tmux window id, when it runs in tmux. */
+  window?: string
 }
 
 interface Connection {
   send(push: UiPush): void
+  /** Raw terminal views by agent id. */
+  terminals: Map<string, PaneView>
 }
 
 const isRunning = (agent: Agent) => agent.info.status !== 'done' && agent.info.status !== 'failed'
@@ -34,6 +40,8 @@ export class Agentd {
     /** Identifies this build: the app replaces an agentd whose stamp differs. */
     private readonly stamp: string,
     private readonly onQuit: () => void,
+    /** The app's tmux server, for raw terminal views; absent without tmux. */
+    private readonly tmux?: TmuxServer,
   ) {}
 
   async listen(path: string): Promise<void> {
@@ -58,13 +66,14 @@ export class Agentd {
   }
 
   private accept(socket: Socket): void {
-    const connection: Connection = { send: (push) => void (socket.writable && socket.write(JSON.stringify(push) + '\n')) }
+    const connection: Connection = { send: (push) => void (socket.writable && socket.write(JSON.stringify(push) + '\n')), terminals: new Map() }
     this.connections.add(connection)
     this.sockets.add(socket)
     socket.on('error', () => undefined) // 'close' follows
     socket.on('close', () => {
       this.connections.delete(connection)
       this.sockets.delete(socket)
+      for (const view of connection.terminals.values()) void view.close()
       for (const agent of this.agents.values()) agent.watchers.delete(connection)
     })
     connection.send({ type: 'agents', agents: this.list() })
@@ -113,6 +122,31 @@ export class Agentd {
         connection.send({ type: 'backlog', agent: request.agent, entries: agent.log })
         return
       }
+      case 'openTerminal': {
+        const agent = this.agent(request.agent)
+        if (!agent.window || !this.tmux) throw new AgentError('notSupported', `${agent.info.name} has no terminal`)
+        await connection.terminals.get(request.agent)?.close()
+        let view: PaneView | undefined // stays undefined if opening fails
+        view = await PaneView.open(
+          this.tmux,
+          agent.window,
+          request.cols,
+          request.rows,
+          (bytes) => connection.send({ type: 'terminal', agent: request.agent, data: bytes.toString('base64') }),
+          () => void (view && connection.terminals.get(request.agent) === view && connection.terminals.delete(request.agent)),
+        )
+        connection.terminals.set(request.agent, view)
+        return
+      }
+      case 'terminalInput':
+        return connection.terminals.get(request.agent)?.input(Buffer.from(String(request.data)))
+      case 'resizeTerminal':
+        return connection.terminals.get(request.agent)?.resize(request.cols, request.rows)
+      case 'closeTerminal': {
+        const view = connection.terminals.get(request.agent)
+        connection.terminals.delete(request.agent)
+        return view?.close()
+      }
       case 'quit':
         if ([...this.agents.values()].some(isRunning)) throw new Error('agents are still running')
         setImmediate(this.onQuit)
@@ -132,8 +166,11 @@ export class Agentd {
     const id = randomUUID()
     // shortcut: the token is unused until the control socket (T15) checks it.
     const session = await adapter.launch({ agentID: id, name, workingDirectory, readOnly, agentToken: randomBytes(16).toString('hex') })
+    const { tmux } = this
+    const window = tmux && (await tmux.windows()).find((w) => w.agentID === id)?.id
     const info: AgentInfo = { id, name, kind, workingDirectory, status: 'idle', capabilities: [...adapter.capabilities] }
-    const agent: Agent = { info, session, log: [], watchers: new Set(), answers: new Map() }
+    if (tmux && window) info.attachCommand = `${tmux.tmux.executable} -L ${tmux.tmux.socket} attach -t ${TmuxServer.session}:${window}`
+    const agent: Agent = { info, session, log: [], watchers: new Set(), answers: new Map(), window }
     this.agents.set(id, agent)
     this.broadcastAgents()
     void this.pump(agent)

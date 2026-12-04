@@ -1,7 +1,10 @@
-import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { FakeAgentAdapter } from '../core/agent/fake'
-import type { UserRequest } from '../core/agent/interface'
+import type { AgentSession, LaunchConfig, UserRequest } from '../core/agent/interface'
+import { TmuxServer } from '../core/tmux/server'
+import { Tmux, locateTmux } from '../core/tmux/tmux'
 import { UiClient } from '../core/ui-client'
 import type { AgentInfo, Entry } from '../core/ui-protocol'
 import { tempDir, waitUntil } from '../test/helpers'
@@ -49,6 +52,48 @@ describe('Agentd', () => {
     await agentd.close() // with clients still connected
     client.close()
     late.close()
+    await dir.remove()
+  })
+
+  it.skipIf(!locateTmux())('streams an agent window to the raw terminal', async () => {
+    const dir = await tempDir('agentd terminal')
+    const tmux = new TmuxServer(new Tmux(resolve(__dirname, '../../config/tmux.conf'), `husshuss-test-${randomUUID().slice(0, 8)}`))
+    // A fake agent that also has a tmux window, as the real adapters do.
+    class WindowedFake extends FakeAgentAdapter {
+      override async launch(config: LaunchConfig): Promise<AgentSession> {
+        await tmux.createWindow({ agentID: config.agentID, name: config.name, command: ['/bin/cat'], directory: config.workingDirectory })
+        return super.launch(config)
+      }
+    }
+    const agentd = new Agentd({ fake: new WindowedFake(), 'claude-code': new FakeAgentAdapter() }, 'stamp', () => undefined, tmux)
+    await agentd.listen(join(dir.path, 'ui.sock'))
+    let screen = ''
+    const client = await UiClient.connect(join(dir.path, 'ui.sock'), {
+      agents: () => undefined,
+      backlog: () => undefined,
+      entry: () => undefined,
+      terminal: (_, data) => (screen += Buffer.from(data, 'base64').toString()),
+      closed: () => undefined,
+    })
+
+    const plain = (await client.call({ type: 'launch', kind: 'claude-code', name: 'plain', workingDirectory: dir.path })) as AgentInfo
+    expect(plain.attachCommand).toBeUndefined()
+    await expect(client.call({ type: 'openTerminal', agent: plain.id, cols: 80, rows: 24 })).rejects.toMatchObject({ code: 'notSupported' })
+
+    const { id: agent, attachCommand } = (await client.call({ type: 'launch', kind: 'fake', name: 'boxed', workingDirectory: dir.path })) as AgentInfo
+    expect(attachCommand).toMatch(/ -L husshuss-test-\w+ attach -t agents:@\d+$/)
+    await client.call({ type: 'openTerminal', agent, cols: 80, rows: 24 })
+    expect(screen).toContain('\x1b[2J') // the snapshot clears the screen first
+    await client.call({ type: 'terminalInput', agent, data: 'ping\r' })
+    await waitUntil('echo', () => screen.includes('ping'))
+    await client.call({ type: 'resizeTerminal', agent, cols: 70, rows: 20 })
+    await client.call({ type: 'closeTerminal', agent })
+    await waitUntil('view session gone', async () => (await tmux.tmux.run(['list-sessions', '-F', '#S'])) === 'agents\n')
+
+    await agentd.stopAll()
+    await agentd.close()
+    client.close()
+    await tmux.kill()
     await dir.remove()
   })
 })

@@ -19,6 +19,8 @@ let connecting: Promise<UiClient> | undefined
 let agents: AgentInfo[] = []
 /** Agents the renderer watches; watched again after agentd restarts. */
 const watched = new Set<string>()
+/** Open raw terminals and their sizes; reopened after agentd restarts. */
+const terminals = new Map<string, { cols: number; rows: number }>()
 
 const broadcast = (channel: string, ...args: unknown[]) => {
   for (const window of BrowserWindow.getAllWindows()) window.webContents.send(channel, ...args)
@@ -31,6 +33,7 @@ const handlers = {
   },
   backlog: (agent: string, entries: unknown) => broadcast('agent:backlog', agent, entries),
   entry: (agent: string, entry: unknown) => broadcast('agent:entry', agent, entry),
+  terminal: (agent: string, data: string) => broadcast('terminal:data', agent, Buffer.from(data, 'base64')),
   closed() {
     client = undefined
     void agentd().catch((error: unknown) => console.error('agentd:', error))
@@ -82,6 +85,7 @@ const answers = (path: string) =>
 async function adopt(connected: UiClient): Promise<UiClient> {
   client = connected
   for (const agent of watched) await connected.call({ type: 'watch', agent }).catch(() => watched.delete(agent))
+  for (const [agent, size] of terminals) await connected.call({ type: 'openTerminal', agent, ...size }).catch(() => terminals.delete(agent))
   return connected
 }
 
@@ -114,4 +118,19 @@ export function serveAgents(): void {
   )
   ipcMain.handle('agent:interrupt', (_event, agent: unknown) => call({ type: 'interrupt', agent: String(agent) }))
   ipcMain.handle('agent:stop', (_event, agent: unknown) => call({ type: 'stop', agent: String(agent) }))
+  ipcMain.handle('terminal:open', async (_event, agent: unknown, cols: unknown, rows: unknown) => {
+    const size = { cols: Number(cols), rows: Number(rows) }
+    await call({ type: 'openTerminal', agent: String(agent), ...size })
+    terminals.set(String(agent), size)
+  })
+  ipcMain.on('terminal:input', (_event, agent: unknown, data: unknown) => void call({ type: 'terminalInput', agent: String(agent), data: String(data) }).catch(() => undefined))
+  ipcMain.on('terminal:resize', (_event, agent: unknown, cols: unknown, rows: unknown) => {
+    const size = { cols: Number(cols), rows: Number(rows) }
+    if (terminals.has(String(agent))) terminals.set(String(agent), size)
+    void call({ type: 'resizeTerminal', agent: String(agent), ...size }).catch(() => undefined)
+  })
+  ipcMain.handle('terminal:close', (_event, agent: unknown) => {
+    terminals.delete(String(agent))
+    return call({ type: 'closeTerminal', agent: String(agent) })
+  })
 }

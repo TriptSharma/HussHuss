@@ -20,4 +20,8 @@ export interface HussHussAPI {
   respond(agent: string, request: RequestID, answer: Answer): Promise<void>
   interrupt(agent: string): Promise<void>
   stop(agent: string): Promise<void>
+  /** Shows the agent's tmux pane: `listener` gets the screen as it is, then every byte the pane prints. Resolves with the close function. */
+  openTerminal(agent: string, cols: number, rows: number, listener: (data: Uint8Array) => void): Promise<() => void>
+  terminalInput(agent: string, data: string): void
+  resizeTerminal(agent: string, cols: number, rows: number): void
 }

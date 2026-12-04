@@ -24,6 +24,7 @@ const agentd = new Agentd(
   },
   String(statSync(__filename).mtimeMs),
   () => void agentd.close().then(() => process.exit(0)),
+  tmux,
 )
 
 agentd.listen(values.socket ?? uiSocketPath()).then(

@@ -10,8 +10,8 @@ export interface AgentInfo {
   workingDirectory: string
   status: AgentStatus
   capabilities: Capability[]
-  /** The agent's tmux window, for the raw terminal and the attach command. */
-  window?: string
+  /** Set when the agent runs in tmux: the command that opens its window in a terminal. The raw terminal view needs it too. */
+  attachCommand?: string
 }
 
 /** One agent event with the status `AgentStatusTracker` derived after it. */
@@ -32,6 +32,12 @@ export type UiCall =
   | { type: 'stop'; agent: string }
   /** Pushes the agent's `backlog`, then each later `entry`, to this connection. */
   | { type: 'watch'; agent: string }
+  /** Streams the agent's tmux pane to this connection as `terminal` pushes, starting with the screen as it is. */
+  | { type: 'openTerminal'; agent: string; cols: number; rows: number }
+  /** Keys typed in the raw terminal. */
+  | { type: 'terminalInput'; agent: string; data: string }
+  | { type: 'resizeTerminal'; agent: string; cols: number; rows: number }
+  | { type: 'closeTerminal'; agent: string }
   /** Exits agentd, but only while no agent is running. */
   | { type: 'quit' }
 
@@ -44,3 +50,5 @@ export type UiPush =
   /** Every entry so far, in order with the `entry` pushes: a reply could arrive after a later entry. */
   | { type: 'backlog'; agent: string; entries: Entry[] }
   | { type: 'entry'; agent: string; entry: Entry }
+  /** Bytes for the raw terminal, base64-encoded. */
+  | { type: 'terminal'; agent: string; data: string }
