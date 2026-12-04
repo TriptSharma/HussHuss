@@ -18,6 +18,8 @@ export interface AgentInfo {
 export interface Entry {
   event: AgentEvent
   status: AgentStatus
+  /** On a `requestResolved` answered through HussHuss: the answer given. */
+  answer?: Answer
 }
 
 export type UiCall =

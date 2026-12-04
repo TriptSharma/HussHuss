@@ -3,7 +3,7 @@ import { chmod, mkdir, rm } from 'node:fs/promises'
 import { type Server, type Socket, connect, createServer } from 'node:net'
 import { dirname } from 'node:path'
 import { createInterface } from 'node:readline'
-import { type AgentAdapter, type AgentKind, type AgentSession, AgentError, AgentStatusTracker } from '../core/agent/interface'
+import { type AgentAdapter, type AgentKind, type AgentSession, type Answer, AgentError, AgentStatusTracker } from '../core/agent/interface'
 import type { AgentInfo, Entry, UiPush, UiRequest } from '../core/ui-protocol'
 
 interface Agent {
@@ -12,6 +12,8 @@ interface Agent {
   /** shortcut: every event in memory until the store (T19) keeps them. */
   log: Entry[]
   watchers: Set<Connection>
+  /** Answers given here, until their `requestResolved` records them. */
+  answers: Map<string, Answer>
 }
 
 interface Connection {
@@ -91,8 +93,16 @@ export class Agentd {
         return this.launch(request.kind, request.name, request.workingDirectory, request.readOnly ?? false)
       case 'send':
         return this.agent(request.agent).session.send({ text: request.text, author: 'user' })
-      case 'respond':
-        return this.agent(request.agent).session.respond(request.request, request.answer)
+      case 'respond': {
+        const agent = this.agent(request.agent)
+        // Recorded first: the session may emit requestResolved before respond returns.
+        const first = !agent.answers.has(request.request)
+        if (first) agent.answers.set(request.request, request.answer)
+        return agent.session.respond(request.request, request.answer).catch((error: unknown) => {
+          if (first) agent.answers.delete(request.request)
+          throw error
+        })
+      }
       case 'interrupt':
         return this.agent(request.agent).session.interrupt()
       case 'stop':
@@ -123,7 +133,7 @@ export class Agentd {
     // shortcut: the token is unused until the control socket (T15) checks it.
     const session = await adapter.launch({ agentID: id, name, workingDirectory, readOnly, agentToken: randomBytes(16).toString('hex') })
     const info: AgentInfo = { id, name, kind, workingDirectory, status: 'idle', capabilities: [...adapter.capabilities] }
-    const agent: Agent = { info, session, log: [], watchers: new Set() }
+    const agent: Agent = { info, session, log: [], watchers: new Set(), answers: new Map() }
     this.agents.set(id, agent)
     this.broadcastAgents()
     void this.pump(agent)
@@ -134,7 +144,11 @@ export class Agentd {
     const tracker = new AgentStatusTracker()
     for await (const event of agent.session.events) {
       tracker.apply(event)
-      const entry = { event, status: tracker.status }
+      const entry: Entry = { event, status: tracker.status }
+      if (event.type === 'requestResolved' && agent.answers.has(event.id)) {
+        entry.answer = agent.answers.get(event.id)
+        agent.answers.delete(event.id)
+      }
       agent.log.push(entry)
       for (const watcher of agent.watchers) watcher.send({ type: 'entry', agent: agent.info.id, entry })
       if (agent.info.status !== entry.status) {

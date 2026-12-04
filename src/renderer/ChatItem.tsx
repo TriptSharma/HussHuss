@@ -3,7 +3,7 @@ import Markdown, { type Components, type ExtraProps } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { FileDiff } from '../core/agent/interface'
 import { diffLineKind, diffLines, diffStats } from './diff'
-import type { Item } from './transcript'
+import { type Item, answerSummary, requestTitle } from './transcript'
 
 /** Items never change once replaced, so memo keeps finished messages from re-parsing on every delta. */
 export const ChatItem = memo(function ChatItem({ item }: { item: Item }) {
@@ -51,7 +51,7 @@ function CodeBlock({ node: _node, ...props }: ComponentProps<'pre'> & ExtraProps
 }
 
 // The window opens new-window links in the browser (src/main).
-const components: Components = {
+export const components: Components = {
   pre: CodeBlock,
   a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noreferrer" />,
 }
@@ -98,24 +98,17 @@ function DiffView({ diff }: { diff: FileDiff }) {
   )
 }
 
-// shortcut: a plain line until T13 builds the answer cards.
+/** The request's record in the transcript; while open, its card sits above the composer. */
 function RequestLine({ item }: { item: Extract<Item, { kind: 'request' }> }) {
-  const { kind } = item.request
-  const text =
-    kind.type === 'permission'
-      ? `Permission requested: ${kind.tool} ${kind.summary}`
-      : kind.type === 'question'
-        ? `Question: ${kind.questions.map((q) => q.text).join(' · ')}`
-        : 'Plan waiting for approval'
   return (
     <p className={item.open ? 'request open' : 'request'}>
-      {text}
-      <span className="muted">{item.open ? ' — answering comes later; Stop withdraws it' : ' — closed'}</span>
+      {requestTitle(item.request.kind)}
+      <span className="muted"> — {item.open ? 'waiting for your answer' : answerSummary(item.request.kind, item.answer)}</span>
     </p>
   )
 }
 
-function prettyJSON(json: string): string {
+export function prettyJSON(json: string): string {
   try {
     return JSON.stringify(JSON.parse(json), null, 2)
   } catch {

@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import type { AgentKind, AgentStatus } from '../core/agent/interface'
 import type { AgentInfo } from '../preload/api'
 import { ChatItem } from './ChatItem'
-import { emptyTranscript, reduce } from './transcript'
+import { RequestCard } from './RequestCard'
+import { type Item, emptyTranscript, reduce } from './transcript'
 
 const STATUS_LABEL: Record<AgentStatus, string> = {
   idle: 'Idle',
@@ -66,6 +67,7 @@ function AgentChat({ agent }: { agent: AgentInfo }) {
   const { items, status } = transcript
   const turnRunning = status === 'running' || status === 'waitingInput' || status === 'waitingPermission'
   const fail = (error: unknown) => dispatch({ error: error instanceof Error ? error.message : String(error) })
+  const requests = items.filter((item): item is Extract<Item, { kind: 'request' }> => item.kind === 'request' && item.open)
 
   // Follow new output only while the view is scrolled to the bottom.
   const scroller = useRef<HTMLDivElement>(null)
@@ -91,6 +93,11 @@ function AgentChat({ agent }: { agent: AgentInfo }) {
             <ChatItem key={item.key} item={item} />
           ))}
         </div>
+      </div>
+      <div className="requests column" aria-live="polite">
+        {requests.map(({ key, request }) => (
+          <RequestCard key={key} request={request} respond={(answer) => window.husshuss.respond(agent.id, request.id, answer).catch(fail)} />
+        ))}
       </div>
       <Composer
         turnRunning={turnRunning}

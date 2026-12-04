@@ -32,6 +32,7 @@ describe('Agentd', () => {
     await client.call({ type: 'respond', agent, request: request.id, answer: { type: 'allow' } })
     await expect(client.call({ type: 'respond', agent, request: request.id, answer: { type: 'allow' } })).rejects.toMatchObject({ code: 'unknownRequest' })
     await waitUntil('turn finished', () => entries.some((e) => e.event.type === 'turnFinished'))
+    expect(entries.find((e) => e.event.type === 'requestResolved')?.answer).toEqual({ type: 'allow' })
     await waitUntil('idle broadcast', () => lists.at(-1)?.[0]?.status === 'idle')
 
     // A second client sees the whole history on watch.

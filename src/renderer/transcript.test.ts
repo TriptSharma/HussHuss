@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { AgentEvent, AgentStatus } from '../core/agent/interface'
 import type { Entry } from '../preload/api'
 import { diffLineKind, diffLines, diffStats } from './diff'
-import { type Transcript, emptyTranscript, reduce } from './transcript'
+import { type Transcript, answerSummary, emptyTranscript, reduce } from './transcript'
 
 const entry = (event: AgentEvent, status: AgentStatus = 'running'): Entry => ({ event, status })
 const play = (events: AgentEvent[], from: Transcript = emptyTranscript) =>
@@ -45,6 +45,21 @@ describe('transcript', () => {
     const open = play([{ type: 'request', request }])
     expect(open.items).toMatchObject([{ kind: 'request', open: true }])
     expect(play([{ type: 'requestResolved', id: 'r1' }], open).items).toMatchObject([{ kind: 'request', open: false }])
+    const answered = reduce(open, { entry: { event: { type: 'requestResolved', id: 'r1' }, status: 'running', answer: { type: 'deny', reason: 'no' } } })
+    expect(answered.items).toMatchObject([{ kind: 'request', open: false, answer: { type: 'deny', reason: 'no' } }])
+  })
+
+  it('summarises how a request was answered', () => {
+    const questions = [
+      { text: 'Colour?', options: [], multiSelect: false },
+      { text: 'Size?', options: [], multiSelect: false },
+    ]
+    const permission = { type: 'permission' as const, tool: 'Bash', summary: 'ls', inputJSON: '{}' }
+    expect(answerSummary(permission, undefined)).toBe('Closed')
+    expect(answerSummary(permission, { type: 'deny' })).toBe('Denied')
+    expect(answerSummary({ type: 'question', questions: questions.slice(0, 1) }, { type: 'answers', answers: ['red, blue'] })).toBe('red, blue')
+    expect(answerSummary({ type: 'question', questions }, { type: 'answers', answers: ['red', 'L'] })).toBe('Colour? red · Size? L')
+    expect(answerSummary({ type: 'plan', plan: '' }, { type: 'requestChanges', feedback: 'smaller' })).toBe('Changes requested: smaller')
   })
 
   it('closes streaming items and notes an interrupt', () => {
