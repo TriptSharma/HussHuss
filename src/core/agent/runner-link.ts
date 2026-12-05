@@ -43,9 +43,10 @@ export interface RunnerHello {
   hello: string
 }
 
-/** The hub's answer: the token on the runner's first connection, nothing on a reconnect. */
+/** The hub's answer: on the runner's first connection, the token and (resuming) the history to show; nothing on a reconnect. */
 export interface HubWelcome {
   token?: string
+  history?: AgentEvent[]
 }
 
 /** The runner's next line after the welcome, when its protocol has a `start` handshake. */
@@ -73,7 +74,7 @@ export interface RunnerLink {
 /** agentd's runner socket: hands each runner's connection to whoever expects that agent. */
 export class RunnerHub {
   private server?: Server
-  private readonly expected = new Map<string, { token?: string; take: (link: RunnerLink) => void }>()
+  private readonly expected = new Map<string, HubWelcome & { take: (link: RunnerLink) => void }>()
 
   /** Keep `path` short: socket paths max out at 104 bytes. */
   constructor(readonly path: string) {}
@@ -89,9 +90,9 @@ export class RunnerHub {
     return new Promise((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()))
   }
 
-  /** The next connection from `agentID`'s runner. `token` goes to a runner that is just starting. */
-  expect(agentID: string, token?: string): Promise<RunnerLink> {
-    return new Promise((take) => this.expected.set(agentID, { token, take }))
+  /** The next connection from `agentID`'s runner. `welcome` goes to a runner that is just starting. */
+  expect(agentID: string, welcome: HubWelcome = {}): Promise<RunnerLink> {
+    return new Promise((take) => this.expected.set(agentID, { ...welcome, take }))
   }
 
   cancel(agentID: string): void {
@@ -112,7 +113,8 @@ export class RunnerHub {
       const expected = this.expected.get(agentID)
       if (!expected) return void socket.destroy() // not (yet) known: the runner retries
       this.expected.delete(agentID)
-      socket.write(JSON.stringify({ token: expected.token } satisfies HubWelcome) + '\n')
+      const { take: _, ...welcome } = expected
+      socket.write(JSON.stringify(welcome satisfies HubWelcome) + '\n')
       expected.take({ socket, lines }) // synchronously, so the lines after the hello reach the session
     }
     lines.on('line', hello)
@@ -154,7 +156,7 @@ export async function startRunner(
   start?: unknown,
 ): Promise<AgentSession> {
   const { tmux, hub } = options
-  const linked = hub.expect(config.agentID, config.agentToken)
+  const linked = hub.expect(config.agentID, { token: config.agentToken, history: config.history })
   let window: string | undefined
   try {
     window = await tmux.createWindow({

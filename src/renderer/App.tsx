@@ -77,6 +77,7 @@ function AgentChat({ agent }: { agent: AgentInfo }) {
   useEffect(() => window.husshuss.watch(agent.id, dispatch), [agent.id])
   const { items, status } = transcript
   const turnRunning = status === 'running' || status === 'waitingInput' || status === 'waitingPermission'
+  const ended = agent.status === 'done' || agent.status === 'failed'
   const fail = (error: unknown) => dispatch({ error: error instanceof Error ? error.message : String(error) })
   const [raw, setRaw] = useState(false)
   const requests = items.filter((item): item is Extract<Item, { kind: 'request' }> => item.kind === 'request' && item.open)
@@ -91,8 +92,8 @@ function AgentChat({ agent }: { agent: AgentInfo }) {
   return (
     <main className="chat">
       <header className="titlebar">
-        <span className={`dot ${status}`} aria-hidden />
-        {agent.name} <span className="muted">· {KIND_LABEL[agent.kind]} · {STATUS_LABEL[status]}</span>
+        <span className={`dot ${agent.status}`} aria-hidden />
+        {agent.name} <span className="muted">· {KIND_LABEL[agent.kind]} · {STATUS_LABEL[agent.status]}</span>
         {agent.attachCommand && (
           <span className="actions">
             <button type="button" aria-pressed={raw} onClick={() => setRaw(!raw)}>
@@ -123,16 +124,40 @@ function AgentChat({ agent }: { agent: AgentInfo }) {
           <RequestCard key={key} request={request} respond={(answer) => window.husshuss.respond(agent.id, request.id, answer).catch(fail)} />
         ))}
       </div>
-      <Composer
-        turnRunning={turnRunning}
-        send={(text) => {
-          atBottom.current = true
-          return window.husshuss.send(agent.id, text)
-        }}
-        stop={() => window.husshuss.interrupt(agent.id).catch(fail)}
-        fail={fail}
-      />
+      {ended ? (
+        <Resume agent={agent.id} fail={fail} />
+      ) : (
+        <Composer
+          turnRunning={turnRunning}
+          send={(text) => {
+            atBottom.current = true
+            return window.husshuss.send(agent.id, text)
+          }}
+          stop={() => window.husshuss.interrupt(agent.id).catch(fail)}
+          fail={fail}
+        />
+      )}
     </main>
+  )
+}
+
+/** An ended chat keeps its history; Resume starts the agent again from its stored session. */
+function Resume({ agent, fail }: { agent: string; fail: (error: unknown) => void }) {
+  const [starting, setStarting] = useState(false)
+  const resume = () => {
+    setStarting(true)
+    window.husshuss
+      .resume(agent)
+      .catch(fail)
+      .finally(() => setStarting(false))
+  }
+  return (
+    <div className="composer column">
+      <p className="muted">This chat has ended.</p>
+      <button type="button" disabled={starting} onClick={resume}>
+        {starting ? 'Resuming…' : 'Resume'}
+      </button>
+    </div>
   )
 }
 

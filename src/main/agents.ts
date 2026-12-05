@@ -121,6 +121,7 @@ export function serveAgents(): void {
   )
   ipcMain.handle('agent:interrupt', (_event, agent: unknown) => call({ type: 'interrupt', agent: String(agent) }))
   ipcMain.handle('agent:stop', (_event, agent: unknown) => call({ type: 'stop', agent: String(agent) }))
+  ipcMain.handle('agent:resume', (_event, agent: unknown) => call({ type: 'resume', agent: String(agent) }))
   ipcMain.handle('terminal:open', async (_event, agent: unknown, cols: unknown, rows: unknown) => {
     const size = { cols: Number(cols), rows: Number(rows) }
     await call({ type: 'openTerminal', agent: String(agent), ...size })

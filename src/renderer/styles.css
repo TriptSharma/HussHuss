@@ -72,6 +72,7 @@ pre.error { color: var(--failed); }
 .composer textarea { flex: 1; field-sizing: content; min-height: 20px; max-height: 40vh; padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--subtle); color: inherit; font: inherit; line-height: 20px; resize: none; outline: none; }
 .composer textarea:focus { border-color: color-mix(in srgb, currentColor 35%, transparent); }
 .composer button { height: 40px; padding: 0 14px; border-radius: 10px; }
+.composer p { flex: 1; margin: 0; align-self: center; }
 
 .requests { display: flex; flex-direction: column; gap: 8px; max-height: 50vh; overflow-y: auto; }
 .requests:not(:empty) { padding-bottom: 8px; }

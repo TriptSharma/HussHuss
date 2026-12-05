@@ -35,9 +35,9 @@ it('hands the token to a starting runner, and reattaches it after agentd restart
   const commands: RunnerCommand[] = []
   const notices: string[] = []
   let hub = await listen()
-  const linked = hub.expect('a1', 'secret')
+  const linked = hub.expect('a1', { token: 'secret', history: [{ type: 'turnStarted' }] })
   const runner = new HubLink(path, 'a1', (command) => commands.push(command), (notice) => notices.push(notice), 20)
-  expect(await runner.open()).toBe('secret')
+  expect(await runner.open()).toEqual({ token: 'secret', history: [{ type: 'turnStarted' }] })
 
   const first = new RunnerSession({ kind: 'claude-code', id: 's1' }, new Set(), async () => undefined)
   const link = await linked

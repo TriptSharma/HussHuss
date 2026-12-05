@@ -39,15 +39,22 @@ describe('Store', () => {
     store.append('a2', entry({ type: 'request', request: permission }, 'waitingPermission')) // same request id, other agent
     store.append('a2', entry({ type: 'requestResolved', id: 'r1' })) // withdrawn: no answer
     store.setStatus('a1', 'idle')
+    store.setUnread('a1', [['a2', 'a2 finished']])
+    store.setStatus('a2', 'done')
+    store.resumed('a2', { tmuxWindow: '@7', sessionRef: { kind: 'fake', id: 's2' }, token: 'new-token' })
     store.close()
 
     const reopened = Store.open(path)
     expect(reopened.entries('a1')).toEqual(log)
     expect(reopened.entries('nobody')).toEqual([])
+    expect(reopened.agents().map(({ id, status, unread, tmuxWindow }) => ({ id, status, unread, tmuxWindow }))).toEqual([
+      { id: 'a1', status: 'idle', unread: [['a2', 'a2 finished']], tmuxWindow: '@3' },
+      { id: 'a2', status: 'idle', unread: [], tmuxWindow: '@7' }, // resumed: running again in its new window
+    ])
     reopened.close()
 
     const db = new DatabaseSync(path)
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 1 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 2 })
     expect(db.prepare('SELECT count(*) n FROM project').get()).toEqual({ n: 1 }) // one project for one folder
     expect(db.prepare('SELECT count(*) n FROM session').get()).toEqual({ n: 2 })
     expect(db.prepare("SELECT status, token_hash FROM agent WHERE id = 'a1'").get()).toEqual({

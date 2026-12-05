@@ -115,7 +115,10 @@ function startCli(token: string | undefined): void {
   })
 }
 
-link.open().then(startCli, (error: unknown) => {
+link.open().then(({ token, history = [] }) => {
+  for (const event of history) render(screen, event) // a resumed session's past, as it looked before
+  startCli(token)
+}, (error: unknown) => {
   screen.write(`\x1b[31mcould not reach the app: ${error instanceof Error ? error.message : String(error)}\x1b[0m`)
   restoreTerminal()
   process.exit(1)

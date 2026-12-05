@@ -84,6 +84,8 @@ const MIGRATIONS = [
   );
   CREATE INDEX task_session ON task(session_id);
   `,
+  // Sub-agent results held for a busy agent until its turn ends, as JSON [[sub-agent id, text], ...].
+  `ALTER TABLE agent ADD COLUMN unread_json TEXT`,
 ]
 
 export interface NewAgent {
@@ -101,7 +103,7 @@ export interface NewAgent {
 }
 
 /** An agent as the store has it: the token only as its hash. */
-export type StoredAgent = Omit<NewAgent, 'token'> & { status: AgentStatus; tokenHash: string }
+export type StoredAgent = Omit<NewAgent, 'token'> & { status: AgentStatus; tokenHash: string; unread: [string, string][] }
 
 export class Store {
   private constructor(private readonly db: DatabaseSync) {}
@@ -170,6 +172,17 @@ export class Store {
     this.db.prepare('UPDATE agent SET status = ? WHERE id = ?').run(status, agent)
   }
 
+  /** An ended agent running again in a new process: its new window, session ref and token. */
+  resumed(agent: string, { tmuxWindow, sessionRef, token }: { tmuxWindow?: string; sessionRef: SessionRef; token: string }): void {
+    this.db
+      .prepare("UPDATE agent SET status = 'idle', tmux_window = ?, cli_session_ref = ?, token_hash = ? WHERE id = ?")
+      .run(tmuxWindow ?? null, JSON.stringify(sessionRef), createHash('sha256').update(token).digest('hex'), agent)
+  }
+
+  setUnread(agent: string, unread: [string, string][]): void {
+    this.db.prepare('UPDATE agent SET unread_json = ? WHERE id = ?').run(unread.length ? JSON.stringify(unread) : null, agent)
+  }
+
   /** Appends one entry to the agent's conversation and keeps its requests' state in step. */
   append(agent: string, entry: Entry): void {
     const { event, status, ...content } = entry
@@ -195,13 +208,13 @@ export class Store {
     })
   }
 
-  /** Agents that hadn't ended, oldest first (parents before their sub-agents): what agentd reattaches at start. */
-  liveAgents(): StoredAgent[] {
+  /** Every agent, oldest first (parents before their sub-agents): what agentd loads at start. */
+  agents(): StoredAgent[] {
     const rows = this.db
       .prepare(
-        `SELECT agent.id, kind, agent.name, status, parent_id, writes, tmux_window, cli_session_ref, token_hash, project.path
+        `SELECT agent.id, kind, agent.name, status, parent_id, writes, tmux_window, cli_session_ref, token_hash, unread_json, project.path
          FROM agent JOIN session ON session.id = agent.session_id JOIN project ON project.id = session.project_id
-         WHERE status NOT IN ('done', 'failed') ORDER BY agent.rowid`,
+         ORDER BY agent.rowid`,
       )
       .all() as Record<string, string | number | null>[]
     return rows.map((row) => ({
@@ -215,6 +228,7 @@ export class Store {
       tmuxWindow: row.tmux_window === null ? undefined : String(row.tmux_window),
       sessionRef: JSON.parse(String(row.cli_session_ref)) as SessionRef,
       tokenHash: String(row.token_hash),
+      unread: row.unread_json === null ? [] : (JSON.parse(String(row.unread_json)) as [string, string][]),
     }))
   }
 

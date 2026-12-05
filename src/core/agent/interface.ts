@@ -58,6 +58,8 @@ export interface LaunchConfig {
   /** Identifies this agent to ControlServer (passed as `AGENT_TOKEN`). */
   agentToken: string
   model?: string
+  /** For `resume`: the conversation so far, which the runner shows in the pane before the CLI's own output. */
+  history?: AgentEvent[]
 }
 
 /** What the agent can do. The UI disables actions the agent can't do. */

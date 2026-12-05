@@ -98,6 +98,54 @@ describe('Agentd', () => {
     await dir.remove()
   })
 
+  it('keeps ended agents after a restart, with their history, and resumes them', async () => {
+    const dir = await tempDir('agentd resume')
+    const store = Store.open(join(dir.path, 'husshuss.db'))
+    const adapter = new FakeAgentAdapter() // shared, so the second agentd can resume the first one's fake sessions
+    const first = new Agentd({ adapters: { fake: adapter }, stamp: 's', onQuit: () => undefined, store })
+    await first.listen(join(dir.path, 'one.sock'))
+    const entries: Entry[] = []
+    const client = await UiClient.connect(join(dir.path, 'one.sock'), { agents: () => undefined, backlog: () => undefined, entry: (_, e) => entries.push(e), closed: () => undefined })
+    const { id: lead } = (await client.call({ type: 'launch', kind: 'fake', name: 'lead', workingDirectory: dir.path })) as AgentInfo
+    const { id: other } = (await client.call({ type: 'launch', kind: 'fake', name: 'other', workingDirectory: dir.path })) as AgentInfo
+    await client.call({ type: 'watch', agent: lead })
+    await client.call({ type: 'send', agent: lead, text: 'remember apple' })
+    await waitUntil('turn', () => entries.some((e) => e.event.type === 'turnFinished'))
+    await client.call({ type: 'stop', agent: other })
+    client.close()
+    await first.close() // lead was still running; with no tmux to find it in, the next agentd counts it as gone
+
+    const second = new Agentd({ adapters: { fake: adapter }, stamp: 's', onQuit: () => undefined, store })
+    await second.listen(join(dir.path, 'two.sock'))
+    await second.reattach()
+    let agents: AgentInfo[] = []
+    let backlog: Entry[] = []
+    const after: Entry[] = []
+    const again = await UiClient.connect(join(dir.path, 'two.sock'), { agents: (a) => (agents = a), backlog: (_, b) => (backlog = b), entry: (_, e) => after.push(e), closed: () => undefined })
+    await waitUntil('agents', () => agents.length === 2)
+    expect(agents.map(({ name, status }) => ({ name, status }))).toEqual([
+      { name: 'lead', status: 'done' },
+      { name: 'other', status: 'done' },
+    ])
+    await again.call({ type: 'watch', agent: lead })
+    expect(backlog.slice(0, -1)).toEqual(entries) // the history, then why it ended
+    expect(backlog.at(-1)).toEqual({ event: { type: 'ended', end: { type: 'stopped' } }, status: 'done' })
+    await expect(again.call({ type: 'send', agent: lead, text: 'hi' })).rejects.toMatchObject({ code: 'sessionEnded' })
+
+    expect(await again.call({ type: 'resume', agent: lead })).toMatchObject({ id: lead, status: 'idle' })
+    await expect(again.call({ type: 'resume', agent: lead })).rejects.toThrow('already running')
+    await waitUntil('idle broadcast', () => agents.find((a) => a.id === lead)?.status === 'idle')
+    await again.call({ type: 'send', agent: lead, text: 'recall' })
+    await waitUntil('reply', () => after.some((e) => e.event.type === 'turnFinished'))
+    expect(after.filter((e) => e.event.type === 'textDelta').map((e) => (e.event as { text: string }).text).join('')).toContain('apple')
+
+    await second.stopAll()
+    await second.close()
+    again.close()
+    store.close()
+    await dir.remove()
+  })
+
   it('gives agents spawn_agent, wait_for_agent and list_agents over the control socket', async () => {
     const dir = await tempDir('agentd control')
     const tokens = new Map<string, string>() // agent name → its control token

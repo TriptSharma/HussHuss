@@ -3,7 +3,18 @@ import { chmod, mkdir, rm } from 'node:fs/promises'
 import { type Server, type Socket, connect, createServer } from 'node:net'
 import { dirname } from 'node:path'
 import { createInterface } from 'node:readline'
-import { type AgentAdapter, type AgentEvent, type AgentKind, type AgentSession, type Answer, type UserRequest, AgentError, AgentStatusTracker } from '../core/agent/interface'
+import {
+  type AgentAdapter,
+  type AgentEvent,
+  type AgentKind,
+  type AgentSession,
+  type Answer,
+  type SessionEnd,
+  type SessionRef,
+  type UserRequest,
+  AgentError,
+  AgentStatusTracker,
+} from '../core/agent/interface'
 import { type RunnerHub, reattachRunner } from '../core/agent/runner-link'
 import type { ControlCall, ControlReply } from '../core/control-protocol'
 import { PaneView } from '../core/tmux/pane-view'
@@ -14,6 +25,7 @@ import type { Store, StoredAgent } from './store'
 interface Agent {
   info: AgentInfo
   session: AgentSession
+  readOnly: boolean
   watchers: Set<Connection>
   /** Answers given here, until their `requestResolved` records them. */
   answers: Map<string, Answer>
@@ -46,6 +58,12 @@ interface Connection {
 
 const isRunning = (agent: Agent) => agent.info.status !== 'done' && agent.info.status !== 'failed'
 
+/** An ended agent's session, until `resume` gives it a new one. */
+function endedSession(ref: SessionRef): AgentSession {
+  const ended = () => Promise.reject(new AgentError('sessionEnded', 'this chat has ended; resume it first'))
+  return { ref, events: (async function* () {})(), send: ended, respond: ended, interrupt: ended, stop: () => Promise.resolve() }
+}
+
 export interface AgentdOptions {
   adapters: Partial<Record<AgentKind, AgentAdapter>>
   /** Identifies this build: the app replaces an agentd whose stamp differs. */
@@ -66,6 +84,7 @@ export class Agentd {
   private readonly servers: Server[] = []
   /** Agents by the sha256 of their control token. */
   private readonly byToken = new Map<string, Agent>()
+  private readonly resuming = new Set<string>()
 
   private readonly adapters: AgentdOptions['adapters']
   private readonly stamp: string
@@ -84,31 +103,55 @@ export class Agentd {
   }
 
   /**
-   * Picks up the agents a previous agentd left running (T20): each one whose tmux window is still
-   * alive is rebuilt from the store and waits for its runner to reconnect. The rest have ended.
+   * Loads every agent from the store at start. One a previous agentd left running whose tmux window
+   * is still alive waits for its runner to reconnect (T20). One whose process is gone (the Mac
+   * restarted, tmux was killed) has ended; like every ended agent, it keeps its history and can be resumed (T21).
    */
   async reattach(): Promise<void> {
     const windows = new Map(((await this.tmux?.windows()) ?? []).map((window) => [window.agentID, window]))
-    for (const stored of this.store.liveAgents()) {
+    for (const stored of this.store.agents()) {
+      const { agent, tracker, open } = this.load(stored)
+      if (!isRunning(agent)) continue
       const window = windows.get(stored.id)
       const adapter = this.adapters[stored.kind]
-      if (!window || window.isDead || !adapter || !this.tmux || !this.hub) {
-        this.store.setStatus(stored.id, window?.isDead && window.exitStatus ? 'failed' : 'done')
+      if (window && !window.isDead && adapter && this.tmux && this.hub) {
+        agent.info.status = tracker.status
+        agent.window = window.id
+        agent.info.attachCommand = this.attachCommand(window.id)
+        agent.session = reattachRunner(this.hub, this.tmux, stored.id, window.id, stored.sessionRef, adapter.capabilities, open)
+        this.byToken.set(stored.tokenHash, agent)
+        void this.pump(agent, tracker)
         continue
       }
-      this.adopt(stored, adapter, window.id)
+      const end: SessionEnd =
+        window?.isDead && window.exitStatus
+          ? { type: 'crashed', exitStatus: window.exitStatus, message: `it exited with status ${window.exitStatus} while HussHuss was closed` }
+          : { type: 'stopped' }
+      agent.info.status = end.type === 'crashed' ? 'failed' : 'done'
+      this.store.append(stored.id, { event: { type: 'ended', end }, status: agent.info.status })
+      this.store.setStatus(stored.id, agent.info.status)
     }
     this.broadcastAgents()
   }
 
-  private adopt(stored: StoredAgent, adapter: AgentAdapter, window: string): void {
-    // Replay the conversation: the status, the open requests and the last result come back as they were.
+  /** Rebuilds an agent from the store, ended until it is reattached or resumed: its status, open requests and last result come back as they were. */
+  private load(stored: StoredAgent): { agent: Agent; tracker: AgentStatusTracker; open: UserRequest[] } {
     const tracker = new AgentStatusTracker()
     const open = new Map<string, UserRequest>()
     const parent = stored.parentID ? this.agents.get(stored.parentID) : undefined
-    const info: AgentInfo = { id: stored.id, name: stored.name, kind: stored.kind, workingDirectory: stored.workingDirectory, status: 'idle', capabilities: [...adapter.capabilities], parent: parent?.info.id }
-    info.attachCommand = `${this.tmux!.tmux.executable} -L ${this.tmux!.tmux.socket} attach -t ${TmuxServer.session}:${window}`
-    const agent: Agent = { info, session: undefined!, watchers: new Set(), answers: new Map(), window, parent, turnText: new Map(), waiters: new Set(), unread: new Map() }
+    const capabilities = [...(this.adapters[stored.kind]?.capabilities ?? [])]
+    const info: AgentInfo = { id: stored.id, name: stored.name, kind: stored.kind, workingDirectory: stored.workingDirectory, status: stored.status, capabilities, parent: parent?.info.id }
+    const agent: Agent = {
+      info,
+      session: endedSession(stored.sessionRef),
+      readOnly: stored.readOnly,
+      watchers: new Set(),
+      answers: new Map(),
+      parent,
+      turnText: new Map(),
+      waiters: new Set(),
+      unread: new Map(stored.unread),
+    }
     for (const { event } of this.store.entries(stored.id)) {
       tracker.apply(event)
       this.trackResult(agent, event, false)
@@ -116,11 +159,48 @@ export class Agentd {
       if (event.type === 'requestResolved') open.delete(event.id)
       if (event.type === 'turnFinished') open.clear()
     }
-    info.status = tracker.status
-    agent.session = reattachRunner(this.hub!, this.tmux!, stored.id, window, stored.sessionRef, adapter.capabilities, [...open.values()])
     this.agents.set(stored.id, agent)
-    this.byToken.set(stored.tokenHash, agent)
-    void this.pump(agent, tracker)
+    return { agent, tracker, open: [...open.values()] }
+  }
+
+  /** Starts a new process for an ended agent's stored session (T21): the same agent, history and place in the tree. */
+  private async resume(agent: Agent): Promise<AgentInfo> {
+    const { info } = agent
+    const adapter = this.adapters[info.kind]
+    if (!adapter) throw new AgentError('launchFailed', `${info.kind} is not available`)
+    if (isRunning(agent) || this.resuming.has(info.id)) throw new AgentError('launchFailed', `${info.name} is already running`)
+    this.resuming.add(info.id)
+    try {
+      const token = randomBytes(16).toString('hex')
+      const history = this.store.entries(info.id).map(({ event }) => event)
+      const config = { agentID: info.id, name: info.name, workingDirectory: info.workingDirectory, readOnly: agent.readOnly, agentToken: token, history }
+      const session = await adapter.resume(agent.session.ref, config)
+      const window = await this.windowOf(info.id)
+      this.store.resumed(info.id, { tmuxWindow: window, sessionRef: session.ref, token })
+      for (const [key, holder] of this.byToken) if (holder === agent) this.byToken.delete(key)
+      this.byToken.set(hash(token), agent)
+      Object.assign(agent, { session, window, turnText: new Map() })
+      info.attachCommand = window && this.attachCommand(window)
+      info.status = 'idle'
+      this.broadcastAgents()
+      void this.pump(agent)
+      return info
+    } finally {
+      this.resuming.delete(info.id)
+    }
+  }
+
+  private async windowOf(agentID: string): Promise<string | undefined> {
+    return this.tmux && (await this.tmux.windows()).find((w) => w.agentID === agentID)?.id
+  }
+
+  private attachCommand(window: string): string {
+    return `${this.tmux!.tmux.executable} -L ${this.tmux!.tmux.socket} attach -t ${TmuxServer.session}:${window}`
+  }
+
+  /** Held sub-agent results survive agentd restarting. */
+  private saveUnread(agent: Agent): void {
+    this.store.setUnread(agent.info.id, [...agent.unread])
   }
 
   /** Serves the UI protocol on `path` and, given `control`, the agents' control protocol there (DESIGN.md §7). */
@@ -225,7 +305,7 @@ export class Agentd {
         const seconds = Math.min(Math.max(Number(args.timeout_seconds) || 600, 1), 1800)
         const finished = target.info.status === 'done' || target.info.status === 'failed' || (target.info.status === 'idle' && target.lastResult !== undefined)
         if (finished) {
-          if (target.parent === caller) caller.unread.delete(target.info.id)
+          if (target.parent === caller && caller.unread.delete(target.info.id)) this.saveUnread(caller)
           return target.lastResult ?? `${target.info.name} has ended.`
         }
         return new Promise((resolve) => {
@@ -273,6 +353,8 @@ export class Agentd {
         return this.agent(request.agent).session.interrupt()
       case 'stop':
         return this.agent(request.agent).session.stop()
+      case 'resume':
+        return this.resume(this.agent(request.agent))
       case 'watch': {
         const agent = this.agent(request.agent)
         agent.watchers.add(connection)
@@ -323,12 +405,11 @@ export class Agentd {
     const id = randomUUID()
     const token = randomBytes(16).toString('hex')
     const session = await adapter.launch({ agentID: id, name, workingDirectory, readOnly, agentToken: token })
-    const { tmux } = this
-    const window = tmux && (await tmux.windows()).find((w) => w.agentID === id)?.id
+    const window = await this.windowOf(id)
     const info: AgentInfo = { id, name, kind, workingDirectory, status: 'idle', capabilities: [...adapter.capabilities], parent: parent?.info.id }
-    if (tmux && window) info.attachCommand = `${tmux.tmux.executable} -L ${tmux.tmux.socket} attach -t ${TmuxServer.session}:${window}`
+    if (window) info.attachCommand = this.attachCommand(window)
     this.store.addAgent({ id, kind, name, workingDirectory, readOnly, tmuxWindow: window, sessionRef: session.ref, token, parentID: parent?.info.id })
-    const agent: Agent = { info, session, watchers: new Set(), answers: new Map(), window, parent, turnText: new Map(), waiters: new Set(), unread: new Map() }
+    const agent: Agent = { info, session, readOnly, watchers: new Set(), answers: new Map(), window, parent, turnText: new Map(), waiters: new Set(), unread: new Map() }
     this.agents.set(id, agent)
     this.byToken.set(hash(token), agent)
     this.broadcastAgents()
@@ -374,6 +455,7 @@ export class Agentd {
         if (agent.unread.size === 0) return
         const results = [...agent.unread.values()].join('\n\n')
         agent.unread.clear()
+        this.saveUnread(agent)
         return void agent.session.send({ text: results, author: 'system' }).catch(() => undefined) // it ended meanwhile
       }
       case 'ended':
@@ -394,7 +476,7 @@ export class Agentd {
     if (!parent || !isRunning(parent)) return
     const text = `Sub-agent "${agent.info.name}" (agent_id ${agent.info.id}) finished:\n\n${result}`
     // Mid-turn the parent may still call wait_for_agent for it: hold it until the turn ends.
-    if (parent.info.status !== 'idle') return void parent.unread.set(agent.info.id, text)
+    if (parent.info.status !== 'idle') return void (parent.unread.set(agent.info.id, text), this.saveUnread(parent))
     parent.session.send({ text, author: 'system' }).catch(() => undefined) // the parent ended meanwhile
   }
 

@@ -1,6 +1,6 @@
 import type { Socket } from 'node:net'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { type RunnerCommand, connectHub } from '../core/agent/runner-link'
+import { type HubWelcome, type RunnerCommand, connectHub } from '../core/agent/runner-link'
 
 /**
  * The runner's connection to agentd's hub. When agentd goes away the runner keeps going: lines are
@@ -20,11 +20,11 @@ export class HubLink {
     private readonly retryMs = 1000,
   ) {}
 
-  /** The first connection: resolves with the agent's token. */
-  async open(): Promise<string | undefined> {
+  /** The first connection: resolves with the agent's token and, resuming, its history. */
+  async open(): Promise<HubWelcome> {
     const { welcome, socket } = await connectHub(this.path, this.agentID, this.onLine)
     this.use(socket)
-    return welcome.token
+    return welcome
   }
 
   send(message: object): void {

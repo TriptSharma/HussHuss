@@ -32,6 +32,8 @@ export type UiCall =
   | { type: 'respond'; agent: string; request: RequestID; answer: Answer }
   | { type: 'interrupt'; agent: string }
   | { type: 'stop'; agent: string }
+  /** Starts a new process for an ended agent's stored session, with the same id and history. Resolves with its AgentInfo. */
+  | { type: 'resume'; agent: string }
   /** Pushes the agent's `backlog`, then each later `entry`, to this connection. */
   | { type: 'watch'; agent: string }
   /** Streams the agent's tmux pane to this connection as `terminal` pushes, starting with the screen as it is. */
@@ -40,7 +42,7 @@ export type UiCall =
   | { type: 'terminalInput'; agent: string; data: string }
   | { type: 'resizeTerminal'; agent: string; cols: number; rows: number }
   | { type: 'closeTerminal'; agent: string }
-  /** Exits agentd, but only while no agent is running. */
+  /** Exits agentd. Its agents keep running in tmux, and the next agentd reattaches them. */
   | { type: 'quit' }
 
 export type UiRequest = UiCall & { id: number }
