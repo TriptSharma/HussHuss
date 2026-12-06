@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import type { AgentKind, AgentStatus } from '../core/agent/interface'
-import type { AgentInfo } from '../preload/api'
+import type { AgentInfo, SetupScript } from '../preload/api'
 import { agentTree } from './agent-tree'
 import { ChatItem } from './ChatItem'
 import { RequestCard } from './RequestCard'
@@ -24,16 +24,22 @@ export function App() {
   const [kinds, setKinds] = useState<AgentKind[]>([])
   const [selected, setSelected] = useState<string>()
   const [error, setError] = useState<string>()
+  const [starting, setStarting] = useState<AgentKind>()
   useEffect(() => window.husshuss.onAgents(setAgents), [])
   useEffect(() => void window.husshuss.kinds().then(setKinds), [])
   const agent = agents.find((a) => a.id === selected)
 
+  // The project's setup script can take minutes, so the button says it's starting.
   const newChat = (kind: AgentKind) => {
     setError(undefined)
-    window.husshuss.newChat(kind).then(
-      (info) => info && setSelected(info.id),
-      (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
-    )
+    setStarting(kind)
+    window.husshuss
+      .newChat(kind)
+      .then(
+        (info) => info && setSelected(info.id),
+        (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
+      )
+      .finally(() => setStarting(undefined))
   }
 
   return (
@@ -54,8 +60,8 @@ export function App() {
           ))}
         </nav>
         {kinds.map((kind) => (
-          <button key={kind} type="button" onClick={() => newChat(kind)}>
-            {NEW_CHAT[kind]}
+          <button key={kind} type="button" disabled={starting === kind} onClick={() => newChat(kind)}>
+            {starting === kind ? 'Starting…' : NEW_CHAT[kind]}
           </button>
         ))}
         {error && <p className="notice error">{error}</p>}
@@ -80,7 +86,8 @@ function AgentChat({ agent }: { agent: AgentInfo }) {
   const ended = agent.status === 'done' || agent.status === 'failed'
   const fail = (error: unknown) => dispatch({ error: error instanceof Error ? error.message : String(error) })
   const [raw, setRaw] = useState(false)
-  const requests = items.filter((item): item is Extract<Item, { kind: 'request' }> => item.kind === 'request' && item.open)
+  const [editingSetup, setEditingSetup] = useState(false)
+  const requests =items.filter((item): item is Extract<Item, { kind: 'request' }> => item.kind === 'request' && item.open)
 
   // Follow new output only while the view is scrolled to the bottom.
   const scroller = useRef<HTMLDivElement>(null)
@@ -96,6 +103,11 @@ function AgentChat({ agent }: { agent: AgentInfo }) {
         {agent.name} <span className="muted">· {KIND_LABEL[agent.kind]} · {STATUS_LABEL[agent.status]}</span>
         <span className="actions">
           {agent.sessionBranch && <MergeButton agent={agent} done={(notice) => dispatch({ notice })} fail={fail} />}
+          {!agent.parent && (
+            <button type="button" aria-pressed={editingSetup} onClick={() => setEditingSetup(!editingSetup)}>
+              Setup script
+            </button>
+          )}
           {agent.attachCommand && (
             <>
               <button type="button" aria-pressed={raw} onClick={() => setRaw(!raw)}>
@@ -106,6 +118,7 @@ function AgentChat({ agent }: { agent: AgentInfo }) {
           )}
         </span>
       </header>
+      {editingSetup && <SetupScriptEditor agent={agent.id} close={() => setEditingSetup(false)} fail={fail} />}
       {raw ? (
         <TerminalView agent={agent.id} />
       ) : (
@@ -178,6 +191,51 @@ function MergeButton({ agent, done, fail }: { agent: AgentInfo; done: (notice: s
     <button type="button" disabled={merging} title={`Merge ${agent.sessionBranch} into the branch checked out in your project folder`} onClick={merge}>
       {merging ? 'Merging…' : 'Merge session branch'}
     </button>
+  )
+}
+
+/** The project's setup script, which runs in each of its new worktrees before the agent starts. */
+function SetupScriptEditor({ agent, close, fail }: { agent: string; close: () => void; fail: (error: unknown) => void }) {
+  const [setup, setSetup] = useState<SetupScript>()
+  const [script, setScript] = useState('')
+  const [saving, setSaving] = useState(false)
+  useEffect(
+    () =>
+      void window.husshuss.setupScript(agent).then((loaded) => {
+        setSetup(loaded)
+        setScript(loaded.script)
+      }, fail),
+    [agent],
+  )
+  if (!setup) return null
+  const save = () => {
+    setSaving(true)
+    window.husshuss
+      .setSetupScript(agent, script)
+      .then(close, fail)
+      .finally(() => setSaving(false))
+  }
+  return (
+    <div className="column setup">
+      <section className="card" aria-label="Setup script">
+        <p>
+          <strong>Setup script</strong> <span className="muted mono">{setup.project}</span>
+        </p>
+        <p className="muted">
+          Runs in each new worktree of this project before its agent starts, in your login shell. Use it to install dependencies and copy files git doesn't track.{' '}
+          <span className="mono">$HUSSHUSS_PROJECT</span> is this folder, for example <span className="mono">cp "$HUSSHUSS_PROJECT/.env" .</span>
+        </p>
+        <textarea aria-label="Setup script" className="mono" spellCheck={false} placeholder="npm install" value={script} onChange={(e) => setScript(e.target.value)} />
+        <div className="actions">
+          <button type="button" onClick={close}>
+            Cancel
+          </button>
+          <button type="button" disabled={saving} onClick={save}>
+            {saving ? 'Saving…' : 'Save'}
+          </button>
+        </div>
+      </section>
+    </div>
   )
 }
 

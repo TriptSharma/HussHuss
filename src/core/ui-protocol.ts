@@ -18,6 +18,12 @@ export interface AgentInfo {
   sessionBranch?: string
 }
 
+/** A project's setup script ('' for none), and the project folder it belongs to. */
+export interface SetupScript {
+  project: string
+  script: string
+}
+
 /** One agent event with the status `AgentStatusTracker` derived after it. */
 export interface Entry {
   event: AgentEvent
@@ -38,6 +44,9 @@ export type UiCall =
   | { type: 'resume'; agent: string }
   /** Merges a main agent's session branch into what is checked out in its project folder. Resolves with what happened, as a sentence. */
   | { type: 'mergeSession'; agent: string }
+  /** The setup script of the agent's project, which runs in each new worktree. Resolves with a `SetupScript`. */
+  | { type: 'setupScript'; agent: string }
+  | { type: 'setSetupScript'; agent: string; script: string }
   /** Pushes the agent's `backlog`, then each later `entry`, to this connection. */
   | { type: 'watch'; agent: string }
   /** Streams the agent's tmux pane to this connection as `terminal` pushes, starting with the screen as it is. */

@@ -33,6 +33,8 @@ const api: HussHussAPI = {
   stop: (agent) => ipcRenderer.invoke('agent:stop', agent),
   resume: (agent) => ipcRenderer.invoke('agent:resume', agent),
   mergeSession: (agent) => ipcRenderer.invoke('agent:mergeSession', agent),
+  setupScript: (agent) => ipcRenderer.invoke('agent:setupScript', agent),
+  setSetupScript: (agent, script) => ipcRenderer.invoke('agent:setSetupScript', agent, script),
   async openTerminal(agent, cols, rows, listener) {
     const off = on('terminal:data', (id: string, data: Uint8Array) => id === agent && listener(data))
     try {

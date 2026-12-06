@@ -232,6 +232,16 @@ export class Store {
       .run(tmuxWindow ?? null, JSON.stringify(sessionRef), createHash('sha256').update(token).digest('hex'), agent)
   }
 
+  /** The setup script of the project in folder `project`, which runs in each of its new worktrees; '' when it has none. */
+  setupScript(project: string): string {
+    const row = this.db.prepare('SELECT setup_script FROM project WHERE path = ?').get(project) as { setup_script: string | null } | undefined
+    return row?.setup_script ?? ''
+  }
+
+  setSetupScript(project: string, script: string): void {
+    this.db.prepare('UPDATE project SET setup_script = ? WHERE path = ?').run(script.trim() ? script : null, project)
+  }
+
   setUnread(agent: string, unread: [string, string][]): void {
     this.db.prepare('UPDATE agent SET unread_json = ? WHERE id = ?').run(unread.length ? JSON.stringify(unread) : null, agent)
   }

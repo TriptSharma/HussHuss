@@ -19,9 +19,9 @@ import { type RunnerHub, reattachRunner } from '../core/agent/runner-link'
 import { type ControlCall, type ControlReply, isAppTool } from '../core/control-protocol'
 import { PaneView } from '../core/tmux/pane-view'
 import { TmuxServer } from '../core/tmux/server'
-import type { AgentInfo, Entry, UiPush, UiRequest } from '../core/ui-protocol'
+import type { AgentInfo, Entry, SetupScript, UiPush, UiRequest } from '../core/ui-protocol'
 import type { Report, SessionBranchRow, Store, StoredAgent, WorktreeRow } from './store'
-import type { WorktreeManager } from './worktrees'
+import { type WorktreeManager, runSetup } from './worktrees'
 
 interface Agent {
   info: AgentInfo
@@ -430,6 +430,12 @@ export class Agentd {
         if (!project || !sessionBranch || !this.worktrees) throw new AgentError('notSupported', `${info.name} has no session branch`)
         return this.worktrees.mergeSession(project, sessionBranch.branch, sessionBranch.worktree)
       }
+      case 'setupScript': {
+        const project = this.projectOf(this.agent(request.agent))
+        return { project, script: this.store.setupScript(project) } satisfies SetupScript
+      }
+      case 'setSetupScript':
+        return this.store.setSetupScript(this.projectOf(this.agent(request.agent)), String(request.script))
       case 'watch': {
         const agent = this.agent(request.agent)
         agent.watchers.add(connection)
@@ -474,6 +480,13 @@ export class Agentd {
     return agent
   }
 
+  /** The project folder (yours) that the agent's chat was started in. */
+  private projectOf(agent: Agent): string {
+    while (agent.parent) agent = agent.parent
+    if (!agent.project) throw new AgentError('notSupported', `${agent.info.name} has no project folder`)
+    return agent.project
+  }
+
   /**
    * Starts an agent in `folder`. A main agent (no parent) in a git repository gets a session branch and
    * runs in its worktree (T23). A writing sub-agent started in one of the app's worktrees gets a branch
@@ -490,8 +503,13 @@ export class Agentd {
     const own = parent && !readOnly && this.worktrees?.holds(folder) ? await this.worktrees.create(folder, name, id) : undefined
     const tree = branch ?? own
     const workingDirectory = tree?.directory ?? folder
-    const session = await adapter.launch({ agentID: id, name, workingDirectory, readOnly, instructions: instructionsFor(readOnly, parent, own), agentToken: token }).catch(async (error: unknown) => {
-      if (tree) await this.worktrees!.remove(tree, { discard: true }).catch(() => undefined) // new and empty
+    const yours = parent ? this.projectOf(parent) : folder
+    const script = tree ? this.store.setupScript(yours) : ''
+    const session = await (async () => {
+      if (script) await runSetup(workingDirectory, script, yours)
+      return adapter.launch({ agentID: id, name, workingDirectory, readOnly, instructions: instructionsFor(readOnly, parent, own), agentToken: token })
+    })().catch(async (error: unknown) => {
+      if (tree) await this.worktrees!.remove(tree, { discard: true }).catch(() => undefined) // new, with nothing of the agent's in it
       throw error
     })
     const window = await this.windowOf(id)

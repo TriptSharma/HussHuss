@@ -12,7 +12,7 @@ import { Agentd } from './daemon'
 import { callControl } from '../mcp/server'
 import { Store } from './store'
 import { WorktreeManager, git } from './worktrees'
-import { readFile, realpath, writeFile } from 'node:fs/promises'
+import { readFile, readdir, realpath, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 
 describe('Agentd', () => {
@@ -250,6 +250,72 @@ describe('Agentd', () => {
     await second.stopAll()
     await second.close()
     again.close()
+    store.close()
+    await dir.remove()
+  })
+
+  it("runs the project's setup script in each new worktree before its agent starts", async () => {
+    const dir = await tempDir('agentd setup')
+    const base = await realpath(dir.path)
+    const repo = join(base, 'repo')
+    await git(base, ['init', '-q', '-b', 'main', repo])
+    for (const setting of [['user.name', 'Test'], ['user.email', 'test@example.com'], ['commit.gpgsign', 'false']]) await git(repo, ['config', ...setting])
+    await writeFile(join(repo, '.gitignore'), '.env\nsetup-ran.txt\n')
+    await git(repo, ['add', '.gitignore'])
+    await git(repo, ['commit', '-q', '-m', 'first'])
+    await writeFile(join(repo, '.env'), 'SECRET=1\n') // untracked, so no worktree has it
+    const tokens = new Map<string, string>()
+    class TokenFake extends FakeAgentAdapter {
+      override launch(config: LaunchConfig): Promise<AgentSession> {
+        tokens.set(config.name, config.agentToken)
+        return super.launch(config)
+      }
+    }
+    const worktrees = new WorktreeManager(join(base, 'trees'))
+    const store = Store.open(join(base, 'husshuss.db'))
+    const agentd = new Agentd({ adapters: { fake: new TokenFake() }, stamp: 's', onQuit: () => undefined, store, worktrees })
+    await agentd.listen(join(base, 'ui.sock'), join(base, 'control.sock'))
+    const client = await UiClient.connect(join(base, 'ui.sock'), { agents: () => undefined, backlog: () => undefined, entry: () => undefined, closed: () => undefined })
+    const control = (who: string, tool: string, args: Record<string, unknown>) => callControl(join(base, 'control.sock'), { token: tokens.get(who)!, tool, args })
+
+    const lead = (await client.call({ type: 'launch', kind: 'fake', name: 'lead', workingDirectory: repo, readOnly: true })) as AgentInfo
+    expect(await client.call({ type: 'setupScript', agent: lead.id })).toEqual({ project: repo, script: '' })
+    expect(existsSync(join(lead.workingDirectory, '.env'))).toBe(false)
+    const script = 'cp "$HUSSHUSS_PROJECT/.env" . && pwd > setup-ran.txt'
+    await client.call({ type: 'setSetupScript', agent: lead.id, script })
+    expect(await client.call({ type: 'setupScript', agent: lead.id })).toEqual({ project: repo, script })
+
+    // A writer's worktree is set up before it starts, from your project folder.
+    const spawned = await control('lead', 'spawn_agent', { task: 'reply ok', name: 'writer' })
+    expect(spawned.isError).toBeFalsy()
+    const writerDir = join(base, 'trees', 'repo', `writer-${/agent_id ([\w-]+)/.exec(spawned.text)![1]!.replaceAll('-', '').slice(0, 8)}`)
+    expect(await readFile(join(writerDir, '.env'), 'utf8')).toBe('SECRET=1\n')
+    expect((await readFile(join(writerDir, 'setup-ran.txt'), 'utf8')).trim()).toBe(writerDir)
+    // So is a new chat's session worktree; the script is the project's, so every chat there gets it.
+    const second = (await client.call({ type: 'launch', kind: 'fake', name: 'second', workingDirectory: repo, readOnly: true })) as AgentInfo
+    expect(await readFile(join(second.workingDirectory, '.env'), 'utf8')).toBe('SECRET=1\n')
+    expect(await client.call({ type: 'setupScript', agent: second.id })).toEqual({ project: repo, script })
+    // A reader gets no worktree, so nothing runs.
+    expect((await control('lead', 'spawn_agent', { task: 'reply ok', name: 'reader', writes: false })).isError).toBeFalsy()
+
+    // A failing script stops the start with the end of its output, and leaves no branch or worktree behind.
+    await client.call({ type: 'setSetupScript', agent: second.id, script: 'echo installing; echo "no such package" >&2; exit 3' })
+    const failed = await control('lead', 'spawn_agent', { task: 'reply ok', name: 'broken' })
+    expect(failed.isError).toBe(true)
+    expect(failed.text).toContain("The project's setup script failed with exit code 3")
+    expect(failed.text).toContain('installing\nno such package')
+    expect(await git(repo, ['branch', '--list', 'husshuss/broken-*'])).toBe('')
+    expect(existsSync(join(base, 'trees', 'repo')) && (await readdir(join(base, 'trees', 'repo'))).some((name) => name.startsWith('broken-'))).toBe(false)
+    await expect(client.call({ type: 'launch', kind: 'fake', name: 'third', workingDirectory: repo, readOnly: true })).rejects.toThrow('exit code 3')
+    expect(JSON.parse((await control('lead', 'list_agents', {})).text).map((a: { name: string }) => a.name)).toEqual(['writer', 'reader'])
+
+    // An empty script clears it.
+    await client.call({ type: 'setSetupScript', agent: lead.id, script: '  \n' })
+    expect(await client.call({ type: 'setupScript', agent: lead.id })).toEqual({ project: repo, script: '' })
+
+    await agentd.stopAll()
+    await agentd.close()
+    client.close()
     store.close()
     await dir.remove()
   })

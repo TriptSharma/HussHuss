@@ -124,6 +124,8 @@ export function serveAgents(): void {
   ipcMain.handle('agent:stop', (_event, agent: unknown) => call({ type: 'stop', agent: String(agent) }))
   ipcMain.handle('agent:resume', (_event, agent: unknown) => call({ type: 'resume', agent: String(agent) }))
   ipcMain.handle('agent:mergeSession', (_event, agent: unknown) => call({ type: 'mergeSession', agent: String(agent) }))
+  ipcMain.handle('agent:setupScript', (_event, agent: unknown) => call({ type: 'setupScript', agent: String(agent) }))
+  ipcMain.handle('agent:setSetupScript', (_event, agent: unknown, script: unknown) => call({ type: 'setSetupScript', agent: String(agent), script: String(script) }))
   ipcMain.handle('terminal:open', async (_event, agent: unknown, cols: unknown, rows: unknown) => {
     const size = { cols: Number(cols), rows: Number(rows) }
     await call({ type: 'openTerminal', agent: String(agent), ...size })

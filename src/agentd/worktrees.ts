@@ -1,6 +1,7 @@
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
+import { userInfo } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
 import { APP_NAME } from '../core/identity'
 import { cleanEnvironment } from '../core/tmux/tmux'
@@ -182,6 +183,44 @@ async function commitWorkInProgress(dir: string, message: string): Promise<strin
     .split('\n')
     .filter((line) => line.startsWith('?? '))
     .map((line) => line.slice(3))
+}
+
+/** The env var that tells a setup script where your project folder is, e.g. to copy `.env` from it. */
+export const PROJECT_ENV = 'HUSSHUSS_PROJECT'
+
+/**
+ * Runs a project's setup script in `directory`, a new worktree's folder for the project, before its
+ * agent starts: a new worktree has only committed files, so dependencies and `.env` files are missing.
+ * It runs in your login shell, so the PATH from your profile applies. Rejects with the end of its
+ * output when it fails or runs past `timeoutMs`.
+ */
+export function runSetup(directory: string, script: string, project: string, timeoutMs = 600_000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const shell = userInfo().shell || '/bin/zsh'
+    // detached: its own process group, so a timeout also stops what it started (npm and the like).
+    const child = spawn(shell, ['-l', '-c', script], { cwd: directory, env: { ...cleanEnvironment(), [PROJECT_ENV]: project }, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+    let output = ''
+    const keep = (chunk: Buffer) => (output = (output + chunk.toString()).slice(-4000))
+    child.stdout.on('data', keep)
+    child.stderr.on('data', keep)
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      try {
+        process.kill(-child.pid!, 'SIGTERM')
+      } catch {
+        // already gone
+      }
+    }, timeoutMs)
+    child.on('error', (error) => (clearTimeout(timer), reject(error)))
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      if (code === 0 && !timedOut) return resolve()
+      const how = timedOut ? `ran past ${Math.round(timeoutMs / 1000)} s and was stopped` : `failed with exit code ${code}`
+      const tail = output.trim().split('\n').slice(-15).join('\n')
+      reject(new Error(`The project's setup script ${how}, in ${directory}.${tail ? `\nIts last output:\n${tail}` : ''}`))
+    })
+  })
 }
 
 /** Whether `branch` is fully merged into `into`. */

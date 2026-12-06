@@ -93,3 +93,6 @@ pre.error { color: var(--failed); }
 .terminal { flex: 1; min-height: 0; padding: 8px 12px; overflow: hidden; }
 .report p:not(.label), .report ul { margin: 0 10px; line-height: 1.5; }
 .report ul { padding-left: 18px; }
+.setup { padding-top: 12px; }
+.setup .card { border-color: var(--border); }
+.setup textarea { min-height: 60px; }

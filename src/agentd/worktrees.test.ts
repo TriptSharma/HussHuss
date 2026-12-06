@@ -3,7 +3,7 @@ import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { tempDir } from '../test/helpers'
-import { GitError, WorktreeManager, branchSlug, git } from './worktrees'
+import { GitError, WorktreeManager, branchSlug, git, runSetup } from './worktrees'
 
 const cleanups: (() => Promise<void>)[] = []
 afterEach(async () => {
@@ -204,5 +204,44 @@ describe('WorktreeManager', () => {
     await rm(tree.path, { recursive: true, force: true }) // inside the test's temp folder
     await worktrees.remove(tree, { into: 'main' })
     expect(await git(repo, ['branch', '--list', tree.branch])).toBe('')
+  })
+})
+
+describe('runSetup', () => {
+  async function folders() {
+    const dir = await tempDir('setup test')
+    cleanups.push(dir.remove)
+    const base = await realpath(dir.path)
+    const [project, worktree] = [join(base, 'my project'), join(base, 'my worktree')]
+    await mkdir(project)
+    await mkdir(worktree)
+    return { project, worktree }
+  }
+
+  it("runs in the worktree, with your project folder in $HUSSHUSS_PROJECT", async () => {
+    const { project, worktree } = await folders()
+    await writeFile(join(project, '.env'), 'SECRET=1\n')
+    await runSetup(worktree, 'cp "$HUSSHUSS_PROJECT/.env" .\npwd > where.txt', project)
+    expect(await readFile(join(worktree, '.env'), 'utf8')).toBe('SECRET=1\n')
+    expect((await readFile(join(worktree, 'where.txt'), 'utf8')).trim()).toBe(worktree)
+  })
+
+  it('fails with the exit code and the end of its output', async () => {
+    const { project, worktree } = await folders()
+    const lines = Array.from({ length: 30 }, (_, i) => `echo line ${i + 1}`).join('\n')
+    const failure = runSetup(worktree, `${lines}\necho broken >&2\nexit 3`, project)
+    await expect(failure).rejects.toThrow(`The project's setup script failed with exit code 3, in ${worktree}.\nIts last output:\n`)
+    const message = ((await failure.catch((error: Error) => error)) as Error).message
+    expect(message).toMatch(/line 30\nbroken$/)
+    expect(message).not.toContain('line 15\n') // only the last 15 lines
+  })
+
+  it('stops a script that runs too long, with what it started', async () => {
+    const { project, worktree } = await folders()
+    const started = Date.now()
+    await expect(runSetup(worktree, 'sleep 30 & echo $! > child.pid; wait', project, 500)).rejects.toThrow('ran past 1 s and was stopped')
+    expect(Date.now() - started).toBeLessThan(10_000)
+    const child = Number(await readFile(join(worktree, 'child.pid'), 'utf8'))
+    expect(() => process.kill(child, 0)).toThrow() // the background sleep was stopped too
   })
 })
