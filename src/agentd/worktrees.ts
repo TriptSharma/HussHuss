@@ -116,6 +116,32 @@ export class WorktreeManager {
     })
   }
 
+  /**
+   * Merges a sub-agent's `branch` into the branch checked out in `folder` (its parent's worktree), with
+   * `message` as the merge commit's message. Refuses while `folder` has uncommitted changes to tracked
+   * files: undoing a conflicted merge may not restore them. On a conflict the merge is undone, unless
+   * `keepConflicts`, which leaves it in progress for the parent to resolve.
+   */
+  async mergeBranch(folder: string, branch: string, message: string, keepConflicts: boolean): Promise<{ commit: string; count: number } | { conflicts: string[] }> {
+    const repo = await mainCheckout(folder)
+    return this.serial(repo, async () => {
+      const changed = await git(folder, ['status', '--porcelain', '--untracked-files=no'])
+      if (changed) throw new GitError(['merge', branch], `${folder} has uncommitted changes, so nothing was merged. Commit them first:\n${changed}`)
+      const count = Number(await git(folder, ['rev-list', '--count', `HEAD..${branch}`]))
+      if (count > 0) {
+        try {
+          await git(folder, ['merge', '--no-ff', '-m', message, branch])
+        } catch (error) {
+          const conflicts = await git(folder, ['diff', '--name-only', '--diff-filter=U'])
+          if (!conflicts) throw error // git refused, e.g. an untracked file would be overwritten
+          if (!keepConflicts) await git(folder, ['merge', '--abort'])
+          return { conflicts: conflicts.split('\n') }
+        }
+      }
+      return { commit: await git(folder, ['rev-parse', '--short', 'HEAD']), count }
+    })
+  }
+
   /** A new branch and worktree from `from`'s HEAD. */
   private async add(repo: string, from: string, name: string, agentID: string): Promise<Worktree> {
     const prefix = await git(from, ['rev-parse', '--show-prefix'])

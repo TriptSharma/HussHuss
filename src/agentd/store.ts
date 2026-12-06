@@ -102,6 +102,19 @@ const MIGRATIONS = [
   );
   CREATE INDEX report_agent ON report(agent_id);
   `,
+  // Merges of a sub-agent's branch into its parent's with merge_agent (T27).
+  `
+  CREATE TABLE merge (
+    id TEXT PRIMARY KEY,
+    child_agent_id TEXT NOT NULL REFERENCES agent(id),
+    target_branch TEXT NOT NULL,
+    status TEXT NOT NULL, -- merged or conflict; pendingReview and rejected come with review (T28)
+    reviewer TEXT NOT NULL, -- parent, or me once review is on (T28)
+    commit_sha TEXT, -- the merge commit
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX merge_child ON merge(child_agent_id);
+  `,
 ]
 
 export interface NewAgent {
@@ -146,6 +159,15 @@ export interface Report {
   /** Each decision it made without being told; the reviewer accepts or rejects each one (T28). */
   assumptions: { text: string; verdict?: 'accepted' | 'rejected' }[]
   submittedAt: number
+}
+
+export type MergeStatus = 'merged' | 'conflict'
+
+/** One merge_agent attempt: into which branch, how it went, and the merge commit when it went through. */
+export interface Merge {
+  targetBranch: string
+  status: MergeStatus
+  commit?: string
 }
 
 /** An agent as the store has it: the token only as its hash. */
@@ -314,6 +336,22 @@ export class Store {
       | { id: string; goal: string; approach: string; assumptions_json: string; submitted_at: number }
       | undefined
     return row && { id: row.id, goal: row.goal, approach: row.approach, assumptions: JSON.parse(row.assumptions_json) as Report['assumptions'], submittedAt: row.submitted_at }
+  }
+
+  addMerge(child: string, { targetBranch, status, commit }: { targetBranch: string; status: MergeStatus; commit?: string }): void {
+    this.db
+      .prepare("INSERT INTO merge (id, child_agent_id, target_branch, status, reviewer, commit_sha, created_at) VALUES (?, ?, ?, ?, 'parent', ?, ?)")
+      .run(randomUUID(), child, targetBranch, status, commit ?? null, Date.now())
+  }
+
+  /** Every merge attempt of the agent's branch, oldest first. */
+  merges(child: string): Merge[] {
+    const rows = this.db.prepare('SELECT target_branch, status, commit_sha FROM merge WHERE child_agent_id = ? ORDER BY rowid').all(child) as {
+      target_branch: string
+      status: MergeStatus
+      commit_sha: string | null
+    }[]
+    return rows.map((row) => ({ targetBranch: row.target_branch, status: row.status, ...(row.commit_sha ? { commit: row.commit_sha } : {}) }))
   }
 
   /** The agent's conversation, in order, as UI protocol entries. */

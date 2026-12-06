@@ -252,3 +252,52 @@ describe('runSetup', () => {
     expect(() => process.kill(child, 0)).toThrow() // the background sleep was stopped too
   })
 })
+
+describe('WorktreeManager.mergeBranch', () => {
+  /** A repo whose `main` and a `worker` branch both change a.txt from 'one'. */
+  async function diverged(workerText: string, mainText?: string) {
+    const { repo, worktrees } = await fixture()
+    await git(repo, ['checkout', '-q', '-b', 'worker'])
+    await writeFile(join(repo, 'a.txt'), workerText)
+    await git(repo, ['commit', '-q', '-am', 'worker change'])
+    await git(repo, ['checkout', '-q', 'main'])
+    if (mainText !== undefined) {
+      await writeFile(join(repo, 'a.txt'), mainText)
+      await git(repo, ['commit', '-q', '-am', 'main change'])
+    }
+    return { repo, worktrees }
+  }
+
+  it('merges with the given message, and says when there is nothing left to merge', async () => {
+    const { repo, worktrees } = await diverged('two\n')
+    const merged = await worktrees.mergeBranch(repo, 'worker', 'HussHuss: merge worker\n\nCompletion report\nGoal: g', false)
+    expect(merged).toEqual({ commit: await git(repo, ['rev-parse', '--short', 'HEAD']), count: 1 })
+    expect(await git(repo, ['log', '-1', '--format=%B'])).toBe('HussHuss: merge worker\n\nCompletion report\nGoal: g')
+    expect(await git(repo, ['rev-list', '--count', '--merges', 'HEAD'])).toBe('1') // --no-ff: always a merge commit
+    expect(await readFile(join(repo, 'a.txt'), 'utf8')).toBe('two\n')
+    expect(await worktrees.mergeBranch(repo, 'worker', 'again', false)).toMatchObject({ count: 0 })
+  })
+
+  it('refuses while the target has uncommitted changes, merging nothing', async () => {
+    const { repo, worktrees } = await diverged('two\n')
+    await writeFile(join(repo, 'a.txt'), 'mine\n')
+    await expect(worktrees.mergeBranch(repo, 'worker', 'm', false)).rejects.toThrow('has uncommitted changes, so nothing was merged. Commit them first:\nM a.txt')
+    expect(await readFile(join(repo, 'a.txt'), 'utf8')).toBe('mine\n')
+    expect(await git(repo, ['log', '-1', '--format=%s'])).toBe('first')
+  })
+
+  it('undoes a conflicted merge, or leaves it for the parent to resolve', async () => {
+    const { repo, worktrees } = await diverged('two\n', 'three\n')
+    const head = await git(repo, ['rev-parse', 'HEAD'])
+    expect(await worktrees.mergeBranch(repo, 'worker', 'm', false)).toEqual({ conflicts: ['a.txt'] })
+    expect(await git(repo, ['rev-parse', 'HEAD'])).toBe(head)
+    expect(await git(repo, ['status', '--porcelain'])).toBe('')
+
+    expect(await worktrees.mergeBranch(repo, 'worker', 'HussHuss: merge worker', true)).toEqual({ conflicts: ['a.txt'] })
+    expect(await readFile(join(repo, 'a.txt'), 'utf8')).toContain('<<<<<<<')
+    await writeFile(join(repo, 'a.txt'), 'two and three\n')
+    await git(repo, ['add', 'a.txt'])
+    await git(repo, ['commit', '--no-edit'])
+    expect(await git(repo, ['log', '-1', '--format=%s'])).toBe('HussHuss: merge worker') // the prepared message
+  })
+})

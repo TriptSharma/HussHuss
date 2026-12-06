@@ -77,6 +77,18 @@ export const TOOLS = [
       required: ['goal', 'approach', 'assumptions'],
     },
   },
+  {
+    name: 'merge_agent',
+    description:
+      "Merge a finished writing sub-agent's branch into your own branch, with its completion report as the merge commit's message. Read its report and check its changes first. " +
+      'It needs the report, no uncommitted changes to tracked files on either side, and the sub-agent not working. ' +
+      'If the branches conflict and you can write, your folder is left mid-merge for you to resolve; if you are read-only, nothing changes and the sub-agent is sent back to resolve them.',
+    inputSchema: {
+      type: 'object',
+      properties: { agent_id: { type: 'string' } },
+      required: ['agent_id'],
+    },
+  },
 ] as const
 
 /** Whether a CLI's tool name is the app's `tool`: Claude Code names it `mcp__husshuss__<tool>`, Codex `husshuss.<tool>`. */

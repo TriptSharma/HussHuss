@@ -232,7 +232,7 @@ The store is the source of truth. tmux holds only running processes, so everythi
 ## 7. Control socket and MCP
 
 - Each agent gets a random token in its environment when it launches. The MCP shim sends that token with every call, and agentd stores only its hash.
-- Scope rules: an agent can reach only its own descendants. The main agent can reach every agent in its session. `merge_agent` works only on direct children.
+- Scope rules: an agent can reach only its own descendants. The main agent can reach every agent in its session. `merge_agent` merges into the branch the caller owns: a writer merges only its direct sub-agents, the main agent any agent under it, and a reader nothing.
 - Tools: `spawn_agent`, `send_to_agent`, `list_agents`, `get_agent_status`, `wait_for_agent`, `stop_agent` (which also stops descendants), `submit_work`, `merge_agent`, `create_task` / `update_task` / `list_tasks`, `ask_user`.
 - Socket: `~/Library/Application Support/<app-name>/control.sock`, mode 0600.
 - Results: a sub-agent's result is the last message of its turn. It goes to the parent's `wait_for_agent` call if one is waiting. Otherwise it arrives as a message: at once if the parent is idle, or at the end of the parent's current turn, unless the parent picks it up with `wait_for_agent` before then.

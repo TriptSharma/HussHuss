@@ -61,6 +61,7 @@ function ToolCallView({ item }: { item: Extract<Item, { kind: 'tool' }> }) {
   const { call, result } = item
   const state = item.open ? 'running' : result?.isError ? 'failed' : 'idle'
   if (isAppTool(call.name, 'submit_work')) return <ReportView item={item} state={state} />
+  if (isAppTool(call.name, 'merge_agent')) return <MergeView item={item} state={state} />
   return (
     <div className="tool">
       <details>
@@ -78,6 +79,22 @@ function ToolCallView({ item }: { item: Extract<Item, { kind: 'tool' }> }) {
         )}
       </details>
       {result?.diff && <DiffView diff={result.diff} />}
+    </div>
+  )
+}
+
+/** A merge_agent call, open: what was merged where, or why it wasn't. */
+function MergeView({ item, state }: { item: Extract<Item, { kind: 'tool' }>; state: string }) {
+  const { result } = item
+  return (
+    <div className="tool report">
+      <details open>
+        <summary>
+          <span className={`dot ${state}`} role="img" aria-label={item.open ? 'running' : result?.isError ? 'failed' : 'finished'} />
+          <strong>Merge</strong> {item.open && <span className="muted">merging…</span>}
+        </summary>
+        {result?.output && <pre className={result.isError ? 'error' : undefined}>{result.output}</pre>}
+      </details>
     </div>
   )
 }

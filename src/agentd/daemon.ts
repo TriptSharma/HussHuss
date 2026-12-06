@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { chmod, mkdir, rm } from 'node:fs/promises'
 import { type Server, type Socket, connect, createServer } from 'node:net'
 import { dirname } from 'node:path'
@@ -17,11 +18,12 @@ import {
 } from '../core/agent/interface'
 import { type RunnerHub, reattachRunner } from '../core/agent/runner-link'
 import { type ControlCall, type ControlReply, isAppTool } from '../core/control-protocol'
+import { APP_NAME } from '../core/identity'
 import { PaneView } from '../core/tmux/pane-view'
 import { TmuxServer } from '../core/tmux/server'
 import type { AgentInfo, Entry, SetupScript, UiPush, UiRequest } from '../core/ui-protocol'
 import type { Report, SessionBranchRow, Store, StoredAgent, WorktreeRow } from './store'
-import { type WorktreeManager, runSetup } from './worktrees'
+import { type WorktreeManager, git, runSetup } from './worktrees'
 
 interface Agent {
   info: AgentInfo
@@ -63,7 +65,7 @@ const COORDINATOR = [
   'You are the main agent in HussHuss. You coordinate: you can read this project but not change it, on purpose.',
   'When files need to change, or a command needs to write, start a sub-agent with the husshuss spawn_agent tool and give it the task. Sub-agents can write.',
   "Each writing sub-agent gets its own branch and worktree, started from your folder's last commit. Use writes: false for research or review.",
-  "Finished work collects on this session's branch, which the user merges into their own checkout with Merge session branch.",
+  "When a writer hands in its report, read it, check its changes, and merge it into this session's branch with merge_agent. The user brings the session's work into their own checkout with Merge session branch.",
   'Delegating is how changes are meant to be made here, not a way around your sandbox. Use wait_for_agent to get a sub-agent\'s result.',
 ].join(' ')
 /** A writing sub-agent on its own branch: what finishing means. */
@@ -71,7 +73,7 @@ const WORKER = [
   'You are a sub-agent in HussHuss, working on your own git branch in this folder.',
   'When your task is done, commit your changes, then call the husshuss submit_work tool with your completion report: the goal in your own words, your approach with the files you touched, and each assumption you made without being told.',
   'Your branch cannot be merged without the report. Then end your turn with a short summary.',
-  'A writing sub-agent you start begins from your last commit, without your uncommitted changes: commit what it needs first.',
+  'A writing sub-agent you start begins from your last commit, without your uncommitted changes: commit what it needs first. Once you have checked its report, merge it into your branch with merge_agent.',
 ].join(' ')
 const instructionsFor = (readOnly: boolean, parent?: Agent, worktree?: WorktreeRow) => (!parent ? (readOnly ? COORDINATOR : undefined) : worktree ? WORKER : undefined)
 
@@ -366,6 +368,8 @@ export class Agentd {
         this.store.addReport(caller.info.id, { goal, approach, assumptions: listed })
         return 'Report submitted. Your parent gets it with your last message when your turn ends.'
       }
+      case 'merge_agent':
+        return this.mergeAgent(caller, String(args.agent_id))
       case 'wait_for_agent': {
         const target = this.agents.get(String(args.agent_id))
         if (!target || !isDescendant(target, caller)) throw new Error(`no sub-agent ${String(args.agent_id)} of yours`)
@@ -531,6 +535,57 @@ export class Agentd {
     this.broadcastAgents()
     void this.pump(agent)
     return info
+  }
+
+  /**
+   * merge_agent (DESIGN §6): merges a sub-agent's branch into the branch the caller owns, with the
+   * sub-agent's completion report as the commit message. The main agent owns the session branch and may
+   * merge any agent under it; a writer owns its own branch and merges its direct sub-agents; a reader
+   * owns none. On a conflict a writer is left mid-merge to resolve it; a read-only main agent's folder
+   * is left as it was, and the sub-agent is sent back to bring the branch into its own and resolve it.
+   */
+  private async mergeAgent(caller: Agent, id: string): Promise<string> {
+    const child = this.agents.get(id)
+    if (!child || !isDescendant(child, caller)) throw new Error(`no sub-agent ${id} of yours`)
+    const name = child.info.name
+    const own = caller.sessionBranch ? { branch: caller.sessionBranch.branch, path: caller.sessionBranch.worktree } : caller.readOnly ? undefined : caller.worktree
+    if (!own || !this.worktrees)
+      throw new Error(
+        caller.readOnly
+          ? "You're read-only, so you own no branch to merge into. Pass its report on in your result: the main agent decides whether to merge it."
+          : 'You have no branch of your own to merge into.',
+      )
+    if (caller.parent && child.parent !== caller) throw new Error(`${name} isn't your direct sub-agent: the agent that started it merges it`)
+    if (!child.worktree) throw new Error(`${name} has no branch to merge: ${child.readOnly ? 'it is read-only' : 'it works in your folder'}`)
+    if (['running', 'waitingInput', 'waitingPermission'].includes(child.info.status)) throw new Error(`${name} is still working: wait for it first`)
+    const report = this.store.report(child.info.id)
+    if (!report) throw new Error(`${name} has no completion report, so its branch can't be merged. Ask it to commit its work and call submit_work.`)
+    // Changes to tracked files block the merge. Untracked files, often build output like __pycache__/, don't: they're named.
+    const there = existsSync(child.worktree.path)
+    const leftover = there ? await git(child.worktree.path, ['status', '--porcelain', '--untracked-files=no']) : ''
+    if (leftover) throw new Error(`${name} has uncommitted changes in its folder, so nothing was merged. Ask it to commit them:\n${leftover}`)
+    const untracked = there ? (await git(child.worktree.path, ['ls-files', '--others', '--exclude-standard', '--directory'])).split('\n').filter(Boolean) : []
+    const notMerged = untracked.length ? ` These untracked files in its folder were not merged: ${untracked.join(', ')}` : ''
+
+    const branch = child.worktree.branch
+    const message = `${APP_NAME}: merge ${name} (${branch})\n\n${reportText(report)}`
+    const outcome = await this.worktrees.mergeBranch(own.path, branch, message, !caller.readOnly)
+    if ('commit' in outcome) {
+      if (outcome.count === 0) return `${own.branch} already has everything on ${branch}: there was nothing to merge.`
+      this.store.addMerge(child.info.id, { targetBranch: own.branch, status: 'merged', commit: outcome.commit })
+      return `Merged ${name}: ${outcome.count} commit${outcome.count === 1 ? '' : 's'} from ${branch} into ${own.branch}, as ${outcome.commit}.${notMerged}`
+    }
+    this.store.addMerge(child.info.id, { targetBranch: own.branch, status: 'conflict' })
+    const conflicts = `Merging ${name} into ${own.branch} conflicts in:\n${outcome.conflicts.join('\n')}\n`
+    if (!caller.readOnly)
+      throw new Error(`${conflicts}Your folder is mid-merge. Resolve the conflicts, git add the files, and run git commit --no-edit to finish with the prepared message. Or run git merge --abort to drop the merge.`)
+    if (!isRunning(child)) throw new Error(`${conflicts}Nothing was changed in your folder. ${name} has ended: start a writer to merge ${branch} into its branch and resolve them, or ask the user.`)
+    child.lastResult = undefined // so wait_for_agent waits for this round, not the last one
+    await child.session.send({
+      text: `${conflicts}Run git merge ${own.branch} in your folder, resolve the conflicts, commit, and call submit_work again.`,
+      author: 'system',
+    })
+    throw new Error(`${conflicts}Nothing was changed in your folder. ${name} was sent back to merge ${own.branch} into its branch and resolve them. Wait for it with wait_for_agent, then call merge_agent again, or ask the user.`)
   }
 
   private async pump(agent: Agent, tracker = new AgentStatusTracker()): Promise<void> {

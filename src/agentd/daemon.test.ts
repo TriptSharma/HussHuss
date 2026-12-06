@@ -12,7 +12,7 @@ import { Agentd } from './daemon'
 import { callControl } from '../mcp/server'
 import { Store } from './store'
 import { WorktreeManager, git } from './worktrees'
-import { readFile, readdir, realpath, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 
 describe('Agentd', () => {
@@ -256,6 +256,143 @@ describe('Agentd', () => {
     again.close()
     store.close()
     await dir.remove()
+  })
+
+  describe('merge_agent', () => {
+    /** A repo with calc.py, a lead with a session branch, and helpers that act as each agent through its token. */
+    async function setup() {
+      const dir = await tempDir('agentd merge')
+      const base = await realpath(dir.path)
+      const repo = join(base, 'repo')
+      await git(base, ['init', '-q', '-b', 'main', repo])
+      for (const setting of [['user.name', 'Test'], ['user.email', 'test@example.com'], ['commit.gpgsign', 'false']]) await git(repo, ['config', ...setting])
+      await writeFile(join(repo, 'calc.py'), 'def add(a, b):\n    return a + b\n')
+      await git(repo, ['add', 'calc.py'])
+      await git(repo, ['commit', '-q', '-m', 'first'])
+      const tokens = new Map<string, string>()
+      class TokenFake extends FakeAgentAdapter {
+        override launch(config: LaunchConfig): Promise<AgentSession> {
+          tokens.set(config.name, config.agentToken)
+          return super.launch(config)
+        }
+      }
+      const store = Store.open(join(base, 'husshuss.db'))
+      const agentd = new Agentd({ adapters: { fake: new TokenFake() }, stamp: 's', onQuit: () => undefined, store, worktrees: new WorktreeManager(join(base, 'trees')) })
+      await agentd.listen(join(base, 'ui.sock'), join(base, 'control.sock'))
+      const client = await UiClient.connect(join(base, 'ui.sock'), { agents: () => undefined, backlog: () => undefined, entry: () => undefined, closed: () => undefined })
+      const lead = (await client.call({ type: 'launch', kind: 'fake', name: 'lead', workingDirectory: repo, readOnly: true })) as AgentInfo
+      const control = (who: string, tool: string, args: Record<string, unknown>) => callControl(join(base, 'control.sock'), { token: tokens.get(who)!, tool, args })
+      const ids = new Map<string, string>()
+      const spawn = async (who: string, name: string, writes = true) => {
+        const started = await control(who, 'spawn_agent', { task: 'reply ok', name, writes })
+        const id = /agent_id ([\w-]+)/.exec(started.text)![1]!
+        ids.set(name, id)
+        await control(who, 'wait_for_agent', { agent_id: id })
+        return join(base, 'trees', 'repo', `${name}-${id.replaceAll('-', '').slice(0, 8)}`)
+      }
+      const commit = async (folder: string, text: string, message: string) => {
+        await writeFile(join(folder, 'calc.py'), text)
+        await git(folder, ['commit', '-q', '-am', message])
+      }
+      const submit = (who: string) => control(who, 'submit_work', { goal: `${who} goal`, approach: `${who} approach`, assumptions: [`${who} assumption`] })
+      const merge = (who: string, name: string) => control(who, 'merge_agent', { agent_id: ids.get(name) })
+      const done = async () => {
+        await agentd.stopAll()
+        await agentd.close()
+        client.close()
+        store.close()
+        await dir.remove()
+      }
+      return { repo, lead, store, control, ids, spawn, commit, submit, merge, done }
+    }
+
+    it("merges a writer into the session branch with its report, and sends a conflict back to the writer", async () => {
+      const { lead, store, control, ids, spawn, commit, submit, merge, done } = await setup()
+      const session = lead.sessionBranch!
+      const adder = await spawn('lead', 'adder')
+
+      // It needs a report, and nothing uncommitted in the writer's folder.
+      expect(await merge('lead', 'adder')).toEqual({ text: "adder has no completion report, so its branch can't be merged. Ask it to commit its work and call submit_work.", isError: true })
+      await commit(adder, 'def add(a, b):\n    return a + b\n\ndef mul(a, b):\n    return a * b\n', 'Add mul')
+      await submit('adder')
+      // A change to a tracked file blocks the merge; an untracked file (build output, say) doesn't, but is named.
+      await writeFile(join(adder, 'calc.py'), 'half done\n')
+      await mkdir(join(adder, '__pycache__'))
+      await writeFile(join(adder, '__pycache__', 'calc.pyc'), 'x')
+      expect(await merge('lead', 'adder')).toEqual({ text: 'adder has uncommitted changes in its folder, so nothing was merged. Ask it to commit them:\nM calc.py', isError: true })
+      await git(adder, ['checkout', 'calc.py'])
+
+      const merged = await merge('lead', 'adder')
+      const sha = await git(lead.workingDirectory, ['rev-parse', '--short', 'HEAD'])
+      expect(merged).toEqual({
+        text: `Merged adder: 1 commit from husshuss/adder-${ids.get('adder')!.replaceAll('-', '').slice(0, 8)} into ${session}, as ${sha}. These untracked files in its folder were not merged: __pycache__/`,
+      })
+      expect(existsSync(join(lead.workingDirectory, '__pycache__'))).toBe(false)
+      expect(await readFile(join(lead.workingDirectory, 'calc.py'), 'utf8')).toContain('def mul')
+      expect(await git(lead.workingDirectory, ['log', '-1', '--format=%B'])).toBe(
+        `HussHuss: merge adder (husshuss/adder-${ids.get('adder')!.replaceAll('-', '').slice(0, 8)})\n\nCompletion report\nGoal: adder goal\nApproach: adder approach\nAssumptions:\n- adder assumption`,
+      )
+      expect(store.merges(ids.get('adder')!)).toEqual([{ targetBranch: session, status: 'merged', commit: sha }])
+      expect((await merge('lead', 'adder')).text).toBe(`${session} already has everything on husshuss/adder-${ids.get('adder')!.replaceAll('-', '').slice(0, 8)}: there was nothing to merge.`)
+
+      // Two writers change the same line. The second conflicts: the lead's folder stays as it was, and
+      // that writer is told to bring the session branch into its own and resolve it.
+      const one = await spawn('lead', 'one')
+      const two = await spawn('lead', 'two')
+      await commit(one, 'def add(a, b):\n    return b + a\n', 'Swap')
+      await commit(two, 'def add(a, b):\n    return sum((a, b))\n', 'Use sum')
+      await submit('one')
+      await submit('two')
+      expect((await merge('lead', 'one')).isError).toBeFalsy()
+      const head = await git(lead.workingDirectory, ['rev-parse', 'HEAD'])
+      const conflict = await merge('lead', 'two')
+      expect(conflict.isError).toBe(true)
+      expect(conflict.text).toContain(`Merging two into ${session} conflicts in:\ncalc.py\nNothing was changed in your folder. two was sent back`)
+      expect(await git(lead.workingDirectory, ['rev-parse', 'HEAD'])).toBe(head)
+      expect(await git(lead.workingDirectory, ['status', '--porcelain'])).toBe('')
+      // wait_for_agent waits for this round, not the result it already gave.
+      expect((await control('lead', 'wait_for_agent', { agent_id: ids.get('two') })).text).toContain(`Run git merge ${session} in your folder, resolve the conflicts, commit, and call submit_work again.`)
+      await git(two, ['merge', session]).catch(() => undefined) // conflicts, as the writer would see
+      await writeFile(join(two, 'calc.py'), 'def add(a, b):\n    return sum((b, a))\n')
+      await git(two, ['commit', '-q', '-am', 'Resolve'])
+      await submit('two')
+      expect((await merge('lead', 'two')).text).toMatch(/^Merged two: 2 commits from husshuss\/two-\w+ into husshuss\/session-\w+, as \w+\.$/)
+      expect(store.merges(ids.get('two')!).map((m) => m.status)).toEqual(['conflict', 'merged'])
+      await done()
+    })
+
+    it('merges only into a branch the caller owns', async () => {
+      const { lead, control, spawn, commit, submit, merge, done } = await setup()
+
+      // A writer merges its own sub-agent into its branch. On a conflict its folder is left mid-merge.
+      const writer = await spawn('lead', 'writer')
+      const sub = await spawn('writer', 'sub')
+      await commit(sub, 'def add(a, b):\n    return a+b\n', 'Tighten')
+      await submit('sub')
+      await commit(writer, 'def add(a, b):\n    return (a + b)\n', 'Parenthesize')
+      const conflict = await merge('writer', 'sub')
+      expect(conflict.text).toContain('Your folder is mid-merge. Resolve the conflicts, git add the files, and run git commit --no-edit')
+      expect(await git(writer, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).toBeTruthy()
+      await writeFile(join(writer, 'calc.py'), 'def add(a, b):\n    return (a+b)\n')
+      await git(writer, ['add', 'calc.py'])
+      await git(writer, ['commit', '--no-edit'])
+      expect(await git(writer, ['log', '-1', '--format=%s'])).toMatch(/^HussHuss: merge sub \(husshuss\/sub-\w+\)$/)
+      expect(await git(lead.workingDirectory, ['log', '-1', '--format=%s'])).toBe('first') // the session branch didn't move
+
+      // A reader owns no branch: it can't merge, and its writer is a scratch writer.
+      await spawn('lead', 'reader', false)
+      expect((await merge('lead', 'reader')).text).toBe('reader has no branch to merge: it is read-only')
+      const scratch = await spawn('reader', 'scratch')
+      await commit(scratch, 'def add(a, b):\n    return a + b  # checked\n', 'Check')
+      await submit('scratch')
+      expect((await merge('reader', 'scratch')).text).toBe("You're read-only, so you own no branch to merge into. Pass its report on in your result: the main agent decides whether to merge it.")
+      // A writer merges only its direct sub-agents; the lead can merge any agent under it.
+      expect((await merge('writer', 'scratch')).text).toMatch(/^no sub-agent /)
+      expect((await merge('lead', 'scratch')).text).toMatch(/^Merged scratch: 1 commit/)
+      expect(await readFile(join(lead.workingDirectory, 'calc.py'), 'utf8')).toContain('# checked')
+      expect((await control('lead', 'merge_agent', { agent_id: 'nobody' })).text).toBe('no sub-agent nobody of yours')
+      await done()
+    })
   })
 
   it("runs the project's setup script in each new worktree before its agent starts", async () => {
