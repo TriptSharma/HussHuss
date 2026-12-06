@@ -16,11 +16,11 @@ import {
   AgentStatusTracker,
 } from '../core/agent/interface'
 import { type RunnerHub, reattachRunner } from '../core/agent/runner-link'
-import type { ControlCall, ControlReply } from '../core/control-protocol'
+import { type ControlCall, type ControlReply, isAppTool } from '../core/control-protocol'
 import { PaneView } from '../core/tmux/pane-view'
 import { TmuxServer } from '../core/tmux/server'
 import type { AgentInfo, Entry, UiPush, UiRequest } from '../core/ui-protocol'
-import type { SessionBranchRow, Store, StoredAgent, WorktreeRow } from './store'
+import type { Report, SessionBranchRow, Store, StoredAgent, WorktreeRow } from './store'
 import type { WorktreeManager } from './worktrees'
 
 interface Agent {
@@ -48,6 +48,9 @@ interface Agent {
   sessionBranch?: SessionBranchRow
   /** A writing sub-agent's own branch and worktree. */
   worktree?: WorktreeRow
+  /** The running turn's submit_work call, and whether it succeeded: the turn's result then carries the report. */
+  reportCall?: string
+  reported?: boolean
 }
 
 /**
@@ -61,7 +64,22 @@ const COORDINATOR = [
   "Finished work collects on this session's branch, which the user merges into their own checkout with Merge session branch.",
   'Delegating is how changes are meant to be made here, not a way around your sandbox. Use wait_for_agent to get a sub-agent\'s result.',
 ].join(' ')
-const instructionsFor = (readOnly: boolean, parent?: Agent) => (readOnly && !parent ? COORDINATOR : undefined)
+/** A writing sub-agent on its own branch: what finishing means. */
+const WORKER = [
+  'You are a sub-agent in HussHuss, working on your own git branch in this folder.',
+  'When your task is done, commit your changes, then call the husshuss submit_work tool with your completion report: the goal in your own words, your approach with the files you touched, and each assumption you made without being told.',
+  'Your branch cannot be merged without the report. Then end your turn with a short summary.',
+].join(' ')
+const instructionsFor = (readOnly: boolean, parent?: Agent, worktree?: WorktreeRow) => (!parent ? (readOnly ? COORDINATOR : undefined) : worktree ? WORKER : undefined)
+
+/** A report as the parent reads it, with the result. */
+const reportText = (report: Report) =>
+  [
+    'Completion report',
+    `Goal: ${report.goal}`,
+    `Approach: ${report.approach}`,
+    report.assumptions.length ? `Assumptions:\n${report.assumptions.map((a) => `- ${a.text}`).join('\n')}` : 'Assumptions: none',
+  ].join('\n')
 
 /** readline repeats its socket's errors and throws if nobody listens; the socket's own handlers act on them. */
 const lineReader = (socket: Socket) => createInterface({ input: socket }).on('error', () => undefined)
@@ -200,7 +218,7 @@ export class Agentd {
     try {
       const token = randomBytes(16).toString('hex')
       const history = this.store.entries(info.id).map(({ event }) => event)
-      const config = { agentID: info.id, name: info.name, workingDirectory: info.workingDirectory, readOnly: agent.readOnly, instructions: instructionsFor(agent.readOnly, agent.parent), agentToken: token, history }
+      const config = { agentID: info.id, name: info.name, workingDirectory: info.workingDirectory, readOnly: agent.readOnly, instructions: instructionsFor(agent.readOnly, agent.parent, agent.worktree), agentToken: token, history }
       const session = await adapter.resume(agent.session.ref, config)
       const window = await this.windowOf(info.id)
       this.store.resumed(info.id, { tmuxWindow: window, sessionRef: session.ref, token })
@@ -332,6 +350,17 @@ export class Agentd {
             : 'It is read-only.'
         return `Started sub-agent "${name}" with agent_id ${child.id}. ${where} Its result comes back when it finishes: call wait_for_agent, or it is sent to you as a message.`
       }
+      case 'submit_work': {
+        if (!caller.parent) throw new Error('submit_work is for sub-agents: it hands a report to the agent that started you, and you have none.')
+        const goal = typeof args.goal === 'string' ? args.goal.trim() : ''
+        const approach = typeof args.approach === 'string' ? args.approach.trim() : ''
+        if (!goal || !approach) throw new Error('submit_work needs a goal and an approach')
+        const { assumptions } = args
+        if (!Array.isArray(assumptions) || assumptions.some((a) => typeof a !== 'string')) throw new Error('assumptions must be a list of strings, one per decision, or [] for none')
+        const listed = (assumptions as string[]).map((a) => a.trim()).filter((a) => a && !/^none\.?$/i.test(a))
+        this.store.addReport(caller.info.id, { goal, approach, assumptions: listed })
+        return 'Report submitted. Your parent gets it with your last message when your turn ends.'
+      }
       case 'wait_for_agent': {
         const target = this.agents.get(String(args.agent_id))
         if (!target || !isDescendant(target, caller)) throw new Error(`no sub-agent ${String(args.agent_id)} of yours`)
@@ -461,7 +490,7 @@ export class Agentd {
     const own = parent && !readOnly && this.worktrees?.holds(folder) ? await this.worktrees.create(folder, name, id) : undefined
     const tree = branch ?? own
     const workingDirectory = tree?.directory ?? folder
-    const session = await adapter.launch({ agentID: id, name, workingDirectory, readOnly, instructions: instructionsFor(readOnly, parent), agentToken: token }).catch(async (error: unknown) => {
+    const session = await adapter.launch({ agentID: id, name, workingDirectory, readOnly, instructions: instructionsFor(readOnly, parent, own), agentToken: token }).catch(async (error: unknown) => {
       if (tree) await this.worktrees!.remove(tree, { discard: true }).catch(() => undefined) // new and empty
       throw error
     })
@@ -507,13 +536,23 @@ export class Agentd {
   private trackResult(agent: Agent, event: AgentEvent, live = true): void {
     switch (event.type) {
       case 'turnStarted':
+        agent.reportCall = undefined
+        agent.reported = false
         return agent.turnText.clear()
+      case 'toolCallStarted':
+        if (isAppTool(event.call.name, 'submit_work')) agent.reportCall = event.call.id
+        return
+      case 'toolCallFinished':
+        if (event.id === agent.reportCall && !event.result.isError) agent.reported = true
+        return
       case 'textDelta':
         return void agent.turnText.set(event.id, (agent.turnText.get(event.id) ?? '') + event.text)
       case 'turnFinished': {
         const { outcome } = event
         const text = [...agent.turnText.values()].filter((t) => t.trim()).at(-1) ?? '(no reply)'
-        const result = outcome.type === 'completed' ? text : outcome.type === 'interrupted' ? `Interrupted. Last reply: ${text}` : `Failed: ${outcome.message}`
+        const ending = outcome.type === 'completed' ? text : outcome.type === 'interrupted' ? `Interrupted. Last reply: ${text}` : `Failed: ${outcome.message}`
+        const report = agent.reported ? this.store.report(agent.info.id) : undefined
+        const result = report ? `${reportText(report)}\n\nLast message: ${ending}` : ending
         if (!live) return void (agent.lastResult = result)
         this.deliver(agent, result)
         if (agent.unread.size === 0) return

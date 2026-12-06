@@ -157,9 +157,11 @@ describe('Agentd', () => {
     for (const setting of [['user.name', 'Test'], ['user.email', 'test@example.com'], ['commit.gpgsign', 'false']]) await git(repo, ['config', ...setting])
     await git(repo, ['commit', '-q', '--allow-empty', '-m', 'first'])
     const tokens = new Map<string, string>()
+    const notes = new Map<string, string | undefined>() // agent name → its instructions
     class TokenFake extends FakeAgentAdapter {
       override launch(config: LaunchConfig): Promise<AgentSession> {
         tokens.set(config.name, config.agentToken)
+        notes.set(config.name, config.instructions)
         return super.launch(config)
       }
     }
@@ -200,6 +202,10 @@ describe('Agentd', () => {
 
     // A sub-agent with writes: false runs read-only in its parent's folder.
     const reader = await control('lead', 'spawn_agent', { task: 'tool', name: 'reader', writes: false })
+    // Only a writer on its own branch is told to hand in a report.
+    expect(notes.get('lead')).toContain('You coordinate')
+    expect(notes.get('writer')).toContain('submit_work')
+    expect(notes.get('reader')).toBeUndefined()
     expect(reader.text).toContain('It is read-only.')
     // A writer it starts still gets its own worktree, not the folder the reader shares with the lead.
     const delegate = await control('reader', 'spawn_agent', { task: 'reply ok', name: 'delegate' })
@@ -257,9 +263,10 @@ describe('Agentd', () => {
         return super.launch(config)
       }
     }
-    const agentd = new Agentd({ adapters: { fake: new TokenFake() }, stamp: 's', onQuit: () => undefined, store: Store.open(':memory:') })
-    await agentd.listen(join(dir.path, 'ui.sock'), join(dir.path, 'control.sock'))
     const control = (token: string, tool: string, args: Record<string, unknown> = {}) => callControl(join(dir.path, 'control.sock'), { token, tool, args })
+    const store = Store.open(':memory:')
+    const agentd = new Agentd({ adapters: { fake: new TokenFake(undefined, control) }, stamp: 's', onQuit: () => undefined, store })
+    await agentd.listen(join(dir.path, 'ui.sock'), join(dir.path, 'control.sock'))
     const lists: AgentInfo[][] = []
     const entries: Entry[] = []
     const client = await UiClient.connect(join(dir.path, 'ui.sock'), {
@@ -306,6 +313,21 @@ describe('Agentd', () => {
     const system = (e: Entry) => e.event.type === 'userMessage' && e.event.message.author === 'system' && e.event.message.text.includes('beta')
     await waitUntil('held result after the turn', () => entries.some(system))
     expect(entries.some((e) => e.event.type === 'userMessage' && e.event.message.text.includes('alpha'))).toBe(false)
+
+    // A completion report is stored, and reaches the parent with the worker's last message.
+    expect(await control(token, 'submit_work', { goal: 'g', approach: 'a', assumptions: [] })).toMatchObject({ isError: true }) // a main agent has no parent
+    expect(await control(tokens.get('kid')!, 'submit_work', { goal: 'g', approach: 'a', assumptions: 'none' })).toEqual({
+      text: 'assumptions must be a list of strings, one per decision, or [] for none',
+      isError: true,
+    })
+    expect(await control(tokens.get('kid')!, 'submit_work', { goal: ' ', approach: 'a', assumptions: [] })).toMatchObject({ isError: true })
+    const report = { goal: 'Add mul', approach: 'Added mul to calc.py', assumptions: ['Integers only', 'None'] }
+    const worker = await spawn(`call submit_work ${JSON.stringify(report)}`)
+    expect(await control(token, 'wait_for_agent', { agent_id: worker })).toEqual({
+      text: 'Completion report\nGoal: Add mul\nApproach: Added mul to calc.py\nAssumptions:\n- Integers only\n\nLast message: (no reply)',
+    })
+    expect(store.report(worker)).toMatchObject({ goal: 'Add mul', approach: 'Added mul to calc.py', assumptions: [{ text: 'Integers only' }] })
+    expect(store.report(kid)).toBeUndefined() // its calls were refused
 
     await agentd.stopAll()
     await agentd.close()

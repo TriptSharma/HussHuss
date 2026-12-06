@@ -2,6 +2,7 @@ import { type ComponentProps, memo, useRef, useState } from 'react'
 import Markdown, { type Components, type ExtraProps } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { FileDiff } from '../core/agent/interface'
+import { isAppTool } from '../core/control-protocol'
 import { diffLineKind, diffLines, diffStats } from './diff'
 import { type Item, answerSummary, requestTitle } from './transcript'
 
@@ -59,6 +60,7 @@ export const components: Components = {
 function ToolCallView({ item }: { item: Extract<Item, { kind: 'tool' }> }) {
   const { call, result } = item
   const state = item.open ? 'running' : result?.isError ? 'failed' : 'idle'
+  if (isAppTool(call.name, 'submit_work')) return <ReportView item={item} state={state} />
   return (
     <div className="tool">
       <details>
@@ -76,6 +78,46 @@ function ToolCallView({ item }: { item: Extract<Item, { kind: 'tool' }> }) {
         )}
       </details>
       {result?.diff && <DiffView diff={result.diff} />}
+    </div>
+  )
+}
+
+/** A completion report, open: the reader came for it. Rejected calls show why. */
+function ReportView({ item, state }: { item: Extract<Item, { kind: 'tool' }>; state: string }) {
+  let report: { goal?: unknown; approach?: unknown; assumptions?: unknown } = {}
+  try {
+    report = JSON.parse(item.call.inputJSON) as typeof report
+  } catch {
+    // shown as missing fields
+  }
+  const assumptions = Array.isArray(report.assumptions) ? report.assumptions.map(String) : []
+  return (
+    <div className="tool report">
+      <details open>
+        <summary>
+          <span className={`dot ${state}`} role="img" aria-label={item.open ? 'running' : item.result?.isError ? 'failed' : 'finished'} />
+          <strong>Completion report</strong>
+        </summary>
+        <p className="label">Goal</p>
+        <p>{String(report.goal ?? '')}</p>
+        <p className="label">Approach</p>
+        <div className="text">
+          <Markdown remarkPlugins={[remarkGfm]} components={components}>
+            {String(report.approach ?? '')}
+          </Markdown>
+        </div>
+        <p className="label">Assumptions</p>
+        {assumptions.length ? (
+          <ul>
+            {assumptions.map((text, i) => (
+              <li key={i}>{text}</li>
+            ))}
+          </ul>
+        ) : (
+          <p>None</p>
+        )}
+        {item.result?.isError && <pre className="error">{item.result.output}</pre>}
+      </details>
     </div>
   )
 }

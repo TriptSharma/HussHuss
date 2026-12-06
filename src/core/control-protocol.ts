@@ -58,4 +58,26 @@ export const TOOLS = [
     description: 'List your sub-agents and theirs, with their status.',
     inputSchema: { type: 'object', properties: {} },
   },
+  {
+    name: 'submit_work',
+    description:
+      'For a sub-agent: hand in your completion report once your task is done and your changes are committed. Your branch cannot be merged without it. ' +
+      'Your parent gets it with your last message when your turn ends. Calling it again replaces the report.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        goal: { type: 'string', description: 'The task you were given, in your own words.' },
+        approach: { type: 'string', description: 'How you did it: your approach and the main changes, with the files you touched.' },
+        assumptions: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Each decision you made without being told, one per item, so the reviewer can accept or reject each one. Empty if none.',
+        },
+      },
+      required: ['goal', 'approach', 'assumptions'],
+    },
+  },
 ] as const
+
+/** Whether a CLI's tool name is the app's `tool`: Claude Code names it `mcp__husshuss__<tool>`, Codex `husshuss.<tool>`. */
+export const isAppTool = (name: string, tool: string): boolean => name === `mcp__${MCP_SERVER}__${tool}` || name === `${MCP_SERVER}.${tool}`

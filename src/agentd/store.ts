@@ -88,6 +88,20 @@ const MIGRATIONS = [
   `ALTER TABLE agent ADD COLUMN unread_json TEXT`,
   // Where the agent runs: a main agent with a session branch runs in its worktree, not the project folder.
   `ALTER TABLE agent ADD COLUMN working_directory TEXT`,
+  // Completion reports from submit_work (T26); the latest one per agent counts.
+  `
+  CREATE TABLE report (
+    id TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL REFERENCES agent(id),
+    task_id TEXT REFERENCES task(id),
+    goal TEXT NOT NULL,
+    approach TEXT NOT NULL,
+    assumptions_json TEXT NOT NULL, -- [{text, verdict?}]: verdict accepted or rejected, set in review (T28)
+    proof_json TEXT, -- proof of completion (T43)
+    submitted_at INTEGER NOT NULL
+  );
+  CREATE INDEX report_agent ON report(agent_id);
+  `,
 ]
 
 export interface NewAgent {
@@ -122,6 +136,16 @@ export interface SessionBranchRow {
   branch: string
   /** The session worktree's root. */
   worktree: string
+}
+
+/** A worker's completion report (`submit_work`). */
+export interface Report {
+  id: string
+  goal: string
+  approach: string
+  /** Each decision it made without being told; the reviewer accepts or rejects each one (T28). */
+  assumptions: { text: string; verdict?: 'accepted' | 'rejected' }[]
+  submittedAt: number
 }
 
 /** An agent as the store has it: the token only as its hash. */
@@ -264,6 +288,22 @@ export class Store {
       tokenHash: String(row.token_hash),
       unread: row.unread_json === null ? [] : (JSON.parse(String(row.unread_json)) as [string, string][]),
     }))
+  }
+
+  addReport(agent: string, { goal, approach, assumptions }: { goal: string; approach: string; assumptions: string[] }): Report {
+    const report: Report = { id: randomUUID(), goal, approach, assumptions: assumptions.map((text) => ({ text })), submittedAt: Date.now() }
+    this.db
+      .prepare('INSERT INTO report (id, agent_id, goal, approach, assumptions_json, submitted_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(report.id, agent, goal, approach, JSON.stringify(report.assumptions), report.submittedAt)
+    return report
+  }
+
+  /** The agent's latest report: a later one replaces it. */
+  report(agent: string): Report | undefined {
+    const row = this.db.prepare('SELECT id, goal, approach, assumptions_json, submitted_at FROM report WHERE agent_id = ? ORDER BY rowid DESC LIMIT 1').get(agent) as
+      | { id: string; goal: string; approach: string; assumptions_json: string; submitted_at: number }
+      | undefined
+    return row && { id: row.id, goal: row.goal, approach: row.approach, assumptions: JSON.parse(row.assumptions_json) as Report['assumptions'], submittedAt: row.submitted_at }
   }
 
   /** The agent's conversation, in order, as UI protocol entries. */

@@ -54,7 +54,7 @@ describe('Store', () => {
     reopened.close()
 
     const db = new DatabaseSync(path)
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 3 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 4 })
     expect(db.prepare('SELECT count(*) n FROM project').get()).toEqual({ n: 1 }) // one project for one folder
     expect(db.prepare('SELECT count(*) n FROM session').get()).toEqual({ n: 2 })
     expect(db.prepare("SELECT status, token_hash FROM agent WHERE id = 'a1'").get()).toEqual({
@@ -88,6 +88,21 @@ describe('Store', () => {
     expect(kid!.sessionBranch).toBeUndefined() // the session's branch belongs to its main agent
     expect(reader).toMatchObject({ workingDirectory: '/trees/repo/session-abc/app', readOnly: true })
     expect(reader!.worktree).toBeUndefined()
+    await dir.remove()
+  })
+
+  it("keeps a worker's latest completion report", async () => {
+    const dir = await tempDir('store reports')
+    const path = join(dir.path, 'husshuss.db')
+    const store = Store.open(path)
+    store.addAgent(agent('lead', dir.path))
+    store.addAgent({ ...agent('kid', dir.path), parentID: 'lead' })
+    expect(store.report('kid')).toBeUndefined()
+    store.addReport('kid', { goal: 'first', approach: 'a', assumptions: [] })
+    store.addReport('kid', { goal: 'Add mul', approach: 'Edited calc.py', assumptions: ['Integers only'] })
+    store.close()
+
+    expect(Store.open(path).report('kid')).toMatchObject({ goal: 'Add mul', approach: 'Edited calc.py', assumptions: [{ text: 'Integers only' }] })
     await dir.remove()
   })
 

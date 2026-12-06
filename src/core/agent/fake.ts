@@ -3,6 +3,7 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { AsyncQueue } from '../async-queue'
+import { MCP_SERVER } from '../control-protocol'
 import {
   type AgentAdapter,
   type AgentEvent,
@@ -24,6 +25,8 @@ import {
   canFork,
 } from './interface'
 
+export type AppToolCaller = (token: string, tool: string, args: Record<string, unknown>) => Promise<{ text: string; isError?: boolean }>
+
 /**
  * An in-process agent for tests and UI work. It follows the agent contract and reacts to the first
  * word of each message:
@@ -38,6 +41,7 @@ import {
  * | `slow`            | streams 50 chunks over about 2 seconds                          |
  * | `remember <word>` | replies OK                                                      |
  * | `recall`          | replies with every remembered word in its history              |
+ * | `call <tool> <json>` | calls one of the app's tools through `callTool`, as the MCP shim would |
  * | anything else     | replies `echo: <message>`                                       |
  */
 export class FakeAgentAdapter implements AgentAdapter {
@@ -45,7 +49,11 @@ export class FakeAgentAdapter implements AgentAdapter {
   readonly capabilities: Capabilities
   private readonly transcripts = new Map<string, FakeEntry[]>()
 
-  constructor(capabilities: Iterable<Capability> = ['forkAtAnyMessage', 'planApproval', 'builtInQuestions', 'interrupt']) {
+  constructor(
+    capabilities: Iterable<Capability> = ['forkAtAnyMessage', 'planApproval', 'builtInQuestions', 'interrupt'],
+    /** For `call`: reaches agentd's control socket with the agent's token. */
+    private readonly callTool?: AppToolCaller,
+  ) {
     this.capabilities = new Set(capabilities)
   }
 
@@ -74,7 +82,7 @@ export class FakeAgentAdapter implements AgentAdapter {
   private open(ref: SessionRef, config: LaunchConfig, history: FakeEntry[]): AgentSession {
     const copy = history.map((entry) => ({ ...entry }))
     this.transcripts.set(ref.id, copy)
-    return new FakeSession(ref, config, this.capabilities, copy, (entries) => this.transcripts.set(ref.id, entries))
+    return new FakeSession(ref, config, this.capabilities, copy, (entries) => this.transcripts.set(ref.id, entries), this.callTool)
   }
 }
 
@@ -104,6 +112,7 @@ class FakeSession implements AgentSession {
     private readonly capabilities: Capabilities,
     private readonly history: FakeEntry[],
     private readonly save: (history: FakeEntry[]) => void,
+    private readonly callTool?: AppToolCaller,
   ) {}
 
   async send(message: OutgoingMessage): Promise<void> {
@@ -221,6 +230,15 @@ class FakeSession implements AgentSession {
         return this.say(Array.from({ length: 50 }, (_, i) => i + 1).join(' '), signal, 40)
       case 'remember':
         return this.say('OK', signal)
+      case 'call': {
+        if (!this.callTool) break
+        const [tool = '', ...json] = rest
+        const call = { id: randomUUID(), name: `mcp__${MCP_SERVER}__${tool}`, summary: tool, inputJSON: json.join(' ') || '{}' }
+        this.emit({ type: 'toolCallStarted', call })
+        const reply = await this.callTool(this.config.agentToken, tool, JSON.parse(call.inputJSON) as Record<string, unknown>)
+        signal.throwIfAborted()
+        return this.emit({ type: 'toolCallFinished', id: call.id, result: { isError: reply.isError ?? false, output: reply.text } })
+      }
       case 'recall': {
         const words = this.history
           .filter((entry) => entry.messageID === undefined && entry.text.toLowerCase().startsWith('remember '))
