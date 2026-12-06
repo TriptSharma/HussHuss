@@ -70,7 +70,7 @@ The first scaffold (T08–T10) was Swift. We switched before any UI existed, whe
 | MCP shim | started by the CLI | A small stdio MCP server that forwards tool calls to `ControlServer`, carrying the agent's token. |
 | `ControlServer` | agentd | Handles MCP tool calls, checks the token and the caller's allowed scope, and calls the Orchestrator. |
 | `Orchestrator` | agentd | The agent tree, tasks, limits, routing of requests, the merge policy and result delivery. |
-| `WorktreeManager` | agentd | Session branches, a worktree per writer, the work-in-progress commit before branching, setup scripts, merges and cleanup. |
+| `WorktreeManager` | agentd | Session branches, a worktree per writer (branched from the parent's last commit), setup scripts, merges and cleanup. |
 | `Store` | agentd | SQLite, the single source of truth (§5). Node's built-in `node:sqlite` is preferred, so the app ships no native modules. |
 | `Notifier` | agentd | macOS notifications with answer buttons. |
 | UI | app | Views only. Holds no agent state of its own. |
@@ -217,7 +217,7 @@ The store is the source of truth. tmux holds only running processes, so everythi
 
 **Start a session.** Pick a project. agentd creates the session branch from your current branch, plus a worktree for it. It starts the main agent read-only in that worktree, in tmux window `main`.
 
-**Spawn a sub-agent.** The main agent calls `spawn_agent(task, agent_type, writes)`. ControlServer checks the token, the depth limit (3) and the concurrency limit (8). If `writes` is set, WorktreeManager commits the parent's work in progress, creates a branch and worktree from the parent's branch, and runs the setup script. The adapter then launches the agent in a new tmux window, and a task row links the agent to the task.
+**Spawn a sub-agent.** The main agent calls `spawn_agent(task, agent_type, writes)`. ControlServer checks the token, the depth limit (3) and the concurrency limit (8). If `writes` is set, WorktreeManager creates a branch and worktree from the last commit on the parent's branch, and runs the setup script. Nothing is committed for it: the parent commits what the worker needs first, and the spawn result says if uncommitted changes were left out. The adapter then launches the agent in a new tmux window, and a task row links the agent to the task.
 
 **Question or permission.** The adapter emits `.request`. The Orchestrator stores it, marks the agent as waiting, pins a card in that agent's chat, raises the Needs you count and sends a notification. Your answer goes through `respond`, and the card stays in the chat in its answered state.
 

@@ -14,7 +14,7 @@ export interface Worktree {
   repo: string
   path: string
   branch: string
-  /** The commit the branch started from: the parent's HEAD after its work-in-progress commit. */
+  /** The commit the branch started from: the parent's last commit. */
   base: string
   /** Where the agent runs: the place in the worktree of the folder it was made from, which may be a subfolder of the repository. */
   directory: string
@@ -62,15 +62,17 @@ export class WorktreeManager {
   }
 
   /**
-   * Commits the work in progress in `from` (the parent's checkout), then creates a branch from its
-   * HEAD in a new worktree: a new worktree has only committed files.
+   * A branch from the last commit in `from` (the parent's folder), in a new worktree. Nothing is
+   * committed for it, so what the parent hasn't committed stays out of the branch: `uncommitted`
+   * counts those files, and `startsFrom` names the commit (short hash and subject).
    */
-  async create(from: string, agentName: string, agentID: string): Promise<Worktree> {
+  async create(from: string, agentName: string, agentID: string): Promise<Worktree & { startsFrom: string; uncommitted: number }> {
     const repo = await mainCheckout(from)
-    return this.serial(repo, async () => {
-      await commitWorkInProgress(from, `${APP_NAME}: work in progress before starting ${agentName}`)
-      return this.add(repo, from, agentName, agentID)
-    })
+    if (!(await hasCommit(from))) throw new GitError(['worktree', 'add'], `${from} has no commits yet, so there is nothing to start a branch from: commit first`)
+    const worktree = await this.serial(repo, () => this.add(repo, from, agentName, agentID))
+    const startsFrom = await git(from, ['log', '-1', '--format=%h %s', worktree.base])
+    const status = await git(from, ['status', '--porcelain', '--untracked-files=all'])
+    return { ...worktree, startsFrom, uncommitted: status ? status.split('\n').length : 0 }
   }
 
   /**
@@ -168,17 +170,13 @@ const hasRef = (dir: string, ref: string): Promise<boolean> =>
   )
 const hasCommit = (dir: string) => hasRef(dir, 'HEAD')
 
-/**
- * Commits everything uncommitted in `dir`, and resolves with the new (untracked) files and folders it
- * added. In a repository with no commits yet, it makes the first one.
- */
+/** Commits everything uncommitted in `dir`, and resolves with the new (untracked) files and folders it added. */
 async function commitWorkInProgress(dir: string, message: string): Promise<string[]> {
-  const unborn = !(await hasCommit(dir))
   const status = await git(dir, ['status', '--porcelain'])
-  if (!unborn && !status) return []
+  if (!status) return []
   await git(dir, ['add', '--all'])
   // --no-verify: a checkpoint, not the agent's own commit, so the project's hooks don't get a say.
-  await git(dir, ['commit', '--allow-empty', '--no-verify', '-m', message])
+  await git(dir, ['commit', '--no-verify', '-m', message])
   return status
     .split('\n')
     .filter((line) => line.startsWith('?? '))

@@ -38,61 +38,68 @@ describe('branchSlug', () => {
 })
 
 describe('WorktreeManager', () => {
-  it("commits the parent's work in progress, then branches from it in a worktree outside the repo", async () => {
+  it("branches from the parent's last commit in a worktree outside the repo, leaving its uncommitted work out", async () => {
     const { repo, worktrees } = await fixture()
+    const head = await git(repo, ['rev-parse', 'HEAD'])
     await writeFile(join(repo, 'a.txt'), 'two\n') // changed
-    await writeFile(join(repo, 'b.txt'), 'new\n') // untracked
+    await mkdir(join(repo, 'new'))
+    await writeFile(join(repo, 'new', 'b.txt'), 'new\n') // untracked, in an untracked folder
 
     const tree = await worktrees.create(repo, 'Fix login bug', ID)
 
     expect(tree.branch).toBe('husshuss/fix-login-bug-3f2a9c1e')
     expect(tree.path).toBe(join(worktrees.root, 'my repo', 'fix-login-bug-3f2a9c1e'))
     expect(tree.repo).toBe(repo)
-    expect(await git(repo, ['status', '--porcelain'])).toBe('') // nothing left uncommitted
-    expect(await git(repo, ['log', '-1', '--format=%s'])).toBe('HussHuss: work in progress before starting Fix login bug')
-    expect(await git(repo, ['branch', '--show-current'])).toBe('main') // the parent stays on its branch
-    expect(tree.base).toBe(await git(repo, ['rev-parse', 'HEAD']))
-    expect(await readFile(join(tree.path, 'a.txt'), 'utf8')).toBe('two\n')
-    expect(await readFile(join(tree.path, 'b.txt'), 'utf8')).toBe('new\n')
+    expect(tree.base).toBe(head)
+    expect(tree.startsFrom).toBe(`${head.slice(0, 7)} first`)
+    expect(tree.uncommitted).toBe(2) // each file counts, also inside a new folder
+    expect(await git(repo, ['rev-parse', 'HEAD'])).toBe(head) // nothing committed for it
+    expect(await git(repo, ['status', '--porcelain'])).toBe('M a.txt\n?? new/') // the parent's work stays where it was
+    expect(await git(repo, ['branch', '--show-current'])).toBe('main')
+    expect(await readFile(join(tree.path, 'a.txt'), 'utf8')).toBe('one\n')
+    expect(existsSync(join(tree.path, 'new'))).toBe(false)
     expect(await git(tree.path, ['branch', '--show-current'])).toBe(tree.branch)
   })
 
-  it('makes no commit when the parent has nothing uncommitted', async () => {
+  it('counts nothing uncommitted when the parent has committed everything', async () => {
     const { repo, worktrees } = await fixture()
-    const head = await git(repo, ['rev-parse', 'HEAD'])
-    const tree = await worktrees.create(repo, 'worker', ID)
-    expect(tree.base).toBe(head)
-    expect(await git(repo, ['rev-list', '--count', 'HEAD'])).toBe('1')
+    expect((await worktrees.create(repo, 'worker', ID)).uncommitted).toBe(0)
   })
 
   it("branches a sub-agent from its parent's worktree, not from the main checkout", async () => {
     const { repo, worktrees } = await fixture()
     const parent = await worktrees.create(repo, 'parent', ID)
     await writeFile(join(parent.path, 'c.txt'), 'parent work\n')
+    await git(parent.path, ['add', 'c.txt'])
+    await git(parent.path, ['commit', '-m', 'parent work'])
+    await writeFile(join(parent.path, 'd.txt'), 'not committed\n')
 
     const child = await worktrees.create(parent.path, 'child', 'aaaaaaaa-0000-0000-0000-000000000000')
 
     expect(child.repo).toBe(repo) // branches live in the one repository
     expect(child.base).toBe(await git(parent.path, ['rev-parse', 'HEAD']))
-    expect(await git(parent.path, ['log', '-1', '--format=%s'])).toBe('HussHuss: work in progress before starting child')
+    expect(child.startsFrom).toMatch(/^[0-9a-f]{7} parent work$/)
+    expect(child.uncommitted).toBe(1)
     expect(await readFile(join(child.path, 'c.txt'), 'utf8')).toBe('parent work\n')
+    expect(existsSync(join(child.path, 'd.txt'))).toBe(false)
     expect(await git(repo, ['rev-parse', 'main'])).not.toBe(child.base) // main is untouched
   })
 
   it('creates worktrees for sub-agents spawned at the same time', async () => {
     const { repo, worktrees } = await fixture()
     await writeFile(join(repo, 'a.txt'), 'two\n')
+    const head = await git(repo, ['rev-parse', 'HEAD'])
     const trees = await Promise.all(['one', 'two', 'three'].map((name, i) => worktrees.create(repo, name, `${i}0000000-0000-0000-0000-000000000000`)))
-    expect(new Set(trees.map((tree) => tree.base)).size).toBe(1) // one work-in-progress commit, the base of all three
-    expect(await git(repo, ['rev-list', '--count', 'HEAD'])).toBe('2')
-    for (const tree of trees) expect(await readFile(join(tree.path, 'a.txt'), 'utf8')).toBe('two\n')
+    expect(trees.map((tree) => tree.base)).toEqual([head, head, head])
+    expect(await git(repo, ['rev-list', '--count', 'HEAD'])).toBe('1')
+    for (const tree of trees) expect(await readFile(join(tree.path, 'a.txt'), 'utf8')).toBe('one\n')
   })
 
-  it('makes the first commit in a repository that has none', async () => {
+  it('refuses a repository with no commits, committing nothing', async () => {
     const { repo, worktrees } = await fixture(false)
     await writeFile(join(repo, 'a.txt'), 'one\n')
-    const tree = await worktrees.create(repo, 'worker', ID)
-    expect(await readFile(join(tree.path, 'a.txt'), 'utf8')).toBe('one\n')
+    await expect(worktrees.create(repo, 'worker', ID)).rejects.toThrow('has no commits yet, so there is nothing to start a branch from: commit first')
+    expect(await git(repo, ['status', '--porcelain'])).toBe('?? a.txt')
   })
 
   it('says so when the folder is not in a git repository', async () => {

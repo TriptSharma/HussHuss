@@ -34,7 +34,7 @@ export const TOOLS = [
         writes: {
           type: 'boolean',
           description:
-            'Whether it changes files. Default true: it gets its own git branch and worktree, started from your work (anything you have not committed is committed first). ' +
+            'Whether it changes files. Default true: it gets its own git branch and worktree, started from your last commit. Your uncommitted changes are not in it, so commit first anything it needs. ' +
             'False: it runs read-only in your folder, for research or review.',
         },
       },

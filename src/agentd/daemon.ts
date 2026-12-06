@@ -48,6 +48,8 @@ interface Agent {
   sessionBranch?: SessionBranchRow
   /** A writing sub-agent's own branch and worktree. */
   worktree?: WorktreeRow
+  /** For the spawn result: the parent's commit its branch starts from, and how many of the parent's files were uncommitted, so left out. */
+  origin?: { commit: string; uncommitted: number }
   /** The running turn's submit_work call, and whether it succeeded: the turn's result then carries the report. */
   reportCall?: string
   reported?: boolean
@@ -60,7 +62,7 @@ interface Agent {
 const COORDINATOR = [
   'You are the main agent in HussHuss. You coordinate: you can read this project but not change it, on purpose.',
   'When files need to change, or a command needs to write, start a sub-agent with the husshuss spawn_agent tool and give it the task. Sub-agents can write.',
-  'Each writing sub-agent gets its own branch and worktree, started from your folder. Use writes: false for research or review.',
+  "Each writing sub-agent gets its own branch and worktree, started from your folder's last commit. Use writes: false for research or review.",
   "Finished work collects on this session's branch, which the user merges into their own checkout with Merge session branch.",
   'Delegating is how changes are meant to be made here, not a way around your sandbox. Use wait_for_agent to get a sub-agent\'s result.',
 ].join(' ')
@@ -69,6 +71,7 @@ const WORKER = [
   'You are a sub-agent in HussHuss, working on your own git branch in this folder.',
   'When your task is done, commit your changes, then call the husshuss submit_work tool with your completion report: the goal in your own words, your approach with the files you touched, and each assumption you made without being told.',
   'Your branch cannot be merged without the report. Then end your turn with a short summary.',
+  'A writing sub-agent you start begins from your last commit, without your uncommitted changes: commit what it needs first.',
 ].join(' ')
 const instructionsFor = (readOnly: boolean, parent?: Agent, worktree?: WorktreeRow) => (!parent ? (readOnly ? COORDINATOR : undefined) : worktree ? WORKER : undefined)
 
@@ -343,8 +346,10 @@ export class Agentd {
         const child = await this.launch(kind, name, caller.info.workingDirectory, !writes, caller)
         const agent = this.agent(child.id)
         await agent.session.send({ text: task, author: 'parent' })
+        const left = agent.origin?.uncommitted ?? 0
         const where = agent.worktree
-          ? `It works on its own branch, ${agent.worktree.branch}, in ${agent.info.workingDirectory}.`
+          ? `It works on its own branch, ${agent.worktree.branch}, in ${agent.info.workingDirectory}. It starts from your last commit, ${agent.origin?.commit}.` +
+            (left ? ` Your ${left} uncommitted file${left === 1 ? " isn't" : "s aren't"} in its branch.` : '')
           : writes
             ? 'It works in your folder: yours is not in a git worktree, so it has no branch of its own.'
             : 'It is read-only.'
@@ -499,7 +504,7 @@ export class Agentd {
     const id = randomUUID()
     const token = randomBytes(16).toString('hex')
     const branch = parent ? undefined : await this.worktrees?.startSession(folder, id)
-    // Never in your own checkout: creating a worktree commits the parent's work in progress.
+    // Only from one of the app's worktrees: a writer started in your own folder (a chat from before T23) shares it, as before.
     const own = parent && !readOnly && this.worktrees?.holds(folder) ? await this.worktrees.create(folder, name, id) : undefined
     const tree = branch ?? own
     const workingDirectory = tree?.directory ?? folder
@@ -520,7 +525,7 @@ export class Agentd {
     const project = parent ? undefined : folder
     const worktree = own && { branch: own.branch, path: own.path }
     this.store.addAgent({ id, kind, name, workingDirectory, project, sessionBranch, worktree, readOnly, tmuxWindow: window, sessionRef: session.ref, token, parentID: parent?.info.id })
-    const agent: Agent = { info, session, readOnly, watchers: new Set(), answers: new Map(), window, parent, turnText: new Map(), waiters: new Set(), unread: new Map(), project, sessionBranch, worktree }
+    const agent: Agent = { info, session, readOnly, watchers: new Set(), answers: new Map(), window, parent, turnText: new Map(), waiters: new Set(), unread: new Map(), project, sessionBranch, worktree, origin: own && { commit: own.startsFrom, uncommitted: own.uncommitted } }
     this.agents.set(id, agent)
     this.byToken.set(hash(token), agent)
     this.broadcastAgents()

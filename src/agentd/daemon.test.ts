@@ -187,18 +187,22 @@ describe('Agentd', () => {
     const spawned = await control('lead', 'spawn_agent', { task: 'tool', name: 'writer' })
     const writer = /agent_id ([\w-]+)/.exec(spawned.text)![1]!
     const writerBranch = `husshuss/writer-${writer.replaceAll('-', '').slice(0, 8)}`
-    expect(spawned.text).toContain(`It works on its own branch, ${writerBranch}, in ${join(base, 'trees', 'repo', writerBranch.slice('husshuss/'.length))}.`)
+    const sessionHead = await git(repo, ['log', '-1', '--format=%h %s'])
+    expect(spawned.text).toContain(`It works on its own branch, ${writerBranch}, in ${join(base, 'trees', 'repo', writerBranch.slice('husshuss/'.length))}. It starts from your last commit, ${sessionHead}. Its result`)
     const writerDir = join(base, 'trees', 'repo', writerBranch.slice('husshuss/'.length))
     await waitUntil('note written', () => existsSync(join(writerDir, 'note.txt')))
     expect(existsSync(join(lead.workingDirectory, 'note.txt'))).toBe(false)
     expect(existsSync(join(repo, 'note.txt'))).toBe(false)
     await expect(client.call({ type: 'mergeSession', agent: writer })).rejects.toThrow('has no session branch')
 
-    // Its own writing sub-agent branches from the writer's work, committed first.
+    // Its own writing sub-agent branches from the writer's last commit: nothing is committed for it,
+    // so the writer's uncommitted note stays out, and the writer is told.
     const nested = await control('writer', 'spawn_agent', { task: 'reply ok', name: 'nested' })
     const nestedDir = join(base, 'trees', 'repo', `nested-${/agent_id ([\w-]+)/.exec(nested.text)![1]!.replaceAll('-', '').slice(0, 8)}`)
-    expect(await readFile(join(nestedDir, 'note.txt'), 'utf8')).toBe('hi\n')
-    expect(await git(writerDir, ['log', '-1', '--format=%s'])).toBe('HussHuss: work in progress before starting nested')
+    expect(nested.text).toContain(`It starts from your last commit, ${sessionHead}. Your 1 uncommitted file isn't in its branch.`)
+    expect(existsSync(join(nestedDir, 'note.txt'))).toBe(false)
+    expect(await git(writerDir, ['log', '-1', '--format=%h %s'])).toBe(sessionHead)
+    expect(await git(writerDir, ['status', '--porcelain'])).toBe('?? note.txt')
 
     // A sub-agent with writes: false runs read-only in its parent's folder.
     const reader = await control('lead', 'spawn_agent', { task: 'tool', name: 'reader', writes: false })
