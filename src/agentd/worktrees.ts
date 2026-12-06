@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
-import { basename, join, resolve } from 'node:path'
+import { basename, join, resolve, sep } from 'node:path'
 import { APP_NAME } from '../core/identity'
 import { cleanEnvironment } from '../core/tmux/tmux'
 
@@ -15,14 +15,14 @@ export interface Worktree {
   branch: string
   /** The commit the branch started from: the parent's HEAD after its work-in-progress commit. */
   base: string
+  /** Where the agent runs: the place in the worktree of the folder it was made from, which may be a subfolder of the repository. */
+  directory: string
 }
 
 /** A main agent's session branch: where its sub-agents' work collects until you merge it. */
 export interface SessionBranch extends Worktree {
   /** The branch checked out in your folder when the session started, or `HEAD` when none was. */
   baseBranch: string
-  /** Your folder's place in the worktree: where the main agent runs. */
-  directory: string
 }
 
 export class GitError extends Error {
@@ -55,6 +55,11 @@ export class WorktreeManager {
   /** `root`: the folder that holds every worktree, one subfolder per repository. */
   constructor(readonly root: string) {}
 
+  /** Whether `dir` is in one of these worktrees, rather than in your own checkout. */
+  holds(dir: string): boolean {
+    return resolve(dir).startsWith(resolve(this.root) + sep)
+  }
+
   /**
    * Commits the work in progress in `from` (the parent's checkout), then creates a branch from its
    * HEAD in a new worktree: a new worktree has only committed files.
@@ -73,14 +78,11 @@ export class WorktreeManager {
    * Undefined when the folder isn't in a git repository with at least one commit.
    */
   async startSession(folder: string, agentID: string): Promise<SessionBranch | undefined> {
-    const prefix = await git(folder, ['rev-parse', '--show-prefix']).catch(() => undefined)
-    if (prefix === undefined || !(await hasCommit(folder))) return undefined
+    if (!(await hasCommit(folder))) return undefined // also outside git
     const baseBranch = await git(folder, ['symbolic-ref', '--short', '-q', 'HEAD']).catch(() => 'HEAD') // detached
     const repo = await mainCheckout(folder)
     const worktree = await this.serial(repo, () => this.add(repo, folder, 'session', agentID))
-    const directory = resolve(worktree.path, prefix) // the folder's place in the repository; resolve drops git's trailing slash
-    await mkdir(directory, { recursive: true }) // missing when nothing in it is committed
-    return { ...worktree, baseBranch, directory }
+    return { ...worktree, baseBranch }
   }
 
   /**
@@ -113,13 +115,16 @@ export class WorktreeManager {
 
   /** A new branch and worktree from `from`'s HEAD. */
   private async add(repo: string, from: string, name: string, agentID: string): Promise<Worktree> {
+    const prefix = await git(from, ['rev-parse', '--show-prefix'])
     const base = await git(from, ['rev-parse', 'HEAD'])
     const leaf = `${branchSlug(name)}-${agentID.replaceAll('-', '').slice(0, 8)}`
     const branch = `${APP_NAME.toLowerCase()}/${leaf}`
     const path = join(this.root, basename(repo), leaf)
     await mkdir(join(this.root, basename(repo)), { recursive: true })
     await git(repo, ['worktree', 'add', '-b', branch, path, base])
-    return { repo, path, branch, base }
+    const directory = resolve(path, prefix) // resolve drops git's trailing slash
+    await mkdir(directory, { recursive: true }) // missing when nothing in it is committed
+    return { repo, path, branch, base, directory }
   }
 
   /**

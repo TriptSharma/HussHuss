@@ -12,7 +12,7 @@ import { Agentd } from './daemon'
 import { callControl } from '../mcp/server'
 import { Store } from './store'
 import { WorktreeManager, git } from './worktrees'
-import { readFile, realpath } from 'node:fs/promises'
+import { readFile, realpath, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 
 describe('Agentd', () => {
@@ -180,14 +180,40 @@ describe('Agentd', () => {
     await waitUntil('tool result', () => entries.some((e) => e.event.type === 'toolCallFinished'))
     expect(entries.find((e) => e.event.type === 'toolCallFinished')?.event).toMatchObject({ result: { isError: true, output: 'This agent is read-only.' } })
 
-    // A sub-agent writes in the session's worktree; your checkout doesn't change until the merge.
-    const spawned = await callControl(join(base, 'control.sock'), { token: tokens.get('lead')!, tool: 'spawn_agent', args: { task: 'tool', name: 'writer' } })
+    // A writing sub-agent gets its own branch and worktree; your checkout and the session's don't change.
+    const control = (who: string, tool: string, args: Record<string, unknown>) => callControl(join(base, 'control.sock'), { token: tokens.get(who)!, tool, args })
+    const spawned = await control('lead', 'spawn_agent', { task: 'tool', name: 'writer' })
     const writer = /agent_id ([\w-]+)/.exec(spawned.text)![1]!
-    await waitUntil('note written', () => existsSync(join(lead.workingDirectory, 'note.txt')))
+    const writerBranch = `husshuss/writer-${writer.replaceAll('-', '').slice(0, 8)}`
+    expect(spawned.text).toContain(`It works on its own branch, ${writerBranch}, in ${join(base, 'trees', 'repo', writerBranch.slice('husshuss/'.length))}.`)
+    const writerDir = join(base, 'trees', 'repo', writerBranch.slice('husshuss/'.length))
+    await waitUntil('note written', () => existsSync(join(writerDir, 'note.txt')))
+    expect(existsSync(join(lead.workingDirectory, 'note.txt'))).toBe(false)
     expect(existsSync(join(repo, 'note.txt'))).toBe(false)
     await expect(client.call({ type: 'mergeSession', agent: writer })).rejects.toThrow('has no session branch')
 
-    // After a restart the session branch is still known.
+    // Its own writing sub-agent branches from the writer's work, committed first.
+    const nested = await control('writer', 'spawn_agent', { task: 'reply ok', name: 'nested' })
+    const nestedDir = join(base, 'trees', 'repo', `nested-${/agent_id ([\w-]+)/.exec(nested.text)![1]!.replaceAll('-', '').slice(0, 8)}`)
+    expect(await readFile(join(nestedDir, 'note.txt'), 'utf8')).toBe('hi\n')
+    expect(await git(writerDir, ['log', '-1', '--format=%s'])).toBe('HussHuss: work in progress before starting nested')
+
+    // A sub-agent with writes: false runs read-only in its parent's folder.
+    const reader = await control('lead', 'spawn_agent', { task: 'tool', name: 'reader', writes: false })
+    expect(reader.text).toContain('It is read-only.')
+    // A writer it starts still gets its own worktree, not the folder the reader shares with the lead.
+    const delegate = await control('reader', 'spawn_agent', { task: 'reply ok', name: 'delegate' })
+    expect(delegate.text).toMatch(/It works on its own branch, husshuss\/delegate-/)
+    const listed = JSON.parse((await control('lead', 'list_agents', {})).text) as { name: string; writes: boolean; branch?: string }[]
+    expect(listed.map(({ name, writes, branch }) => ({ name, writes, branch }))).toEqual([
+      { name: 'writer', writes: true, branch: writerBranch },
+      { name: 'nested', writes: true, branch: expect.stringMatching(/^husshuss\/nested-/) },
+      { name: 'reader', writes: false, branch: undefined },
+      { name: 'delegate', writes: true, branch: expect.stringMatching(/^husshuss\/delegate-/) },
+    ])
+    await waitUntil('reader refused', () => entries.filter((e) => e.event.type === 'toolCallFinished').length >= 1)
+
+    // After a restart the session branch and the writer's worktree are still known.
     client.close()
     await first.stopAll()
     await first.close()
@@ -196,14 +222,18 @@ describe('Agentd', () => {
     await second.reattach()
     let agents: AgentInfo[] = []
     const again = await UiClient.connect(join(base, 'ui2.sock'), { agents: (a) => (agents = a), backlog: () => undefined, entry: () => undefined, closed: () => undefined })
-    await waitUntil('agents', () => agents.length === 2)
+    await waitUntil('agents', () => agents.length === 5)
     expect(agents.find((a) => a.id === lead.id)).toMatchObject({ sessionBranch: lead.sessionBranch, workingDirectory: lead.workingDirectory })
-    expect(agents.find((a) => a.id === writer)?.workingDirectory).toBe(lead.workingDirectory)
+    expect(agents.find((a) => a.id === writer)?.workingDirectory).toBe(writerDir)
+    expect(agents.find((a) => a.name === 'reader')?.workingDirectory).toBe(lead.workingDirectory)
 
+    // Work that reached the session's worktree is what Merge session branch brings to your checkout.
+    await writeFile(join(lead.workingDirectory, 'merged.txt'), 'merged\n')
     expect(await again.call({ type: 'mergeSession', agent: lead.id })).toBe(
-      `Merged 1 commit from ${lead.sessionBranch} into main. Uncommitted work in the session was committed first, with these new files: note.txt`,
+      `Merged 1 commit from ${lead.sessionBranch} into main. Uncommitted work in the session was committed first, with these new files: merged.txt`,
     )
-    expect(await readFile(join(repo, 'note.txt'), 'utf8')).toBe('hi\n')
+    expect(await readFile(join(repo, 'merged.txt'), 'utf8')).toBe('merged\n')
+    expect(existsSync(join(repo, 'note.txt'))).toBe(false) // the writer's branch isn't merged: that's merge_agent (T27)
 
     // Outside git there is no session branch: the main agent runs in the folder itself.
     const plain = (await again.call({ type: 'launch', kind: 'fake', name: 'plain', workingDirectory: dir.path, readOnly: true })) as AgentInfo
@@ -252,7 +282,7 @@ describe('Agentd', () => {
     expect(lists.at(-1)).toContainEqual(expect.objectContaining({ id: kid, name: 'kid', parent: lead.id }))
     expect(await control(token, 'wait_for_agent', { agent_id: kid })).toEqual({ text: 'first result' })
     expect(await control(token, 'wait_for_agent', { agent_id: kid })).toEqual({ text: 'first result' }) // already finished
-    expect(JSON.parse((await control(token, 'list_agents')).text)).toEqual([{ agent_id: kid, name: 'kid', kind: 'fake', status: 'idle', parent_id: lead.id }])
+    expect(JSON.parse((await control(token, 'list_agents')).text)).toEqual([{ agent_id: kid, name: 'kid', kind: 'fake', status: 'idle', parent_id: lead.id, writes: true }])
     // Only descendants are reachable: the child can't wait on its parent.
     expect(await control(tokens.get('kid')!, 'wait_for_agent', { agent_id: lead.id })).toMatchObject({ isError: true })
 

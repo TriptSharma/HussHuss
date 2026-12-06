@@ -31,6 +31,12 @@ export const TOOLS = [
         task: { type: 'string', description: 'Everything the sub-agent needs: it sees nothing of this conversation.' },
         name: { type: 'string', description: 'A short name for it, shown in the app.' },
         agent_type: { type: 'string', enum: ['claude-code', 'codex'], description: 'Which CLI runs it: Claude Code or Codex. Default: the same as you.' },
+        writes: {
+          type: 'boolean',
+          description:
+            'Whether it changes files. Default true: it gets its own git branch and worktree, started from your work (anything you have not committed is committed first). ' +
+            'False: it runs read-only in your folder, for research or review.',
+        },
       },
       required: ['task'],
     },

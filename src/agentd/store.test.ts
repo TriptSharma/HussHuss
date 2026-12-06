@@ -76,13 +76,18 @@ describe('Store', () => {
     const store = Store.open(path)
     const sessionBranch = { base: 'main', branch: 'husshuss/session-abc', worktree: '/trees/repo/session-abc' }
     store.addAgent({ ...agent('lead', '/trees/repo/session-abc/app'), project: dir.path, sessionBranch, readOnly: true })
-    store.addAgent({ ...agent('kid', '/trees/repo/session-abc/app'), parentID: 'lead' })
+    const worktree = { branch: 'husshuss/kid-123', path: '/trees/repo/kid-123' }
+    store.addAgent({ ...agent('kid', '/trees/repo/kid-123/app'), parentID: 'lead', worktree })
+    store.addAgent({ ...agent('reader', '/trees/repo/session-abc/app'), parentID: 'lead', readOnly: true })
     store.close()
 
-    const [lead, kid] = Store.open(path).agents()
+    const [lead, kid, reader] = Store.open(path).agents()
     expect(lead).toMatchObject({ workingDirectory: '/trees/repo/session-abc/app', project: dir.path, sessionBranch, readOnly: true })
-    expect(kid).toMatchObject({ workingDirectory: '/trees/repo/session-abc/app', project: dir.path, readOnly: false })
+    expect(lead!.worktree).toBeUndefined()
+    expect(kid).toMatchObject({ workingDirectory: '/trees/repo/kid-123/app', project: dir.path, worktree, readOnly: false })
     expect(kid!.sessionBranch).toBeUndefined() // the session's branch belongs to its main agent
+    expect(reader).toMatchObject({ workingDirectory: '/trees/repo/session-abc/app', readOnly: true })
+    expect(reader!.worktree).toBeUndefined()
     await dir.remove()
   })
 

@@ -20,7 +20,7 @@ import type { ControlCall, ControlReply } from '../core/control-protocol'
 import { PaneView } from '../core/tmux/pane-view'
 import { TmuxServer } from '../core/tmux/server'
 import type { AgentInfo, Entry, UiPush, UiRequest } from '../core/ui-protocol'
-import type { SessionBranchRow, Store, StoredAgent } from './store'
+import type { SessionBranchRow, Store, StoredAgent, WorktreeRow } from './store'
 import type { WorktreeManager } from './worktrees'
 
 interface Agent {
@@ -46,6 +46,8 @@ interface Agent {
   /** A main agent's project folder (yours) and session branch, which "Merge session branch" merges there. */
   project?: string
   sessionBranch?: SessionBranchRow
+  /** A writing sub-agent's own branch and worktree. */
+  worktree?: WorktreeRow
 }
 
 /**
@@ -55,7 +57,8 @@ interface Agent {
 const COORDINATOR = [
   'You are the main agent in HussHuss. You coordinate: you can read this project but not change it, on purpose.',
   'When files need to change, or a command needs to write, start a sub-agent with the husshuss spawn_agent tool and give it the task. Sub-agents can write.',
-  "Their changes go to this session's branch, which the user merges into their own checkout with Merge session branch.",
+  'Each writing sub-agent gets its own branch and worktree, started from your folder. Use writes: false for research or review.',
+  "Finished work collects on this session's branch, which the user merges into their own checkout with Merge session branch.",
   'Delegating is how changes are meant to be made here, not a way around your sandbox. Use wait_for_agent to get a sub-agent\'s result.',
 ].join(' ')
 const instructionsFor = (readOnly: boolean, parent?: Agent) => (readOnly && !parent ? COORDINATOR : undefined)
@@ -174,6 +177,7 @@ export class Agentd {
       unread: new Map(stored.unread),
       project: stored.project,
       sessionBranch: stored.sessionBranch,
+      worktree: stored.worktree,
     }
     for (const { event } of this.store.entries(stored.id)) {
       tracker.apply(event)
@@ -317,10 +321,16 @@ export class Agentd {
         const name = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : `${caller.info.name}-${siblings + 1}`
         const kind = (args.agent_type ?? caller.info.kind) as AgentKind
         if (!this.adapters[kind]) throw new Error(`agent_type must be one of: ${this.kinds().join(', ')}`)
-        // shortcut: sub-agents share the parent's folder (the session worktree) until T24 gives each writer its own.
-        const child = await this.launch(kind, name, caller.info.workingDirectory, false, caller)
-        await this.agent(child.id).session.send({ text: task, author: 'parent' })
-        return `Started sub-agent "${name}" with agent_id ${child.id}. Its result comes back when it finishes: call wait_for_agent, or it is sent to you as a message.`
+        const writes = args.writes !== false
+        const child = await this.launch(kind, name, caller.info.workingDirectory, !writes, caller)
+        const agent = this.agent(child.id)
+        await agent.session.send({ text: task, author: 'parent' })
+        const where = agent.worktree
+          ? `It works on its own branch, ${agent.worktree.branch}, in ${agent.info.workingDirectory}.`
+          : writes
+            ? 'It works in your folder: yours is not in a git worktree, so it has no branch of its own.'
+            : 'It is read-only.'
+        return `Started sub-agent "${name}" with agent_id ${child.id}. ${where} Its result comes back when it finishes: call wait_for_agent, or it is sent to you as a message.`
       }
       case 'wait_for_agent': {
         const target = this.agents.get(String(args.agent_id))
@@ -344,7 +354,15 @@ export class Agentd {
         const mine = [...this.agents.values()].filter((agent) => isDescendant(agent, caller))
         if (mine.length === 0) return 'You have no sub-agents.'
         return JSON.stringify(
-          mine.map(({ info, parent }) => ({ agent_id: info.id, name: info.name, kind: info.kind, status: info.status, parent_id: parent?.info.id })),
+          mine.map(({ info, parent, readOnly, worktree }) => ({
+            agent_id: info.id,
+            name: info.name,
+            kind: info.kind,
+            status: info.status,
+            parent_id: parent?.info.id,
+            writes: !readOnly,
+            ...(worktree ? { branch: worktree.branch } : {}),
+          })),
           null,
           2,
         )
@@ -427,16 +445,24 @@ export class Agentd {
     return agent
   }
 
-  /** Starts an agent in `folder`. A main agent (no parent) in a git repository gets a session branch and runs in its worktree (T23). */
+  /**
+   * Starts an agent in `folder`. A main agent (no parent) in a git repository gets a session branch and
+   * runs in its worktree (T23). A writing sub-agent started in one of the app's worktrees gets a branch
+   * and worktree of its own (T24), also when its parent is read-only and shares a worktree itself. One
+   * started in your own folder (a chat from before T23, or outside git) shares that folder.
+   */
   private async launch(kind: AgentKind, name: string, folder: string, readOnly: boolean, parent?: Agent): Promise<AgentInfo> {
     const adapter = this.adapters[kind]
     if (!adapter) throw new AgentError('launchFailed', `${kind} is not available`)
     const id = randomUUID()
     const token = randomBytes(16).toString('hex')
     const branch = parent ? undefined : await this.worktrees?.startSession(folder, id)
-    const workingDirectory = branch?.directory ?? folder
+    // Never in your own checkout: creating a worktree commits the parent's work in progress.
+    const own = parent && !readOnly && this.worktrees?.holds(folder) ? await this.worktrees.create(folder, name, id) : undefined
+    const tree = branch ?? own
+    const workingDirectory = tree?.directory ?? folder
     const session = await adapter.launch({ agentID: id, name, workingDirectory, readOnly, instructions: instructionsFor(readOnly, parent), agentToken: token }).catch(async (error: unknown) => {
-      if (branch) await this.worktrees!.remove(branch, { discard: true }).catch(() => undefined) // new and empty
+      if (tree) await this.worktrees!.remove(tree, { discard: true }).catch(() => undefined) // new and empty
       throw error
     })
     const window = await this.windowOf(id)
@@ -445,8 +471,9 @@ export class Agentd {
     const sessionBranch = branch && { base: branch.baseBranch, branch: branch.branch, worktree: branch.path }
     if (sessionBranch) info.sessionBranch = sessionBranch.branch
     const project = parent ? undefined : folder
-    this.store.addAgent({ id, kind, name, workingDirectory, project, sessionBranch, readOnly, tmuxWindow: window, sessionRef: session.ref, token, parentID: parent?.info.id })
-    const agent: Agent = { info, session, readOnly, watchers: new Set(), answers: new Map(), window, parent, turnText: new Map(), waiters: new Set(), unread: new Map(), project, sessionBranch }
+    const worktree = own && { branch: own.branch, path: own.path }
+    this.store.addAgent({ id, kind, name, workingDirectory, project, sessionBranch, worktree, readOnly, tmuxWindow: window, sessionRef: session.ref, token, parentID: parent?.info.id })
+    const agent: Agent = { info, session, readOnly, watchers: new Set(), answers: new Map(), window, parent, turnText: new Map(), waiters: new Set(), unread: new Map(), project, sessionBranch, worktree }
     this.agents.set(id, agent)
     this.byToken.set(hash(token), agent)
     this.broadcastAgents()
