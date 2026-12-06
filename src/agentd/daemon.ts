@@ -366,7 +366,7 @@ export class Agentd {
         if (!Array.isArray(assumptions) || assumptions.some((a) => typeof a !== 'string')) throw new Error('assumptions must be a list of strings, one per decision, or [] for none')
         const listed = (assumptions as string[]).map((a) => a.trim()).filter((a) => a && !/^none\.?$/i.test(a))
         this.store.addReport(caller.info.id, { goal, approach, assumptions: listed })
-        return 'Report submitted. Your parent gets it with your last message when your turn ends.'
+        return 'Report submitted. Your parent gets it instead of your last message when your turn ends, so put everything it needs in the report.'
       }
       case 'merge_agent':
         return this.mergeAgent(caller, String(args.agent_id))
@@ -630,7 +630,8 @@ export class Agentd {
         const text = [...agent.turnText.values()].filter((t) => t.trim()).at(-1) ?? '(no reply)'
         const ending = outcome.type === 'completed' ? text : outcome.type === 'interrupted' ? `Interrupted. Last reply: ${text}` : `Failed: ${outcome.message}`
         const report = agent.reported ? this.store.report(agent.info.id) : undefined
-        const result = report ? `${reportText(report)}\n\nLast message: ${ending}` : ending
+        // The report replaces the last message, which mostly repeats it; an unfinished turn still says how it ended.
+        const result = !report ? ending : outcome.type === 'completed' ? reportText(report) : `${reportText(report)}\n\n${ending}`
         if (!live) return void (agent.lastResult = result)
         this.deliver(agent, result)
         if (agent.unread.size === 0) return

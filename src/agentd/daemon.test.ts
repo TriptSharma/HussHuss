@@ -521,7 +521,7 @@ describe('Agentd', () => {
     await waitUntil('held result after the turn', () => entries.some(system))
     expect(entries.some((e) => e.event.type === 'userMessage' && e.event.message.text.includes('alpha'))).toBe(false)
 
-    // A completion report is stored, and reaches the parent with the worker's last message.
+    // A completion report is stored, and reaches the parent instead of the worker's last message.
     expect(await control(token, 'submit_work', { goal: 'g', approach: 'a', assumptions: [] })).toMatchObject({ isError: true }) // a main agent has no parent
     expect(await control(tokens.get('kid')!, 'submit_work', { goal: 'g', approach: 'a', assumptions: 'none' })).toEqual({
       text: 'assumptions must be a list of strings, one per decision, or [] for none',
@@ -531,7 +531,7 @@ describe('Agentd', () => {
     const report = { goal: 'Add mul', approach: 'Added mul to calc.py', assumptions: ['Integers only', 'None'] }
     const worker = await spawn(`call submit_work ${JSON.stringify(report)}`)
     expect(await control(token, 'wait_for_agent', { agent_id: worker })).toEqual({
-      text: 'Completion report\nGoal: Add mul\nApproach: Added mul to calc.py\nAssumptions:\n- Integers only\n\nLast message: (no reply)',
+      text: 'Completion report\nGoal: Add mul\nApproach: Added mul to calc.py\nAssumptions:\n- Integers only',
     })
     expect(store.report(worker)).toMatchObject({ goal: 'Add mul', approach: 'Added mul to calc.py', assumptions: [{ text: 'Integers only' }] })
     expect(store.report(kid)).toBeUndefined() // its calls were refused
