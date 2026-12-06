@@ -72,7 +72,7 @@ const COORDINATOR = [
 const WORKER = [
   'You are a sub-agent in HussHuss, working on your own git branch in this folder.',
   'When your task is done, commit your changes, then call the husshuss submit_work tool with your completion report: the goal in your own words, your approach with the files you touched, and each assumption you made without being told.',
-  'Your branch cannot be merged without the report. Then end your turn with a short summary.',
+  'Your branch cannot be merged without the report. Make it your last step: once you call it, end your turn without changing anything more. Your parent gets the report instead of your last message, so put everything it needs in the report.',
   'A writing sub-agent you start begins from your last commit, without your uncommitted changes: commit what it needs first. Once you have checked its report, merge it into your branch with merge_agent.',
 ].join(' ')
 const instructionsFor = (readOnly: boolean, parent?: Agent, worktree?: WorktreeRow) => (!parent ? (readOnly ? COORDINATOR : undefined) : worktree ? WORKER : undefined)

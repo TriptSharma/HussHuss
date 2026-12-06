@@ -61,7 +61,7 @@ export const TOOLS = [
   {
     name: 'submit_work',
     description:
-      'For a sub-agent: hand in your completion report once your task is done and your changes are committed. Your branch cannot be merged without it. ' +
+      'For a sub-agent: hand in your completion report once your task is done and your changes are committed. Your branch cannot be merged without it. Make it your last step, then end your turn. ' +
       'Your parent gets it instead of your last message when your turn ends, so put everything it needs in it. Calling it again replaces the report.',
     inputSchema: {
       type: 'object',

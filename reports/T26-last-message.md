@@ -11,6 +11,7 @@ Date: 2026-12-06 · Commit: see TASKS.md (T26)
   - The `submit_work` description now says: "Your parent gets it instead of your last message when your turn ends, so put everything it needs in it."
   - The reply to `submit_work` says the same.
   - Without this, a worker might leave a note for its parent in its last message, and the note would be lost.
+- **`submit_work` is the worker's last step.** A writer's instructions now say: "Make it your last step: once you call it, end your turn without changing anything more." The tool description says the same. This replaces "Then end your turn with a short summary", since that summary is no longer passed on. Nothing enforces it yet.
 - **DESIGN §7** now says a result is the turn's last message, or its completion report if it submitted one in that turn.
 
 ## Evidence
