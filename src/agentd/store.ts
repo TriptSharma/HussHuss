@@ -86,14 +86,20 @@ const MIGRATIONS = [
   `,
   // Sub-agent results held for a busy agent until its turn ends, as JSON [[sub-agent id, text], ...].
   `ALTER TABLE agent ADD COLUMN unread_json TEXT`,
+  // Where the agent runs: a main agent with a session branch runs in its worktree, not the project folder.
+  `ALTER TABLE agent ADD COLUMN working_directory TEXT`,
 ]
 
 export interface NewAgent {
   id: string
   kind: AgentKind
   name: string
-  /** The project folder; a project row is shared by every agent started in it. */
+  /** Where it runs. */
   workingDirectory: string
+  /** For a main agent: the folder you picked, when it differs from `workingDirectory`. A project row is shared by every session started in it. */
+  project?: string
+  /** For a main agent in a git repository: its session branch (T23). */
+  sessionBranch?: SessionBranchRow
   readOnly: boolean
   tmuxWindow?: string
   sessionRef: SessionRef
@@ -102,8 +108,16 @@ export interface NewAgent {
   parentID?: string
 }
 
+export interface SessionBranchRow {
+  /** The branch checked out in the project folder when the session started. */
+  base: string
+  branch: string
+  /** The session worktree's root. */
+  worktree: string
+}
+
 /** An agent as the store has it: the token only as its hash. */
-export type StoredAgent = Omit<NewAgent, 'token'> & { status: AgentStatus; tokenHash: string; unread: [string, string][] }
+export type StoredAgent = Omit<NewAgent, 'token' | 'project'> & { project: string; status: AgentStatus; tokenHash: string; unread: [string, string][] }
 
 export class Store {
   private constructor(private readonly db: DatabaseSync) {}
@@ -139,17 +153,21 @@ export class Store {
         session = parent.session_id
         depth = parent.depth + 1
       } else {
+        const folder = agent.project ?? agent.workingDirectory
         this.db
           .prepare('INSERT INTO project (id, path, name, is_git) VALUES (?, ?, ?, ?) ON CONFLICT (path) DO NOTHING')
-          .run(randomUUID(), agent.workingDirectory, basename(agent.workingDirectory), existsSync(join(agent.workingDirectory, '.git')) ? 1 : 0)
-        const { id: project } = this.db.prepare('SELECT id FROM project WHERE path = ?').get(agent.workingDirectory) as { id: string }
+          .run(randomUUID(), folder, basename(folder), existsSync(join(folder, '.git')) ? 1 : 0)
+        const { id: project } = this.db.prepare('SELECT id FROM project WHERE path = ?').get(folder) as { id: string }
         session = randomUUID()
-        this.db.prepare('INSERT INTO session (id, project_id, main_agent_id, created_at) VALUES (?, ?, ?, ?)').run(session, project, agent.id, now)
+        const branch = agent.sessionBranch
+        this.db
+          .prepare('INSERT INTO session (id, project_id, main_agent_id, base_branch, session_branch, worktree_path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+          .run(session, project, agent.id, branch?.base ?? null, branch?.branch ?? null, branch?.worktree ?? null, now)
       }
       this.db
         .prepare(
-          `INSERT INTO agent (id, session_id, parent_id, depth, kind, name, status, writes, tmux_window, cli_session_ref, token_hash, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?, ?, ?)`,
+          `INSERT INTO agent (id, session_id, parent_id, depth, kind, name, status, writes, working_directory, tmux_window, cli_session_ref, token_hash, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           agent.id,
@@ -159,6 +177,7 @@ export class Store {
           agent.kind,
           agent.name,
           agent.readOnly ? 0 : 1,
+          agent.workingDirectory,
           agent.tmuxWindow ?? null,
           JSON.stringify(agent.sessionRef),
           createHash('sha256').update(agent.token).digest('hex'),
@@ -212,7 +231,8 @@ export class Store {
   agents(): StoredAgent[] {
     const rows = this.db
       .prepare(
-        `SELECT agent.id, kind, agent.name, status, parent_id, writes, tmux_window, cli_session_ref, token_hash, unread_json, project.path
+        `SELECT agent.id, kind, agent.name, status, parent_id, writes, working_directory, tmux_window, cli_session_ref, token_hash, unread_json, project.path,
+                CASE WHEN session.main_agent_id = agent.id THEN session.session_branch END AS session_branch, base_branch, session.worktree_path
          FROM agent JOIN session ON session.id = agent.session_id JOIN project ON project.id = session.project_id
          ORDER BY agent.rowid`,
       )
@@ -223,7 +243,9 @@ export class Store {
       name: String(row.name),
       status: row.status as AgentStatus,
       parentID: row.parent_id === null ? undefined : String(row.parent_id),
-      workingDirectory: String(row.path), // shortcut: the project folder, which every agent uses until worktrees (T22)
+      workingDirectory: String(row.working_directory ?? row.path), // agents from before T23 ran in the project folder
+      project: String(row.path),
+      sessionBranch: row.session_branch === null ? undefined : { base: String(row.base_branch), branch: String(row.session_branch), worktree: String(row.worktree_path) },
       readOnly: row.writes === 0,
       tmuxWindow: row.tmux_window === null ? undefined : String(row.tmux_window),
       sessionRef: JSON.parse(String(row.cli_session_ref)) as SessionRef,

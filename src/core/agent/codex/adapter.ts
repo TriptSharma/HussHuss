@@ -23,8 +23,11 @@ export function locateCodex(): string | undefined {
   return undefined
 }
 
-/** Apps and plugins bring their own MCP servers (ChatGPT connectors, computer use). */
-const NO_APPS_OR_PLUGINS = ['--disable', 'apps', '--disable', 'plugins']
+/**
+ * Apps and plugins bring their own MCP servers (ChatGPT connectors, computer use). `multi_agent_v2`
+ * would keep Codex's own sub-agent tools on despite `agents.enabled = false` (see `start`).
+ */
+const DISABLED_FEATURES = ['--disable', 'apps', '--disable', 'plugins', '--disable', 'multi_agent_v2']
 
 export interface CodexOptions extends RunnerOptions {
   /** The `codex` executable; found on the usual paths when missing. */
@@ -66,9 +69,18 @@ export class CodexAdapter implements AgentAdapter {
     // Read-only: nothing can be written, so nothing needs asking (spike T05). Otherwise every command
     // that isn't known to be safe asks first.
     const policy = config.readOnly ? { sandbox: 'read-only', approvalPolicy: 'never' } : { sandbox: 'workspace-write', approvalPolicy: 'untrusted' }
-    const overrides = { mcp_servers: await this.mcpServers(), ...(this.options.effort ? { model_reasoning_effort: this.options.effort } : {}) }
-    start.params = { ...start.params, cwd: config.workingDirectory, ...policy, ...(config.model ? { model: config.model } : {}), config: overrides }
-    const cli = [this.codex, ...NO_APPS_OR_PLUGINS, 'app-server']
+    // Codex's own sub-agents (`collaboration.spawn_agent`, on by default) shadow HussHuss's spawn_agent:
+    // the model picks them, and they inherit the parent's sandbox and stream into the parent's chat.
+    const overrides = { mcp_servers: await this.mcpServers(), agents: { enabled: false }, ...(this.options.effort ? { model_reasoning_effort: this.options.effort } : {}) }
+    start.params = {
+      ...start.params,
+      cwd: config.workingDirectory,
+      ...policy,
+      ...(config.model ? { model: config.model } : {}),
+      ...(config.instructions ? { developerInstructions: config.instructions } : {}),
+      config: overrides,
+    }
+    const cli = [this.codex, ...DISABLED_FEATURES, 'app-server']
     return startRunner(this.options, { kind: this.kind, id }, this.capabilities, config, cli, {}, start)
   }
 
@@ -78,7 +90,7 @@ export class CodexAdapter implements AgentAdapter {
    */
   private async mcpServers(): Promise<Record<string, unknown>> {
     // Listed with plugins off, as they run: a plugin's servers can't be switched off one by one.
-    const { stdout } = await promisify(execFile)(this.codex, [...NO_APPS_OR_PLUGINS, 'mcp', 'list', '--json']).catch(() => ({ stdout: '[]' }))
+    const { stdout } = await promisify(execFile)(this.codex, [...DISABLED_FEATURES, 'mcp', 'list', '--json']).catch(() => ({ stdout: '[]' }))
     const theirs = (JSON.parse(stdout) as { name: string; enabled?: boolean }[]).filter((server) => server.enabled !== false && server.name !== MCP_SERVER)
     const servers: Record<string, unknown> = Object.fromEntries(theirs.map((server) => [server.name, { enabled: false }]))
     const { mcp } = this.options
@@ -90,6 +102,9 @@ export class CodexAdapter implements AgentAdapter {
         // The token is not here: the shim inherits AGENT_TOKEN, and command lines are visible to every user.
         env_vars: ['AGENT_TOKEN'],
         tool_timeout_sec: 1860, // wait_for_agent may wait up to 30 minutes
+        // The app's own tools need no approval, as with Claude Code's --allowedTools: agentd checks each
+        // call's token and scope. A read-only agent (approval policy never) can't call them otherwise.
+        default_tools_approval_mode: 'approve',
       }
     }
     return servers

@@ -94,14 +94,17 @@ function AgentChat({ agent }: { agent: AgentInfo }) {
       <header className="titlebar">
         <span className={`dot ${agent.status}`} aria-hidden />
         {agent.name} <span className="muted">· {KIND_LABEL[agent.kind]} · {STATUS_LABEL[agent.status]}</span>
-        {agent.attachCommand && (
-          <span className="actions">
-            <button type="button" aria-pressed={raw} onClick={() => setRaw(!raw)}>
-              Terminal
-            </button>
-            <CopyButton text={agent.attachCommand} label="Copy attach command" />
-          </span>
-        )}
+        <span className="actions">
+          {agent.sessionBranch && <MergeButton agent={agent} done={(notice) => dispatch({ notice })} fail={fail} />}
+          {agent.attachCommand && (
+            <>
+              <button type="button" aria-pressed={raw} onClick={() => setRaw(!raw)}>
+                Terminal
+              </button>
+              <CopyButton text={agent.attachCommand} label="Copy attach command" />
+            </>
+          )}
+        </span>
       </header>
       {raw ? (
         <TerminalView agent={agent.id} />
@@ -158,6 +161,23 @@ function Resume({ agent, fail }: { agent: string; fail: (error: unknown) => void
         {starting ? 'Resuming…' : 'Resume'}
       </button>
     </div>
+  )
+}
+
+/** Merges the session branch, where the sub-agents' work collects, into your own checkout. */
+function MergeButton({ agent, done, fail }: { agent: AgentInfo; done: (notice: string) => void; fail: (error: unknown) => void }) {
+  const [merging, setMerging] = useState(false)
+  const merge = () => {
+    setMerging(true)
+    window.husshuss
+      .mergeSession(agent.id)
+      .then(done, fail)
+      .finally(() => setMerging(false))
+  }
+  return (
+    <button type="button" disabled={merging} title={`Merge ${agent.sessionBranch} into the branch checked out in your project folder`} onClick={merge}>
+      {merging ? 'Merging…' : 'Merge session branch'}
+    </button>
   )
 }
 

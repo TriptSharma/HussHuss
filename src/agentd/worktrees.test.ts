@@ -1,9 +1,9 @@
 import { existsSync } from 'node:fs'
-import { readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { tempDir } from '../test/helpers'
-import { WorktreeManager, branchSlug, git } from './worktrees'
+import { GitError, WorktreeManager, branchSlug, git } from './worktrees'
 
 const cleanups: (() => Promise<void>)[] = []
 afterEach(async () => {
@@ -127,6 +127,75 @@ describe('WorktreeManager', () => {
     await worktrees.remove(tree, { discard: true })
     expect(existsSync(tree.path)).toBe(false)
     expect(await git(repo, ['branch', '--list', tree.branch])).toBe('')
+  })
+
+  it("starts a session branch from your current commit without committing anything in your checkout", async () => {
+    const { repo, worktrees } = await fixture()
+    await git(repo, ['checkout', '-q', '-b', 'feature'])
+    await mkdir(join(repo, 'app', 'src'), { recursive: true })
+    await writeFile(join(repo, 'app', 'src', 'x.txt'), 'x\n')
+    await git(repo, ['add', '.'])
+    await git(repo, ['commit', '-qm', 'app'])
+    await writeFile(join(repo, 'a.txt'), 'mine, uncommitted\n')
+    const head = await git(repo, ['rev-parse', 'HEAD'])
+
+    const session = await worktrees.startSession(join(repo, 'app'), ID)
+
+    expect(session).toMatchObject({ repo, branch: 'husshuss/session-3f2a9c1e', base: head, baseBranch: 'feature' })
+    expect(session!.directory).toBe(join(session!.path, 'app')) // the folder you picked, inside the worktree
+    expect(await git(repo, ['rev-parse', 'HEAD'])).toBe(head) // nothing committed for you
+    expect(await git(repo, ['status', '--porcelain'])).toBe('M a.txt')
+    expect(await readFile(join(session!.path, 'a.txt'), 'utf8')).toBe('one\n') // your uncommitted change isn't in it
+    expect(await readFile(join(session!.directory, 'src', 'x.txt'), 'utf8')).toBe('x\n')
+  })
+
+  it('starts no session branch outside git, or in a repository with no commits', async () => {
+    const empty = await fixture(false)
+    expect(await empty.worktrees.startSession(empty.repo, ID)).toBeUndefined()
+    const dir = await tempDir('not a repo')
+    cleanups.push(dir.remove)
+    expect(await new WorktreeManager(join(dir.path, 'trees')).startSession(dir.path, ID)).toBeUndefined()
+  })
+
+  it("merges the session branch into your checkout, with the session worktree's work in progress", async () => {
+    const { repo, worktrees } = await fixture()
+    const session = (await worktrees.startSession(repo, ID))!
+    await writeFile(join(session.path, 'b.txt'), 'from a worker\n') // left uncommitted, as a sub-agent sharing the folder would
+    await writeFile(join(repo, 'mine.txt'), 'untracked, yours\n')
+
+    expect(await worktrees.mergeSession(repo, session.branch, session.path)).toBe(
+      `Merged 1 commit from ${session.branch} into main. Uncommitted work in the session was committed first, with these new files: b.txt`,
+    )
+    expect(await readFile(join(repo, 'b.txt'), 'utf8')).toBe('from a worker\n')
+    expect(await git(repo, ['log', '-1', '--format=%s%n%P'])).toMatch(/^HussHuss: merge husshuss\/session-3f2a9c1e\n\w+ \w+$/) // a merge commit
+    expect(await git(repo, ['status', '--porcelain'])).toBe('?? mine.txt') // your own files untouched
+    expect(await worktrees.mergeSession(repo, session.branch, session.path)).toBe(`main already has everything on ${session.branch}.`)
+  })
+
+  it('leaves your checkout as it was when the merge conflicts or would overwrite your changes', async () => {
+    const { repo, worktrees } = await fixture()
+    const session = (await worktrees.startSession(repo, ID))!
+    await writeFile(join(session.path, 'a.txt'), 'session\n')
+    await git(session.path, ['commit', '-qam', 'session change'])
+
+    await writeFile(join(repo, 'a.txt'), 'yours, uncommitted\n')
+    await expect(worktrees.mergeSession(repo, session.branch, session.path)).rejects.toThrow('would be overwritten')
+    expect(await readFile(join(repo, 'a.txt'), 'utf8')).toBe('yours, uncommitted\n')
+
+    await git(repo, ['commit', '-qam', 'your change'])
+    const head = await git(repo, ['rev-parse', 'HEAD'])
+    const conflict = await worktrees.mergeSession(repo, session.branch, session.path).catch((error: GitError) => error)
+    expect(conflict).toBeInstanceOf(GitError)
+    expect((conflict as GitError).message).toContain('conflicts in:\na.txt')
+    expect(await git(repo, ['rev-parse', 'HEAD'])).toBe(head)
+    expect(await git(repo, ['status', '--porcelain'])).toBe('') // the merge was undone
+  })
+
+  it('refuses to merge into a checkout with no branch', async () => {
+    const { repo, worktrees } = await fixture()
+    const session = (await worktrees.startSession(repo, ID))!
+    await git(repo, ['checkout', '-q', '--detach'])
+    await expect(worktrees.mergeSession(repo, session.branch, session.path)).rejects.toThrow('has no branch checked out')
   })
 
   it('cleans up after a worktree folder that was deleted by hand', async () => {

@@ -17,10 +17,11 @@ export interface Transcript {
 
 export const emptyTranscript: Transcript = { items: [], status: 'idle' }
 
-/** `error` is local: a send or interrupt the main process rejected. */
-export function reduce(state: Transcript, update: Update | { error: string }): Transcript {
+/** `error` and `notice` are local: a call the main process rejected, or what a merge did. */
+export function reduce(state: Transcript, update: Update | { error: string } | { notice: string }): Transcript {
   if ('backlog' in update) return update.backlog.reduce((t, entry) => reduce(t, { entry }), emptyTranscript)
   if ('error' in update) return { ...state, items: [...state.items, notice(state.items, update.error, true)] }
+  if ('notice' in update) return { ...state, items: [...state.items, notice(state.items, update.notice, false)] }
   return { items: apply(state.items, update.entry.event, update.entry.answer), status: update.entry.status }
 }
 

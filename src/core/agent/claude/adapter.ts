@@ -92,6 +92,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const model = config.model ?? this.options.defaultModel
     if (model) args.push('--model', model)
     if (config.readOnly) args.push('--tools', READ_ONLY_TOOLS)
+    if (config.instructions) args.push('--append-system-prompt', config.instructions)
     const { mcp } = this.options
     if (mcp) {
       // The token is not here: the shim inherits AGENT_TOKEN, and command lines are visible to every user.

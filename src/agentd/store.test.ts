@@ -54,7 +54,7 @@ describe('Store', () => {
     reopened.close()
 
     const db = new DatabaseSync(path)
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 2 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 3 })
     expect(db.prepare('SELECT count(*) n FROM project').get()).toEqual({ n: 1 }) // one project for one folder
     expect(db.prepare('SELECT count(*) n FROM session').get()).toEqual({ n: 2 })
     expect(db.prepare("SELECT status, token_hash FROM agent WHERE id = 'a1'").get()).toEqual({
@@ -67,6 +67,22 @@ describe('Store', () => {
     ])
     expect(db.prepare("SELECT author FROM message WHERE seq = 1 AND content_json LIKE '%userMessage%'").get()).toEqual({ author: 'me' })
     db.close()
+    await dir.remove()
+  })
+
+  it("keeps where each agent runs and a main agent's session branch", async () => {
+    const dir = await tempDir('store sessions')
+    const path = join(dir.path, 'husshuss.db')
+    const store = Store.open(path)
+    const sessionBranch = { base: 'main', branch: 'husshuss/session-abc', worktree: '/trees/repo/session-abc' }
+    store.addAgent({ ...agent('lead', '/trees/repo/session-abc/app'), project: dir.path, sessionBranch, readOnly: true })
+    store.addAgent({ ...agent('kid', '/trees/repo/session-abc/app'), parentID: 'lead' })
+    store.close()
+
+    const [lead, kid] = Store.open(path).agents()
+    expect(lead).toMatchObject({ workingDirectory: '/trees/repo/session-abc/app', project: dir.path, sessionBranch, readOnly: true })
+    expect(kid).toMatchObject({ workingDirectory: '/trees/repo/session-abc/app', project: dir.path, readOnly: false })
+    expect(kid!.sessionBranch).toBeUndefined() // the session's branch belongs to its main agent
     await dir.remove()
   })
 

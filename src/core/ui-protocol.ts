@@ -14,6 +14,8 @@ export interface AgentInfo {
   parent?: string
   /** Set when the agent runs in tmux: the command that opens its window in a terminal. The raw terminal view needs it too. */
   attachCommand?: string
+  /** A main agent's session branch, which `mergeSession` merges into your checkout. */
+  sessionBranch?: string
 }
 
 /** One agent event with the status `AgentStatusTracker` derived after it. */
@@ -34,6 +36,8 @@ export type UiCall =
   | { type: 'stop'; agent: string }
   /** Starts a new process for an ended agent's stored session, with the same id and history. Resolves with its AgentInfo. */
   | { type: 'resume'; agent: string }
+  /** Merges a main agent's session branch into what is checked out in its project folder. Resolves with what happened, as a sentence. */
+  | { type: 'mergeSession'; agent: string }
   /** Pushes the agent's `backlog`, then each later `entry`, to this connection. */
   | { type: 'watch'; agent: string }
   /** Streams the agent's tmux pane to this connection as `terminal` pushes, starting with the screen as it is. */

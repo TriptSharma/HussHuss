@@ -22,6 +22,8 @@ export interface HussHussAPI {
   stop(agent: string): Promise<void>
   /** Starts an ended agent again from its stored session. */
   resume(agent: string): Promise<AgentInfo>
+  /** Merges the main agent's session branch into your checkout; resolves with what happened. */
+  mergeSession(agent: string): Promise<string>
   /** Shows the agent's tmux pane: `listener` gets the screen as it is, then every byte the pane prints. Resolves with the close function. */
   openTerminal(agent: string, cols: number, rows: number, listener: (data: Uint8Array) => void): Promise<() => void>
   terminalInput(agent: string, data: string): void

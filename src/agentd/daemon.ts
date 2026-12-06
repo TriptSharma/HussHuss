@@ -20,7 +20,8 @@ import type { ControlCall, ControlReply } from '../core/control-protocol'
 import { PaneView } from '../core/tmux/pane-view'
 import { TmuxServer } from '../core/tmux/server'
 import type { AgentInfo, Entry, UiPush, UiRequest } from '../core/ui-protocol'
-import type { Store, StoredAgent } from './store'
+import type { SessionBranchRow, Store, StoredAgent } from './store'
+import type { WorktreeManager } from './worktrees'
 
 interface Agent {
   info: AgentInfo
@@ -42,7 +43,22 @@ interface Agent {
   /** Sub-agent results that came in mid-turn, by sub-agent id: sent as one message when the turn ends,
    *  unless `wait_for_agent` picks them up first. */
   unread: Map<string, string>
+  /** A main agent's project folder (yours) and session branch, which "Merge session branch" merges there. */
+  project?: string
+  sessionBranch?: SessionBranchRow
 }
+
+/**
+ * The main agent's role. Without it, Codex reads its read-only sandbox as "no changes at all" and
+ * won't delegate them. shortcut: the minimum for T23; T34 writes the full coordinator instructions.
+ */
+const COORDINATOR = [
+  'You are the main agent in HussHuss. You coordinate: you can read this project but not change it, on purpose.',
+  'When files need to change, or a command needs to write, start a sub-agent with the husshuss spawn_agent tool and give it the task. Sub-agents can write.',
+  "Their changes go to this session's branch, which the user merges into their own checkout with Merge session branch.",
+  'Delegating is how changes are meant to be made here, not a way around your sandbox. Use wait_for_agent to get a sub-agent\'s result.',
+].join(' ')
+const instructionsFor = (readOnly: boolean, parent?: Agent) => (readOnly && !parent ? COORDINATOR : undefined)
 
 /** readline repeats its socket's errors and throws if nobody listens; the socket's own handlers act on them. */
 const lineReader = (socket: Socket) => createInterface({ input: socket }).on('error', () => undefined)
@@ -74,6 +90,8 @@ export interface AgentdOptions {
   tmux?: TmuxServer
   /** The runner socket the adapters use, for reattaching agents after a restart. */
   hub?: RunnerHub
+  /** Gives each session its own branch; without it, main agents run in the project folder. */
+  worktrees?: WorktreeManager
 }
 
 /** agentd's core: owns the agents and serves the UI protocol (DESIGN.md §3.1). */
@@ -92,6 +110,7 @@ export class Agentd {
   private readonly store: Store
   private readonly tmux?: TmuxServer
   private readonly hub?: RunnerHub
+  private readonly worktrees?: WorktreeManager
 
   constructor(options: AgentdOptions) {
     this.adapters = options.adapters
@@ -100,6 +119,7 @@ export class Agentd {
     this.store = options.store
     this.tmux = options.tmux
     this.hub = options.hub
+    this.worktrees = options.worktrees
   }
 
   /**
@@ -141,6 +161,7 @@ export class Agentd {
     const parent = stored.parentID ? this.agents.get(stored.parentID) : undefined
     const capabilities = [...(this.adapters[stored.kind]?.capabilities ?? [])]
     const info: AgentInfo = { id: stored.id, name: stored.name, kind: stored.kind, workingDirectory: stored.workingDirectory, status: stored.status, capabilities, parent: parent?.info.id }
+    if (stored.sessionBranch) info.sessionBranch = stored.sessionBranch.branch
     const agent: Agent = {
       info,
       session: endedSession(stored.sessionRef),
@@ -151,6 +172,8 @@ export class Agentd {
       turnText: new Map(),
       waiters: new Set(),
       unread: new Map(stored.unread),
+      project: stored.project,
+      sessionBranch: stored.sessionBranch,
     }
     for (const { event } of this.store.entries(stored.id)) {
       tracker.apply(event)
@@ -173,7 +196,7 @@ export class Agentd {
     try {
       const token = randomBytes(16).toString('hex')
       const history = this.store.entries(info.id).map(({ event }) => event)
-      const config = { agentID: info.id, name: info.name, workingDirectory: info.workingDirectory, readOnly: agent.readOnly, agentToken: token, history }
+      const config = { agentID: info.id, name: info.name, workingDirectory: info.workingDirectory, readOnly: agent.readOnly, instructions: instructionsFor(agent.readOnly, agent.parent), agentToken: token, history }
       const session = await adapter.resume(agent.session.ref, config)
       const window = await this.windowOf(info.id)
       this.store.resumed(info.id, { tmuxWindow: window, sessionRef: session.ref, token })
@@ -294,7 +317,7 @@ export class Agentd {
         const name = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : `${caller.info.name}-${siblings + 1}`
         const kind = (args.agent_type ?? caller.info.kind) as AgentKind
         if (!this.adapters[kind]) throw new Error(`agent_type must be one of: ${this.kinds().join(', ')}`)
-        // shortcut: sub-agents share the parent's folder until worktrees (T22) give each writer its own.
+        // shortcut: sub-agents share the parent's folder (the session worktree) until T24 gives each writer its own.
         const child = await this.launch(kind, name, caller.info.workingDirectory, false, caller)
         await this.agent(child.id).session.send({ text: task, author: 'parent' })
         return `Started sub-agent "${name}" with agent_id ${child.id}. Its result comes back when it finishes: call wait_for_agent, or it is sent to you as a message.`
@@ -355,6 +378,11 @@ export class Agentd {
         return this.agent(request.agent).session.stop()
       case 'resume':
         return this.resume(this.agent(request.agent))
+      case 'mergeSession': {
+        const { project, sessionBranch, info } = this.agent(request.agent)
+        if (!project || !sessionBranch || !this.worktrees) throw new AgentError('notSupported', `${info.name} has no session branch`)
+        return this.worktrees.mergeSession(project, sessionBranch.branch, sessionBranch.worktree)
+      }
       case 'watch': {
         const agent = this.agent(request.agent)
         agent.watchers.add(connection)
@@ -399,17 +427,26 @@ export class Agentd {
     return agent
   }
 
-  private async launch(kind: AgentKind, name: string, workingDirectory: string, readOnly: boolean, parent?: Agent): Promise<AgentInfo> {
+  /** Starts an agent in `folder`. A main agent (no parent) in a git repository gets a session branch and runs in its worktree (T23). */
+  private async launch(kind: AgentKind, name: string, folder: string, readOnly: boolean, parent?: Agent): Promise<AgentInfo> {
     const adapter = this.adapters[kind]
     if (!adapter) throw new AgentError('launchFailed', `${kind} is not available`)
     const id = randomUUID()
     const token = randomBytes(16).toString('hex')
-    const session = await adapter.launch({ agentID: id, name, workingDirectory, readOnly, agentToken: token })
+    const branch = parent ? undefined : await this.worktrees?.startSession(folder, id)
+    const workingDirectory = branch?.directory ?? folder
+    const session = await adapter.launch({ agentID: id, name, workingDirectory, readOnly, instructions: instructionsFor(readOnly, parent), agentToken: token }).catch(async (error: unknown) => {
+      if (branch) await this.worktrees!.remove(branch, { discard: true }).catch(() => undefined) // new and empty
+      throw error
+    })
     const window = await this.windowOf(id)
     const info: AgentInfo = { id, name, kind, workingDirectory, status: 'idle', capabilities: [...adapter.capabilities], parent: parent?.info.id }
     if (window) info.attachCommand = this.attachCommand(window)
-    this.store.addAgent({ id, kind, name, workingDirectory, readOnly, tmuxWindow: window, sessionRef: session.ref, token, parentID: parent?.info.id })
-    const agent: Agent = { info, session, readOnly, watchers: new Set(), answers: new Map(), window, parent, turnText: new Map(), waiters: new Set(), unread: new Map() }
+    const sessionBranch = branch && { base: branch.baseBranch, branch: branch.branch, worktree: branch.path }
+    if (sessionBranch) info.sessionBranch = sessionBranch.branch
+    const project = parent ? undefined : folder
+    this.store.addAgent({ id, kind, name, workingDirectory, project, sessionBranch, readOnly, tmuxWindow: window, sessionRef: session.ref, token, parentID: parent?.info.id })
+    const agent: Agent = { info, session, readOnly, watchers: new Set(), answers: new Map(), window, parent, turnText: new Map(), waiters: new Set(), unread: new Map(), project, sessionBranch }
     this.agents.set(id, agent)
     this.byToken.set(hash(token), agent)
     this.broadcastAgents()

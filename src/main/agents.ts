@@ -106,7 +106,8 @@ export function serveAgents(): void {
     const picked = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)
     const folder = picked.filePaths[0]
     if (picked.canceled || !folder) return undefined
-    return call({ type: 'launch', kind: kind as AgentKind, name: basename(folder), workingDirectory: folder })
+    // The main agent coordinates and reads; its sub-agents do the writing (DESIGN.md §6).
+    return call({ type: 'launch', kind: kind as AgentKind, name: basename(folder), workingDirectory: folder, readOnly: true })
   })
   ipcMain.handle('agent:watch', async (_event, agent: unknown) => {
     await call({ type: 'watch', agent: String(agent) })
@@ -122,6 +123,7 @@ export function serveAgents(): void {
   ipcMain.handle('agent:interrupt', (_event, agent: unknown) => call({ type: 'interrupt', agent: String(agent) }))
   ipcMain.handle('agent:stop', (_event, agent: unknown) => call({ type: 'stop', agent: String(agent) }))
   ipcMain.handle('agent:resume', (_event, agent: unknown) => call({ type: 'resume', agent: String(agent) }))
+  ipcMain.handle('agent:mergeSession', (_event, agent: unknown) => call({ type: 'mergeSession', agent: String(agent) }))
   ipcMain.handle('terminal:open', async (_event, agent: unknown, cols: unknown, rows: unknown) => {
     const size = { cols: Number(cols), rows: Number(rows) }
     await call({ type: 'openTerminal', agent: String(agent), ...size })

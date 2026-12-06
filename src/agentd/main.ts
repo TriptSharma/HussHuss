@@ -10,6 +10,7 @@ import { Tmux, locateTmux } from '../core/tmux/tmux'
 import { uiSocketPath } from '../core/paths'
 import { Agentd } from './daemon'
 import { Store } from './store'
+import { WorktreeManager } from './worktrees'
 
 // agentd: the background helper that owns the agents (DESIGN.md §3.1). Runs as a plain Node script on
 // Electron's own Node (ELECTRON_RUN_AS_NODE=1). Usage: agentd [--tmux-config <path>] [--socket <path>]
@@ -41,6 +42,7 @@ const agentd = new Agentd({
   store,
   tmux,
   hub,
+  worktrees: new WorktreeManager(join(dirname(socket), 'worktrees')),
 })
 
 agentd

@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { APP_NAME } from '../core/identity'
 import { cleanEnvironment } from '../core/tmux/tmux'
 
@@ -15,6 +15,14 @@ export interface Worktree {
   branch: string
   /** The commit the branch started from: the parent's HEAD after its work-in-progress commit. */
   base: string
+}
+
+/** A main agent's session branch: where its sub-agents' work collects until you merge it. */
+export interface SessionBranch extends Worktree {
+  /** The branch checked out in your folder when the session started, or `HEAD` when none was. */
+  baseBranch: string
+  /** Your folder's place in the worktree: where the main agent runs. */
+  directory: string
 }
 
 export class GitError extends Error {
@@ -54,15 +62,64 @@ export class WorktreeManager {
   async create(from: string, agentName: string, agentID: string): Promise<Worktree> {
     const repo = await mainCheckout(from)
     return this.serial(repo, async () => {
-      await commitWorkInProgress(from, agentName)
-      const base = await git(from, ['rev-parse', 'HEAD'])
-      const leaf = `${branchSlug(agentName)}-${agentID.replaceAll('-', '').slice(0, 8)}`
-      const branch = `${APP_NAME.toLowerCase()}/${leaf}`
-      const path = join(this.root, basename(repo), leaf)
-      await mkdir(join(this.root, basename(repo)), { recursive: true })
-      await git(repo, ['worktree', 'add', '-b', branch, path, base])
-      return { repo, path, branch, base }
+      await commitWorkInProgress(from, `${APP_NAME}: work in progress before starting ${agentName}`)
+      return this.add(repo, from, agentName, agentID)
     })
+  }
+
+  /**
+   * The session branch for a main agent started in `folder` (DESIGN.md §6): a branch and worktree from
+   * the commit checked out there. Nothing is committed in `folder`, since that's your own checkout.
+   * Undefined when the folder isn't in a git repository with at least one commit.
+   */
+  async startSession(folder: string, agentID: string): Promise<SessionBranch | undefined> {
+    const prefix = await git(folder, ['rev-parse', '--show-prefix']).catch(() => undefined)
+    if (prefix === undefined || !(await hasCommit(folder))) return undefined
+    const baseBranch = await git(folder, ['symbolic-ref', '--short', '-q', 'HEAD']).catch(() => 'HEAD') // detached
+    const repo = await mainCheckout(folder)
+    const worktree = await this.serial(repo, () => this.add(repo, folder, 'session', agentID))
+    const directory = resolve(worktree.path, prefix) // the folder's place in the repository; resolve drops git's trailing slash
+    await mkdir(directory, { recursive: true }) // missing when nothing in it is committed
+    return { ...worktree, baseBranch, directory }
+  }
+
+  /**
+   * Merges a session branch into whatever is checked out in `folder` (your checkout), after committing
+   * any work in progress in the session's worktree. On a conflict the merge is undone, so your
+   * checkout is as it was, and the error names the files.
+   */
+  async mergeSession(folder: string, branch: string, worktree: string): Promise<string> {
+    const repo = await mainCheckout(folder)
+    return this.serial(repo, async () => {
+      const added = existsSync(worktree) ? await commitWorkInProgress(worktree, `${APP_NAME}: work in progress before merging ${branch}`) : []
+      const target = await git(folder, ['symbolic-ref', '--short', '-q', 'HEAD']).catch(() => {
+        throw new GitError(['merge', branch], `${folder} has no branch checked out; check out the branch to merge into`)
+      })
+      const count = Number(await git(folder, ['rev-list', '--count', `HEAD..${branch}`]))
+      if (count === 0) return `${target} already has everything on ${branch}.`
+      try {
+        await git(folder, ['merge', '--no-ff', '--no-edit', '-m', `${APP_NAME}: merge ${branch}`, branch])
+      } catch (error) {
+        const conflicts = await git(folder, ['diff', '--name-only', '--diff-filter=U'])
+        if (await hasRef(folder, 'MERGE_HEAD')) await git(folder, ['merge', '--abort']) // your checkout goes back as it was
+        if (!conflicts) throw error // git refused, e.g. your uncommitted changes would be overwritten
+        throw new GitError(['merge', branch], `merging ${branch} into ${target} conflicts in:\n${conflicts}\nNothing was changed. To merge it by hand: git merge ${branch}`)
+      }
+      const merged = `Merged ${count} commit${count === 1 ? '' : 's'} from ${branch} into ${target}.`
+      // Named, so a stray build file or secret that .gitignore misses doesn't slip in unnoticed.
+      return added.length ? `${merged} Uncommitted work in the session was committed first, with these new files: ${added.join(', ')}` : merged
+    })
+  }
+
+  /** A new branch and worktree from `from`'s HEAD. */
+  private async add(repo: string, from: string, name: string, agentID: string): Promise<Worktree> {
+    const base = await git(from, ['rev-parse', 'HEAD'])
+    const leaf = `${branchSlug(name)}-${agentID.replaceAll('-', '').slice(0, 8)}`
+    const branch = `${APP_NAME.toLowerCase()}/${leaf}`
+    const path = join(this.root, basename(repo), leaf)
+    await mkdir(join(this.root, basename(repo)), { recursive: true })
+    await git(repo, ['worktree', 'add', '-b', branch, path, base])
+    return { repo, path, branch, base }
   }
 
   /**
@@ -98,16 +155,28 @@ async function mainCheckout(dir: string): Promise<string> {
   return list.split('\n', 1)[0]!.slice('worktree '.length) // the main checkout comes first
 }
 
-/** Commits everything uncommitted in `dir`. In a repository with no commits yet, it makes the first one. */
-async function commitWorkInProgress(dir: string, agentName: string): Promise<void> {
-  const unborn = await git(dir, ['rev-parse', '--verify', '--quiet', 'HEAD']).then(
-    () => false,
+const hasRef = (dir: string, ref: string): Promise<boolean> =>
+  git(dir, ['rev-parse', '--verify', '--quiet', ref]).then(
     () => true,
+    () => false,
   )
-  if (!unborn && !(await git(dir, ['status', '--porcelain']))) return
+const hasCommit = (dir: string) => hasRef(dir, 'HEAD')
+
+/**
+ * Commits everything uncommitted in `dir`, and resolves with the new (untracked) files and folders it
+ * added. In a repository with no commits yet, it makes the first one.
+ */
+async function commitWorkInProgress(dir: string, message: string): Promise<string[]> {
+  const unborn = !(await hasCommit(dir))
+  const status = await git(dir, ['status', '--porcelain'])
+  if (!unborn && !status) return []
   await git(dir, ['add', '--all'])
   // --no-verify: a checkpoint, not the agent's own commit, so the project's hooks don't get a say.
-  await git(dir, ['commit', '--allow-empty', '--no-verify', '-m', `${APP_NAME}: work in progress before starting ${agentName}`])
+  await git(dir, ['commit', '--allow-empty', '--no-verify', '-m', message])
+  return status
+    .split('\n')
+    .filter((line) => line.startsWith('?? '))
+    .map((line) => line.slice(3))
 }
 
 /** Whether `branch` is fully merged into `into`. */
