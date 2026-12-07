@@ -15,7 +15,7 @@ A Mac app (Electron, React and TypeScript) for running Claude Code and Codex age
 | Platform | Electron 45 with React and TypeScript, macOS only. xterm.js for the terminal, SQLite for storage. Switched from Swift on 2026-12-03 (§2.1). |
 | Project | One npm project. `src/core` is shared by every process; `src/main` is the window process, `src/renderer` the React UI, and `src/agentd`, `src/runner` and `src/mcp` the helpers. electron-vite builds them and electron-builder packages HussHuss.app (§3.5). |
 | Agents | Claude Code and Codex from v1, both behind one common agent interface. |
-| Process host | Each agent runs in its own window on a dedicated tmux server (`tmux -L <app-name>`, own config via `-f`). Agents keep running when the app quits. |
+| Process host | Each agent runs in its own window on a dedicated tmux server (`tmux -L <app-name>`, own config via `-f`). Agents keep running when the app quits. The in-app Terminal and each Copy Attach Command terminal get their own session grouped with `agents`, removed when they detach, so each follows its own agent (T45). |
 | Background helper | `agentd` (the final name follows the app name) owns tmux, the store, the worktrees and the control socket. The app window is only a client, so agents keep full function while it's closed. |
 | Main agent | Coordinator only. Read-only, never edits files. Keeps the task list. |
 | Hierarchy | Any agent can start sub-agents. Max depth 3 below the main agent, and max 8 sub-agents working at once across the app (mid-turn, or not yet through their first turn). You can message any sub-agent directly. |

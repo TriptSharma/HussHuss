@@ -89,7 +89,7 @@ describe('Agentd', () => {
     await expect(client.call({ type: 'openTerminal', agent: plain.id, cols: 80, rows: 24 })).rejects.toMatchObject({ code: 'notSupported' })
 
     const { id: agent, attachCommand } = (await client.call({ type: 'launch', kind: 'fake', name: 'boxed', workingDirectory: dir.path })) as AgentInfo
-    expect(attachCommand).toMatch(/ -L husshuss-test-\w+ attach -t agents:@\d+$/)
+    expect(attachCommand).toMatch(/ -L husshuss-test-\w+ new-session -t agents \\; set destroy-unattached on \\; select-window -t @\d+$/)
     await client.call({ type: 'openTerminal', agent, cols: 80, rows: 24 })
     expect(screen).toContain('\x1b[2J') // the snapshot clears the screen first
     await client.call({ type: 'terminalInput', agent, data: 'ping\r' })
@@ -97,6 +97,24 @@ describe('Agentd', () => {
     await client.call({ type: 'resizeTerminal', agent, cols: 70, rows: 20 })
     await client.call({ type: 'closeTerminal', agent })
     await waitUntil('view session gone', async () => (await tmux.tmux.run(['list-sessions', '-F', '#S'])) === 'agents\n')
+
+    // Two terminals attached with the copied commands each keep their own agent while the other switches (T45).
+    const other = (await client.call({ type: 'launch', kind: 'fake', name: 'other', workingDirectory: dir.path })) as AgentInfo
+    const terminals = new Tmux('/dev/null', `husshuss-test-terminals-${randomUUID().slice(0, 8)}`)
+    for (const [name, command] of [['a', attachCommand!], ['b', other.attachCommand!]]) await terminals.run(['new-session', '-d', '-s', name!, '-x', '80', '-y', '24', `unset TMUX; ${command}`])
+    const showing = async (terminal: string) => {
+      const tty = (await terminals.run(['display', '-p', '-t', terminal, '#{pane_tty}'])).trim()
+      const clients = await tmux.tmux.run(['list-clients', '-F', '#{client_tty} #{window_id}'])
+      return clients.split('\n').find((line) => line.startsWith(`${tty} `))?.split(' ')[1]
+    }
+    const [windowA, windowB] = [attachCommand!, other.attachCommand!].map((command) => command.split(' ').at(-1))
+    await waitUntil('both attached', async () => (await showing('a')) === windowA && (await showing('b')) === windowB)
+    await terminals.run(['send-keys', '-t', 'a', 'C-b', 'n']) // terminal a goes to the next window
+    await waitUntil('a switched', async () => (await showing('a')) !== windowA)
+    expect(await showing('b')).toBe(windowB)
+    for (const terminal of ['a', 'b']) await terminals.run(['send-keys', '-t', terminal, 'C-b', 'd'])
+    // Detached: their sessions are gone, and so is the terminals' own server, its last session ended.
+    await waitUntil('attach sessions gone', async () => (await tmux.tmux.run(['list-sessions', '-F', '#S'])) === 'agents\n')
 
     await agentd.stopAll()
     await agentd.close()

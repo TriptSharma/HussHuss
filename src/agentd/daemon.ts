@@ -414,8 +414,9 @@ export class Agentd {
     return this.tmux && (await this.tmux.windows()).find((w) => w.agentID === agentID)?.id
   }
 
+  /** Each terminal gets its own session grouped with the agents' (like the in-app view), gone when it detaches, so switching windows there moves no other terminal (T45). */
   private attachCommand(window: string): string {
-    return `${this.tmux!.tmux.executable} -L ${this.tmux!.tmux.socket} attach -t ${TmuxServer.session}:${window}`
+    return `${this.tmux!.tmux.executable} -L ${this.tmux!.tmux.socket} new-session -t ${TmuxServer.session} \\; set destroy-unattached on \\; select-window -t ${window}`
   }
 
   /** Held sub-agent results survive agentd restarting. */
