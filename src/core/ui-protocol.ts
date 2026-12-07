@@ -72,8 +72,11 @@ export type UiCall =
   | { type: 'stop'; agent: string }
   /** Starts a new process for an ended agent's stored session, with the same id and history. Resolves with its AgentInfo. */
   | { type: 'resume'; agent: string }
-  /** Starts a new chat holding the agent's conversation up to and including its message `message`. Resolves with the new chat's AgentInfo. */
-  | { type: 'fork'; agent: string; message: string }
+  /**
+   * Starts a new chat holding the agent's conversation up to and including its message `message`, then sends it
+   * `text` if given: an edited message of yours (T31). Without `message` the new chat starts empty, for editing your first message. Resolves with its AgentInfo.
+   */
+  | { type: 'fork'; agent: string; message?: string; text?: string }
   /** Merges a main agent's session branch into what is checked out in its project folder. Resolves with what happened, as a sentence. */
   | { type: 'mergeSession'; agent: string }
   /** The settings of the agent's project. Resolves with its `ProjectSettings`. */

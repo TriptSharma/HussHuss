@@ -463,7 +463,7 @@ export class Agentd {
       case 'resume':
         return this.resume(this.agent(request.agent))
       case 'fork':
-        return this.fork(this.agent(request.agent), request.message)
+        return this.fork(this.agent(request.agent), request.message, request.text)
       case 'mergeSession': {
         const { project, sessionBranch, info } = this.agent(request.agent)
         if (!project || !sessionBranch || !this.worktrees) throw new AgentError('notSupported', `${info.name} has no session branch`)
@@ -581,24 +581,28 @@ export class Agentd {
 
   /**
    * A new chat holding the agent's conversation up to and including its message `message` (T30), cut by
-   * the adapter. The fork keeps the original's role and place in the tree. It runs in the same folder,
-   * with no branch of its own: a forked main agent shares the session branch.
+   * the adapter, then sent `text`: your edited message (T31). Without `message` it starts a new session, for
+   * your first message. The fork keeps the original's role and place in the tree. It runs in the same
+   * folder, with no branch of its own: a forked main agent shares the session branch.
    */
-  private async fork(original: Agent, message: string): Promise<AgentInfo> {
+  private async fork(original: Agent, message?: string, text?: string): Promise<AgentInfo> {
     const { kind, name: from, workingDirectory } = original.info
     const adapter = this.adapters[kind]
     if (!adapter) throw new AgentError('launchFailed', `${kind} is not available`)
-    if (!canFork(adapter.capabilities)) throw new AgentError('notSupported', `${from} can't be forked`)
-    const entries = cut(this.store.entries(original.info.id), message)
+    if (message === undefined && !text?.trim()) throw new Error('Give a message to fork at, or the text to start with')
+    if (message !== undefined && !canFork(adapter.capabilities)) throw new AgentError('notSupported', `${from} can't be forked`)
+    const entries = message === undefined ? [] : cut(this.store.entries(original.info.id), message)
     const { readOnly, parent, project, sessionBranch } = original
     const id = randomUUID()
     const token = randomBytes(16).toString('hex')
     const name = `${from} (fork)`
     const instructions = instructionsFor(readOnly, parent, original.worktree)
     const config = { agentID: id, name, workingDirectory, readOnly, instructions, agentToken: token, history: entries.map(({ event }) => event) }
-    const session = await adapter.fork(original.session.ref, message, config)
+    const session = message === undefined ? await adapter.launch(config) : await adapter.fork(original.session.ref, message, config)
     const row = { id, kind, name, workingDirectory, project, sessionBranch, readOnly, token, parentID: parent?.info.id, fork: { agent: original.info.id, message, entries } }
-    return this.register(row, session, adapter, parent)
+    const info = await this.register(row, session, adapter, parent)
+    if (text?.trim()) await session.send({ text, author: 'user' })
+    return info
   }
 
   /** Records a new agent and follows its session. */

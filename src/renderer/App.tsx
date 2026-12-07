@@ -88,8 +88,11 @@ export function App() {
   )
 }
 
+type TextItem = Extract<Item, { kind: 'text' }>
+
 /** Why an agent message can't be forked from, if it can't. */
-function forkBlocked(agent: AgentInfo, item: Extract<Item, { kind: 'text' }>): string | undefined {
+function forkBlocked(agent: AgentInfo, item: TextItem): string | undefined {
+  if (item.open) return 'Still being written'
   if (agent.capabilities.includes('forkAtAnyMessage')) return undefined
   if (!agent.capabilities.includes('forkAtTurnEnd')) return `${KIND_LABEL[agent.kind]} can't fork`
   return item.endsTurn ? undefined : `${KIND_LABEL[agent.kind]} forks only from the last message of a finished turn`
@@ -107,11 +110,11 @@ function AgentChat({ agent, select }: { agent: AgentInfo; select: (agent: string
   const [discarding, setDiscarding] = useState(false)
   const forking = useRef(false)
   const fork = useCallback(
-    (message: string) => {
+    (message?: string, text?: string) => {
       if (forking.current) return
       forking.current = true
       window.husshuss
-        .fork(agent.id, message)
+        .fork(agent.id, message, text)
         .then(
           (info) => select(info.id),
           (error: unknown) => dispatch({ error: error instanceof Error ? error.message : String(error) }),
@@ -176,9 +179,16 @@ function AgentChat({ agent, select }: { agent: AgentInfo; select: (agent: string
         >
           <div className="column">
             {items.length === 0 && <p className="muted">{agent.kind === 'fake' ? 'Try “reply hi”, “slow”, “tool”, “permission”, “question” or “plan”.' : `Working in ${agent.workingDirectory}`}</p>}
-            {items.map((item) => (
-              <ChatItem key={item.key} item={item} {...(item.kind === 'text' && !item.open && { fork, forkBlocked: forkBlocked(agent, item) })} />
-            ))}
+            {(() => {
+              // Your message is edited in a fork cut at the agent message before it, or in an empty chat for your first.
+              let before: TextItem | undefined
+              return items.map((item) => {
+                if (item.kind === 'user') return <ChatItem key={item.key} item={item} fork={fork} forkAt={before?.key} forkBlocked={before && forkBlocked(agent, before)} />
+                if (item.kind !== 'text') return <ChatItem key={item.key} item={item} />
+                before = item
+                return <ChatItem key={item.key} item={item} {...(!item.open && { fork, forkAt: item.key, forkBlocked: forkBlocked(agent, item) })} />
+              })
+            })()}
           </div>
         </div>
       )}

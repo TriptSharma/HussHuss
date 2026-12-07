@@ -143,7 +143,9 @@ export function serveAgents(): void {
   ipcMain.handle('agent:interrupt', (_event, agent: unknown) => call({ type: 'interrupt', agent: String(agent) }))
   ipcMain.handle('agent:stop', (_event, agent: unknown) => call({ type: 'stop', agent: String(agent) }))
   ipcMain.handle('agent:resume', (_event, agent: unknown) => call({ type: 'resume', agent: String(agent) }))
-  ipcMain.handle('agent:fork', (_event, agent: unknown, message: unknown) => call({ type: 'fork', agent: String(agent), message: String(message) }))
+  ipcMain.handle('agent:fork', (_event, agent: unknown, message: unknown, text: unknown) =>
+    call({ type: 'fork', agent: String(agent), message: message == null ? undefined : String(message), text: text == null ? undefined : String(text) }),
+  )
   ipcMain.handle('agent:mergeSession', (_event, agent: unknown) => call({ type: 'mergeSession', agent: String(agent) }))
   ipcMain.handle('agent:projectSettings', (_event, agent: unknown) => call({ type: 'projectSettings', agent: String(agent) }))
   ipcMain.handle('agent:setProjectSettings', (_event, agent: unknown, script: unknown, review: unknown) =>

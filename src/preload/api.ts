@@ -22,8 +22,8 @@ export interface HussHussAPI {
   stop(agent: string): Promise<void>
   /** Starts an ended agent again from its stored session. */
   resume(agent: string): Promise<AgentInfo>
-  /** A new chat holding the agent's conversation up to and including its message `message`. */
-  fork(agent: string, message: string): Promise<AgentInfo>
+  /** A new chat holding the agent's conversation up to and including its message `message`, sent `text` if given (an edited message). Without `message` it starts empty. */
+  fork(agent: string, message?: string, text?: string): Promise<AgentInfo>
   /** Merges the main agent's session branch into your checkout; resolves with what happened. */
   mergeSession(agent: string): Promise<string>
   /** The settings of the agent's project: its setup script, and whether every merge waits for your review. */

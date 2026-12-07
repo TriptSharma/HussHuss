@@ -150,7 +150,7 @@ describe('Agentd', () => {
     await dir.remove()
   })
 
-  it('forks a chat at one of its messages into a new chat with the conversation up to there (T30)', async () => {
+  it('forks a chat at one of its messages, or before one of yours with it edited (T30, T31)', async () => {
     const dir = await tempDir('agentd fork')
     const store = Store.open(join(dir.path, 'husshuss.db'))
     const agentd = new Agentd({ adapters: { fake: new FakeAgentAdapter() }, stamp: 's', onQuit: () => undefined, store })
@@ -187,12 +187,41 @@ describe('Agentd', () => {
     expect(reply).not.toContain('pear')
     expect(turns(lead)).toBe(2) // the original is untouched
 
+    // Editing your second message (T31): forked at the reply before it, with the edited text sent. Read from the
+    // store, since the edited message goes out before anyone watches the new chat.
+    const finished = (agent: string) => store.entries(agent).filter((e) => e.event.type === 'turnFinished').length
+    const recall = async (agent: string) => {
+      const before = finished(agent)
+      await client.call({ type: 'send', agent, text: 'recall' })
+      await waitUntil('recall', () => finished(agent) === before + 1)
+      const all = store.entries(agent)
+      return all.slice(all.findLastIndex((e) => e.event.type === 'userMessage')).filter((e) => e.event.type === 'textDelta').map((e) => (e.event as { text: string }).text).join('')
+    }
+    const edited = (await client.call({ type: 'fork', agent: lead, message, text: 'remember plum' })) as AgentInfo
+    await waitUntil('edited message answered', () => finished(edited.id) === 2)
+    const editedHistory = store.entries(edited.id)
+    expect(editedHistory.slice(0, firstTurn.length)).toEqual(firstTurn)
+    expect(editedHistory[firstTurn.length]!.event).toEqual({ type: 'userMessage', message: { text: 'remember plum', author: 'user' } })
+    const words = await recall(edited.id)
+    expect(words).toContain('apple')
+    expect(words).toContain('plum')
+    expect(words).not.toContain('pear')
+    // Editing your first message: an empty chat, sent the edited text.
+    await expect(client.call({ type: 'fork', agent: lead })).rejects.toThrow('Give a message to fork at, or the text to start with')
+    const fresh = (await client.call({ type: 'fork', agent: lead, text: 'remember kiwi' })) as AgentInfo
+    await waitUntil('first message answered', () => finished(fresh.id) === 1)
+    expect(store.entries(fresh.id)[0]!.event).toEqual({ type: 'userMessage', message: { text: 'remember kiwi', author: 'user' } })
+    const fresher = await recall(fresh.id)
+    expect(fresher).toContain('kiwi')
+    expect(fresher).not.toContain('apple')
+
     await agentd.stopAll()
     await agentd.close()
     client.close()
     const db = new DatabaseSync(join(dir.path, 'husshuss.db'))
     const row = db.prepare('SELECT f.forked_at_message_id AS at, o.agent_id AS original FROM conversation f JOIN conversation o ON o.id = f.forked_from_conversation_id WHERE f.agent_id = ?').get(fork.id)
     expect(row).toEqual({ at: message, original: lead })
+    expect(db.prepare('SELECT forked_at_message_id AS at FROM conversation WHERE agent_id = ?').get(fresh.id)).toEqual({ at: null })
     db.close()
     store.close()
     await dir.remove()

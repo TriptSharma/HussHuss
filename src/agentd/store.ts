@@ -142,8 +142,8 @@ export interface NewAgent {
   token: string
   /** Set for a sub-agent: it joins its parent's session, one level deeper. */
   parentID?: string
-  /** For a fork (T30): the agent it was forked from, the message it was cut at, and the entries it starts with. */
-  fork?: { agent: string; message: string; entries: Entry[] }
+  /** For a fork (T30): the agent it was forked from, the message it was cut at (none before the first), and the entries it starts with. */
+  fork?: { agent: string; message?: string; entries: Entry[] }
 }
 
 export interface WorktreeRow {

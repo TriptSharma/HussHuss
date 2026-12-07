@@ -78,7 +78,7 @@ These spikes are throwaway scripts, not app code.
 ## M6: Forking
 
 - [x] **T30** Fork from any message: a new conversation, the context cut through the adapter's `fork`, and its own tmux window. The action is disabled when the agent can't do it. _Needs: T06, T11, T19_ _Done 2026-12-06: Fork from here on an agent message starts "<name> (fork)" with the conversation up to that message, cut by the adapter, in its own tmux window; it keeps the original's role and parent. Codex's button is off except on a finished turn's last message. The store links the fork's conversation to the original's at that message. Until T32 a fork works in the original's folder. Checked with real Claude Code and Codex. Report: `reports/T30.md`. Commit 7649a06._
-- [ ] **T31** Edit one of my messages before forking from it. _Needs: T30_
+- [x] **T31** Edit one of my messages before forking from it. _Needs: T30_ _Done 2026-12-06: Edit and fork on your message opens it in an editor; Fork with this message starts a chat forked at the agent message before it and sends the edited text. Your first message starts an empty chat instead. For Codex it's off unless the message before yours ended a finished turn. Checked with real Claude Code and Codex. Report: `reports/T31.md`._
 - [ ] **T32** Forks follow the worktree rules: a forked worker gets a new worktree, and a forked main agent gets a new session branch. Lineage shows in the sidebar, with a "Forked from" link at the top of the fork. _Needs: T23, T30_
 
 ## M7: Sub-agents and coordination

@@ -1,24 +1,23 @@
 import { type ComponentProps, memo, useRef, useState } from 'react'
 import Markdown, { type Components, type ExtraProps } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import type { FileDiff } from '../core/agent/interface'
+import type { FileDiff, OutgoingMessage } from '../core/agent/interface'
 import { isAppTool } from '../core/control-protocol'
 import { diffLineKind, diffLines, diffStats } from './diff'
 import { type Item, answerSummary, requestTitle } from './transcript'
 
+/** Starts a chat forked at agent message `message` (or empty, without one) and sends it `text`, if given. */
+export type Fork = (message?: string, text?: string) => void
+
 /**
  * Items never change once replaced, so memo keeps finished messages from re-parsing on every delta.
- * `fork` (stable) offers "Fork from here" on an agent message; `forkBlocked` says why it's off there.
+ * `fork` (stable) offers "Fork from here" on an agent message, and "Edit and fork" on one of yours: forked
+ * at `forkAt`, the agent message before it, or empty when there's none. `forkBlocked` says why it's off.
  */
-export const ChatItem = memo(function ChatItem({ item, fork, forkBlocked }: { item: Item; fork?: (message: string) => void; forkBlocked?: string }) {
+export const ChatItem = memo(function ChatItem({ item, fork, forkAt, forkBlocked }: { item: Item; fork?: Fork; forkAt?: string; forkBlocked?: string }) {
   switch (item.kind) {
     case 'user':
-      return (
-        <div className="user">
-          {item.message.author !== 'user' && <span className="muted">{item.message.author}: </span>}
-          {item.message.text}
-        </div>
-      )
+      return <UserMessage message={item.message} fork={fork} forkAt={forkAt} forkBlocked={forkBlocked} />
     case 'text':
       return (
         <div className="agent-message">
@@ -28,7 +27,7 @@ export const ChatItem = memo(function ChatItem({ item, fork, forkBlocked }: { it
             </Markdown>
           </div>
           {fork && (
-            <button type="button" className="fork" disabled={!!forkBlocked} title={forkBlocked ?? 'A new chat with the conversation up to here'} onClick={() => fork(item.key)}>
+            <button type="button" className="fork" disabled={!!forkBlocked} title={forkBlocked ?? 'A new chat with the conversation up to here'} onClick={() => fork(forkAt)}>
               Fork from here
             </button>
           )}
@@ -42,6 +41,45 @@ export const ChatItem = memo(function ChatItem({ item, fork, forkBlocked }: { it
       return <p className={item.error ? 'notice error' : 'notice'}>{item.text}</p>
   }
 })
+
+function UserMessage({ message, fork, forkAt, forkBlocked }: { message: OutgoingMessage; fork?: Fork; forkAt?: string; forkBlocked?: string }) {
+  const [draft, setDraft] = useState<string>()
+  if (fork && draft !== undefined)
+    return (
+      <form
+        className="edit-message"
+        onSubmit={(e) => {
+          e.preventDefault()
+          fork(forkAt, draft)
+          setDraft(undefined)
+        }}
+      >
+        <textarea aria-label="Edited message" value={draft} onChange={(e) => setDraft(e.target.value)} autoFocus />
+        <p className="muted">Starts a new chat with the conversation before this message, then sends this. This chat stays as it is.</p>
+        <div className="actions">
+          <button type="button" onClick={() => setDraft(undefined)}>
+            Cancel
+          </button>
+          <button type="submit" disabled={!draft.trim()}>
+            Fork with this message
+          </button>
+        </div>
+      </form>
+    )
+  return (
+    <div className="user-message">
+      <div className="user">
+        {message.author !== 'user' && <span className="muted">{message.author}: </span>}
+        {message.text}
+      </div>
+      {fork && (
+        <button type="button" className="fork" disabled={!!forkBlocked} title={forkBlocked ?? 'Edit this message in a new chat'} onClick={() => setDraft(message.text)}>
+          Edit and fork
+        </button>
+      )}
+    </div>
+  )
+}
 
 function CodeBlock({ node: _node, ...props }: ComponentProps<'pre'> & ExtraProps) {
   const pre = useRef<HTMLPreElement>(null)
