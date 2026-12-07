@@ -235,6 +235,11 @@ A forked reader shares its folder. A forked writer stays under the original's pa
 
 **Reboot.** agentd starts at login and finds no tmux windows, so it marks running agents as stopped. Their history stays readable, and "Resume" calls the adapter's `resume` in a new window.
 
+- **Cut off or finished.** An agent the restart stopped mid-turn (`running`, `waitingInput` or `waitingPermission`) was cut off. One that was `idle` had finished, and its result was delivered or is held for its parent.
+- **Resuming a chat brings back its cut-off sub-agents** (T52), then theirs, all the way down. Each gets a message saying a restart stopped it and it should continue. Finished ones stay ended, and so do forks and sub-agents whose folder was removed.
+- **The chat is told in one system message.** It names the sub-agents resumed, any that couldn't be, and the ones that had finished, followed by any results held for it. Results that arrive while the sub-agents are being resumed wait until after the note.
+- **The parent can bring back a finished one:** `list_agents` and `get_agent_status` give each ended agent `ended: finished` or `cut off`, and `send_to_agent` resumes it, with the same sub-agents and note.
+
 ## 7. Control socket and MCP
 
 - Each agent gets a random token in its environment when it launches. The MCP shim sends that token with every call, and agentd stores only its hash.
@@ -256,7 +261,7 @@ A forked reader shares its folder. A forked writer stays under the original's pa
 | Failure | Behavior |
 |---|---|
 | CLI process exits unexpectedly | Agent marked failed. The parent gets a message, the task is marked failed, and the worktree is kept. |
-| agentd restarts | Runners buffer events and reconnect. agentd rebuilds its state from the store and tmux. |
+| agentd restarts | Runners buffer events and reconnect. agentd rebuilds its state from the store and tmux. Agents whose window is gone are stopped; resuming a chat brings back the sub-agents that were cut off (§6, Reboot). |
 | tmux server killed | Agents marked stopped. Resume is available. |
 | Merge conflict | The merge is marked as a conflict and sent to the parent's conflict path (§6). |
 | Limit reached | `spawn_agent` returns a clear error, and the parent decides whether to queue or wait. |
