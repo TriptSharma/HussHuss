@@ -24,6 +24,7 @@ A Mac app (Electron, React and TypeScript) for running Claude Code and Codex age
 | Requests | Permission, multiple-choice, free-text and plan cards. Pinned above the composer, collected in the Needs you inbox, and sent as notifications. They come straight to you, never time out, and are never answered automatically. |
 | Forks | Separate chats nested under the chat they came from: a forked main agent in the sidebar, a forked sub-agent in the agent tree. A forked worker gets a new worktree; a forked main agent gets a new session branch. |
 | Layout | Sidebar, chat and status bar by default. The sidebar lists conversations: each session's main agent, with its forks. The session's agent tree, sub-agents included, is in a collapsible top pane under the chat's title bar, opened with the Agents button, which the app remembers. The task list sits above the composer, folded to one line while a card waits. The status bar shows agents at work ("3 running · 1 waiting", which opens the tree), the Needs you count (which opens the inbox) and the Review count (which opens the review queue), each hidden at zero. |
+| Search and switcher | A search box at the top of the sidebar searches every chat's messages: yours, the agents', and their parents'. Its hits replace the chat list, newest first, each with its agent, CLI, session and the text around the match. Opening one scrolls its chat to the message and outlines it. ⌘K opens a quick switcher over every chat and agent: those waiting for you first, then those at work. It matches agent and session names. (T40) |
 
 ### 2.1 Why Electron (decided 2026-12-03)
 
@@ -212,7 +213,7 @@ Changes from the v1 sketch, settled while building T10:
 | `merge` | id, child_agent_id, target_branch, status (pending review, merged, conflict, rejected), reviewer (parent or me), commit_sha, by_agent_id (who asked), report_id (the report reviewed), feedback (the changes asked for) |
 | `permission_rule` | id, scope (agent or project), scope_id, pattern, decision. Backs "Always allow". |
 
-The store is the source of truth. tmux holds only running processes, so everything can be rebuilt after a reboot. The store lives at `~/Library/Application Support/HussHuss/husshuss.db`, beside the UI socket. Migrations are numbered by `PRAGMA user_version`; T19 creates `project`, `session`, `agent`, `conversation`, `message`, `request` and `task`, and the later tables come with the tasks that use them. `request` is keyed by (agent_id, id) because request ids are only unique per agent.
+The store is the source of truth. tmux holds only running processes, so everything can be rebuilt after a reboot. The store lives at `~/Library/Application Support/HussHuss/husshuss.db`, beside the UI socket. Migrations are numbered by `PRAGMA user_version`; T19 creates `project`, `session`, `agent`, `conversation`, `message`, `request` and `task`, and the later tables come with the tasks that use them. `request` is keyed by (agent_id, id) because request ids are only unique per agent. Search (T40) reads the `message` rows of each agent's latest conversation, joining an agent message's streamed pieces, with no index yet: T49 folds the pieces and T50 measures.
 
 ## 6. Key flows
 
