@@ -502,6 +502,63 @@ describe('Agentd', () => {
       await done()
     })
 
+    it('merges several writers into one branch, one after another or all at once', async () => {
+      const { lead, client, listed, spawn, submit, merge, done } = await setup()
+      const session = lead.sessionBranch!
+      const write = async (folder: string, file: string, text: string) => {
+        await writeFile(join(folder, file), text)
+        await git(folder, ['add', file])
+        await git(folder, ['commit', '-q', '-m', `Add ${file}`])
+      }
+      const folders = new Map<string, string>()
+      const writers = async (who: string, names: string[]) => {
+        for (const name of names) {
+          folders.set(name, await spawn(who, name))
+          await write(folders.get(name)!, `${name}.py`, `${name} = 1\n`)
+          await submit(name)
+        }
+      }
+      const files = async (folder: string) => (await git(folder, ['ls-files'])).split('\n').sort()
+      const gone = async (name: string) => !existsSync(folders.get(name)!) && (await git(lead.workingDirectory, ['branch', '--list', `husshuss/${name}-*`])) === ''
+
+      // Three writers branched from the same commit, merged at the same moment: each merge waits for the one before.
+      await writers('lead', ['a', 'b', 'c'])
+      const merged = await Promise.all(['a', 'b', 'c'].map((name) => merge('lead', name)))
+      for (const [i, name] of ['a', 'b', 'c'].entries())
+        expect(merged[i]!.text).toMatch(new RegExp(`^Merged ${name}: 1 commit from husshuss/${name}-\\w+ into ${session}, as \\w+\\. ${name}'s work is done, so it was stopped, and its branch and folder were removed\\.$`))
+      expect(await files(lead.workingDirectory)).toEqual(['a.py', 'b.py', 'c.py', 'calc.py'])
+      const subjects = (await git(lead.workingDirectory, ['log', '--merges', '--format=%s'])).split('\n').sort()
+      expect(subjects).toEqual(['a', 'b', 'c'].map((name) => expect.stringMatching(new RegExp(`^HussHuss: merge ${name} \\(husshuss/${name}-\\w+\\)$`))))
+      expect(await git(lead.workingDirectory, ['status', '--porcelain'])).toBe('')
+      for (const name of ['a', 'b', 'c']) expect(await gone(name)).toBe(true)
+
+      // A writer merges its own two sub-agents at once, then the lead merges it, bringing in both.
+      await writers('lead', ['mid'])
+      await writers('mid', ['x', 'y'])
+      const inner = await Promise.all(['x', 'y'].map((name) => merge('mid', name)))
+      expect(inner.map((m) => m.isError ?? false)).toEqual([false, false])
+      expect(await files(folders.get('mid')!)).toEqual(['a.py', 'b.py', 'c.py', 'calc.py', 'mid.py', 'x.py', 'y.py'])
+      expect(await git(lead.workingDirectory, ['ls-files', 'x.py'])).toBe('') // not in the session branch until mid is merged
+      await submit('mid')
+      expect((await merge('lead', 'mid')).text).toMatch(/^Merged mid: 5 commits from husshuss\/mid-\w+/) // its own, its two sub-agents', and their two merges
+      expect(await files(lead.workingDirectory)).toEqual(['a.py', 'b.py', 'c.py', 'calc.py', 'mid.py', 'x.py', 'y.py'])
+      for (const name of ['mid', 'x', 'y']) expect(await gone(name)).toBe(true)
+
+      // With review on, two merges wait; approving both at once merges both.
+      const { script } = (await client.call({ type: 'projectSettings', agent: lead.id })) as { script: string }
+      await client.call({ type: 'setProjectSettings', agent: lead.id, script, review: true })
+      await writers('lead', ['r1', 'r2'])
+      for (const name of ['r1', 'r2']) expect((await merge('lead', name)).text).toContain("is waiting for the user's review")
+      await waitUntil('both waiting', () => listed().filter((a) => a.pendingMerge).length === 2)
+      const pending = listed().flatMap((a) => (a.pendingMerge ? [a.pendingMerge.id] : []))
+      const approved = await Promise.all(pending.map((id) => client.call({ type: 'review', merge: id, approve: true, feedback: '', rejected: [] })))
+      expect(approved).toEqual([expect.stringMatching(/^Merged r\d: 1 commit/), expect.stringMatching(/^Merged r\d: 1 commit/)])
+      expect(await files(lead.workingDirectory)).toEqual(['a.py', 'b.py', 'c.py', 'calc.py', 'mid.py', 'r1.py', 'r2.py', 'x.py', 'y.py'])
+      for (const name of ['r1', 'r2']) expect(await gone(name)).toBe(true)
+      expect(await git(lead.workingDirectory, ['status', '--porcelain'])).toBe('')
+      await done()
+    })
+
     it('merges only into a branch the caller owns', async () => {
       const { lead, control, spawn, commit, submit, merge, done } = await setup()
 
