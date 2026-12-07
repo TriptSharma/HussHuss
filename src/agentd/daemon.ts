@@ -65,6 +65,8 @@ interface Agent {
   replyTo?: Agent
   /** stop_agent is stopping it: it can't start sub-agents meanwhile. */
   stopping?: boolean
+  /** What you wrote, when you started its running turn by messaging it directly: its parent is told so with the result (T36). */
+  fromUser?: string
   /** The latest snapshot of the files in its folder, taken when a turn starts and after each tool call. */
   files?: Promise<Snapshot | undefined>
 }
@@ -1301,6 +1303,8 @@ export class Agentd {
    */
   private trackResult(agent: Agent, event: AgentEvent, live = true): void {
     switch (event.type) {
+      case 'userMessage':
+        return void (agent.fromUser = event.message.author === 'user' ? event.message.text : undefined)
       case 'turnStarted':
         agent.reportCall = undefined
         agent.reported = false
@@ -1341,10 +1345,14 @@ export class Agentd {
   }
 
   private deliver(agent: Agent, result: string): void {
-    agent.lastResult = result
     // A fork is yours: the original's parent didn't start it, so hears from it only when it sent it a message.
     const to = agent.replyTo ?? (agent.info.forkedFrom ? undefined : agent.parent)
     agent.replyTo = undefined
+    const { fromUser, info } = agent
+    agent.fromUser = undefined
+    if (fromUser && to === agent.parent)
+      result = `The user messaged ${info.name} directly, so this turn wasn't one you asked for. They wrote:\n${fromUser.replace(/^/gm, '> ')}\n\n${info.name}'s reply:\n${result}`
+    agent.lastResult = result
     if (agent.waiters.size > 0) {
       for (const waiter of agent.waiters) waiter(result)
       return agent.waiters.clear()

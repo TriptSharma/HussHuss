@@ -698,6 +698,23 @@ describe('Agentd', () => {
       await done()
     })
 
+    it('tells the parent when you message its sub-agent directly (T36)', async () => {
+      const { lead, store, client, control, ids, spawn, done } = await setup()
+      await spawn('lead', 'helper', false)
+      const helper = ids.get('helper')!
+      const told = () => store.entries(lead.id).flatMap((e) => (e.event.type === 'userMessage' && e.event.message.author === 'system' ? [e.event.message.text] : []))
+      // Your message to it starts a turn the lead didn't ask for: its reply reaches the lead saying so.
+      await client.call({ type: 'send', agent: helper, text: 'reply hello' })
+      await waitUntil('told', () => told().length > 0)
+      expect(told()).toEqual([
+        `Sub-agent "helper" (agent_id ${helper}) finished:\n\nThe user messaged helper directly, so this turn wasn't one you asked for. They wrote:\n> reply hello\n\nhelper's reply:\nhello`,
+      ])
+      // A turn the lead asked for comes back as it is.
+      await control('lead', 'send_to_agent', { agent_id: helper, message: 'reply again' })
+      expect((await control('lead', 'wait_for_agent', { agent_id: helper })).text).toBe('again')
+      await done()
+    })
+
     it('stops at depth 3, and at 8 sub-agents working at once (T35)', async () => {
       const { store, client, control, ids, spawn, done } = await setup()
       // lead → one → two → three: the third level starts no one.

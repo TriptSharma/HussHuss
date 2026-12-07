@@ -206,6 +206,7 @@ function AgentChat({ agent, agents, origin, select }: { agent: AgentInfo; agents
           </div>
         </div>
       )}
+      <WaitingForYou agent={agent} agents={agents} select={select} />
       <TaskList agent={agent} agents={agents} select={select} />
       <div className="requests column" aria-live="polite">
         {requests.map(({ key, request }) => (
@@ -231,11 +232,39 @@ function AgentChat({ agent, agents, origin, select }: { agent: AgentInfo; agents
 
 const TASK_STATUS: Record<TaskInfo['status'], string> = { todo: 'To do', inProgress: 'In progress', done: 'Done', failed: 'Failed' }
 
+/** The main agent of the session `agent` is in. */
+function rootOf(agent: AgentInfo, byID: Map<string, AgentInfo>): AgentInfo {
+  let root = agent
+  while (root.parent && byID.has(root.parent)) root = byID.get(root.parent)!
+  return root
+}
+
+/** The session's other chats waiting for your answer (T36): their questions and permission prompts come to you, not their parent. */
+function WaitingForYou({ agent, agents, select }: { agent: AgentInfo; agents: AgentInfo[]; select: (agent: string) => void }) {
+  const byID = new Map(agents.map((a) => [a.id, a]))
+  const root = rootOf(agent, byID)
+  const waiting = agents.filter((a) => a.id !== agent.id && (a.status === 'waitingInput' || a.status === 'waitingPermission') && rootOf(a, byID) === root)
+  if (waiting.length === 0) return null
+  return (
+    <p className="waiting-for-you column">
+      Waiting for you:
+      {waiting.map((a) => (
+        <span key={a.id}>
+          <span className={`dot ${a.status}`} aria-hidden />
+          <button type="button" className="link" onClick={() => select(a.id)}>
+            {a.name}
+          </button>{' '}
+          <span className="muted">{a.status === 'waitingPermission' ? 'asks to use a tool' : 'asks a question'}</span>
+        </span>
+      ))}
+    </p>
+  )
+}
+
 /** The session's task list (T34), in every chat of the session: the main agent keeps it, through its task tools. */
 function TaskList({ agent, agents, select }: { agent: AgentInfo; agents: AgentInfo[]; select: (agent: string) => void }) {
   const byID = new Map(agents.map((a) => [a.id, a]))
-  let root = agent
-  while (root.parent && byID.has(root.parent)) root = byID.get(root.parent)!
+  const root = rootOf(agent, byID)
   const tasks = root.tasks ?? []
   if (tasks.length === 0) return null
   const done = tasks.filter((t) => t.status === 'done').length
