@@ -31,7 +31,16 @@ What the real Claude Code lead did:
    - the README's example only calls `add`, because the README writer couldn't see the others' work;
    - two writer folders were kept because of `__pycache__/`.
 
-The session branch afterwards:
+**Real Codex, same request (added later):** the Codex lead merged one at a time.
+- `Multiply` merged as `504f83f` and `README` as `b379227`.
+- `Subtract` conflicted, was sent back, merged the session branch into its own, kept both functions, and resubmitted. It merged as `02f0795`.
+- All three folders and branches were removed, since Codex ran Python with `-B` and left no `__pycache__/`.
+
+**Nested writers, real Codex and Claude Code (added later):**
+- In both, the writer `calc-dev` committed `mul`, started two writers of its own, and merged both into its branch. Claude Code's `calc-dev` merged the two in the same message; Codex's merged them one after another.
+- The lead then merged `calc-dev`: 6 commits with Codex, 5 with Claude Code. Both session branches ended with `mul`, docstrings and `test_calc.py`.
+
+The Claude Code session branch after the first run:
 
 ```
 *   3be1e07 HussHuss: merge add-sub
@@ -54,4 +63,3 @@ The session branch afterwards:
 - **Python writers' folders are always kept when the project doesn't ignore `__pycache__/`.** Both writers that ran their code left `__pycache__/`, so their worktrees weren't removed. They stay until you use Discard branch. This is by design (T29 never deletes files git doesn't have), but it'll be common in projects without a `.gitignore`. A possible fix: treat files that only Python or the build creates as safe to delete. Not done.
 - **Parallel writers can't see each other's work.** The README was written before `mul` and `sub` were merged, so its example is incomplete. git can't catch that; only the lead can, by asking for a follow-up after merging.
 - **Resolving a conflict needs the writer's permission prompts.** In the real app, `add-sub`'s `git merge` and its file edit each ask you for permission. My test script allowed them automatically.
-- **Not run with a real CLI:** nested writers, where a writer merges its own sub-agents. Only the unit test covers it.
