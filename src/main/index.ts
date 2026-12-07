@@ -3,7 +3,7 @@ import { BrowserWindow, app, shell } from 'electron'
 import { APP_NAME } from '../core/identity'
 import { serveAgents } from './agents'
 
-function createWindow(): void {
+function createWindow(): BrowserWindow {
   const window = new BrowserWindow({
     title: APP_NAME,
     width: 900,
@@ -29,10 +29,11 @@ function createWindow(): void {
   })
   if (process.env.ELECTRON_RENDERER_URL) void window.loadURL(process.env.ELECTRON_RENDERER_URL)
   else void window.loadFile(join(__dirname, '../renderer/index.html'))
+  return window
 }
 
 void app.whenReady().then(() => {
-  serveAgents()
+  serveAgents(() => BrowserWindow.getAllWindows()[0] ?? createWindow())
   createWindow()
 })
 // Mac behaviour: closing the window keeps the app; the Dock icon reopens it. Agents run in agentd either way.

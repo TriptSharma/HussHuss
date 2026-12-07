@@ -35,6 +35,8 @@ export function App() {
     setTreeOpen(open)
   }
   useEffect(() => window.husshuss.onAgents(setAgents), [])
+  // A clicked notification (T39).
+  useEffect(() => window.husshuss.onOpen((target) => ('agent' in target ? (setSelected(target.agent), setView('chat')) : setView('review'))), [])
   useEffect(() => void window.husshuss.kinds().then(setKinds), [])
   const agent = agents.find((a) => a.id === selected)
   const byID = new Map(agents.map((a) => [a.id, a]))

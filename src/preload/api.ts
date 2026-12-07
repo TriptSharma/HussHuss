@@ -7,9 +7,14 @@ export type { AgentInfo, DiscardInfo, Entry, PendingReview, ProjectSettings, Tas
 /** `backlog` (every entry so far) arrives first on each watch, then one `entry` per event. */
 export type Update = { backlog: Entry[] } | { entry: Entry }
 
+/** Where a click on a notification takes you (T39): an agent's chat, or the review queue. */
+export type OpenTarget = { agent: string } | { review: true }
+
 export interface HussHussAPI {
   /** The agent list now and on every change; returns the unsubscribe. */
   onAgents(listener: (agents: AgentInfo[]) => void): () => void
+  /** A notification was clicked: open its chat or the review queue. One clicked before the window loaded comes on subscribing. */
+  onOpen(listener: (target: OpenTarget) => void): () => void
   /** The agent kinds "New chat" offers. */
   kinds(): Promise<AgentKind[]>
   /** Asks for a folder and starts an agent there; undefined when cancelled. */

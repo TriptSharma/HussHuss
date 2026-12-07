@@ -2,11 +2,13 @@ import { spawn } from 'node:child_process'
 import { mkdirSync, openSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { BrowserWindow, app, dialog, ipcMain } from 'electron'
+import { BrowserWindow, Notification, app, dialog, ipcMain } from 'electron'
 import type { AgentKind, Answer } from '../core/agent/interface'
 import { UiClient, UiError } from '../core/ui-client'
 import { supportDir, uiSocketPath } from '../core/paths'
 import type { AgentInfo, UiCall } from '../core/ui-protocol'
+import type { OpenTarget } from '../preload/api'
+import { notifier } from './notifier'
 
 // The window process is only a client of agentd (DESIGN.md §3.1): it starts agentd when none answers,
 // and relays between agentd's UI socket and the renderer.
@@ -26,10 +28,44 @@ const broadcast = (channel: string, ...args: unknown[]) => {
   for (const window of BrowserWindow.getAllWindows()) window.webContents.send(channel, ...args)
 }
 
+/** The window, opened if you closed it; set by `serveAgents`. */
+let showWindow: () => BrowserWindow = () => BrowserWindow.getAllWindows()[0]!
+/** A notification's target that a window still loading hasn't taken yet. */
+let opening: OpenTarget | undefined
+
+const notify = notifier({
+  show(alert, on) {
+    const shown = new Notification({
+      title: alert.title,
+      subtitle: alert.subtitle,
+      body: alert.body,
+      actions: alert.actions.map((text) => ({ type: 'button', text })),
+      hasReply: alert.reply !== undefined,
+      replyPlaceholder: alert.reply,
+    })
+    shown.on('action', (event) => on.action(event.actionIndex))
+    shown.on('reply', (event) => on.reply(event.reply))
+    shown.on('click', () => on.click())
+    shown.show()
+    return shown
+  },
+  respond: (agent, request, answer) => call({ type: 'respond', agent, request, answer }),
+  approve: (merge, report) => call({ type: 'review', merge, report, approve: true, feedback: '', rejected: [] }),
+  open(target) {
+    const window = showWindow()
+    window.show()
+    app.focus({ steal: true })
+    if (window.webContents.isLoading()) opening = target
+    else window.webContents.send('app:open', target)
+  },
+  watching: () => BrowserWindow.getFocusedWindow() !== null,
+})
+
 const handlers = {
   agents(list: AgentInfo[]) {
     agents = list
     broadcast('agents:list', list)
+    if (Notification.isSupported()) notify(list)
   },
   backlog: (agent: string, entries: unknown) => broadcast('agent:backlog', agent, entries),
   entry: (agent: string, entry: unknown) => broadcast('agent:entry', agent, entry),
@@ -92,10 +128,15 @@ async function adopt(connected: UiClient): Promise<UiClient> {
 
 const call = async (body: UiCall) => (await agentd()).call(body)
 
-export function serveAgents(): void {
+export function serveAgents(window: () => BrowserWindow): void {
+  showWindow = window
   void agentd().catch((error: unknown) => console.error('agentd:', error))
 
   ipcMain.on('agents:subscribe', ({ sender }) => sender.send('agents:list', agents))
+  ipcMain.on('app:subscribeOpen', ({ sender }) => {
+    if (opening) sender.send('app:open', opening)
+    opening = undefined
+  })
   // The kinds agentd can run: the CLIs that are installed, and the fake agent in development.
   const kinds = async () => ((await call({ type: 'hello' })) as { kinds: AgentKind[] }).kinds.filter((kind) => kind !== 'fake' || !app.isPackaged)
   ipcMain.handle('agents:kinds', kinds)

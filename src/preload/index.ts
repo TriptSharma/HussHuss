@@ -13,6 +13,11 @@ const api: HussHussAPI = {
     ipcRenderer.send('agents:subscribe')
     return off
   },
+  onOpen(listener) {
+    const off = on('app:open', listener)
+    ipcRenderer.send('app:subscribeOpen')
+    return off
+  },
   kinds: () => ipcRenderer.invoke('agents:kinds'),
   newChat: (kind) => ipcRenderer.invoke('agents:new', kind),
   watch(agent, listener) {
