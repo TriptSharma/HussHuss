@@ -24,6 +24,8 @@ export interface AgentInfo {
   branch?: string
   /** Its branch and worktree were removed, after a merge or a discard, so it can't be resumed. */
   removed?: boolean
+  /** The agent this chat was forked from (T32). */
+  forkedFrom?: string
 }
 
 /** What discarding an agent's branch would lose. */

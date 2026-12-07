@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { FakeAgentAdapter } from '../core/agent/fake'
-import type { AgentSession, LaunchConfig, UserRequest } from '../core/agent/interface'
+import type { AgentSession, LaunchConfig, SessionRef, UserRequest } from '../core/agent/interface'
 import { TmuxServer } from '../core/tmux/server'
 import { Tmux, locateTmux } from '../core/tmux/tmux'
 import { UiClient } from '../core/ui-client'
@@ -353,6 +353,10 @@ describe('Agentd', () => {
           tokens.set(config.name, config.agentToken)
           return super.launch(config)
         }
+        override fork(session: SessionRef, message: string, config: LaunchConfig): Promise<AgentSession> {
+          tokens.set(config.name, config.agentToken)
+          return super.fork(session, message, config)
+        }
       }
       const store = Store.open(join(base, 'husshuss.db'))
       const worktrees = new WorktreeManager(join(base, 'trees'))
@@ -585,6 +589,67 @@ describe('Agentd', () => {
       expect(await files(lead.workingDirectory)).toEqual(['a.py', 'b.py', 'c.py', 'calc.py', 'mid.py', 'r1.py', 'r2.py', 'x.py', 'y.py'])
       for (const name of ['r1', 'r2']) expect(await gone(name)).toBe(true)
       expect(await git(lead.workingDirectory, ['status', '--porcelain'])).toBe('')
+      await done()
+    })
+
+    it('gives a forked main agent its own session branch, and a forked writer its own branch (T32)', async () => {
+      const { lead, store, client, listed, ids, spawn, commit, submit, merge, control, done } = await setup()
+      const firstMessage = (agent: string) => (store.entries(agent).find((e) => e.event.type === 'messageStarted')!.event as { id: string }).id
+      const head = (folder: string) => git(folder, ['rev-parse', 'HEAD'])
+
+      // A writer with one commit and one uncommitted change; the fork starts from its last commit.
+      const writer = await spawn('lead', 'writer')
+      await commit(writer, 'def add(a, b):\n    return a + b\n\ndef mul(a, b):\n    return a * b\n', 'Add mul')
+      await writeFile(join(writer, 'draft.txt'), 'not committed')
+      const forked = (await client.call({ type: 'fork', agent: ids.get('writer')!, message: firstMessage(ids.get('writer')!) })) as AgentInfo
+      expect(forked).toMatchObject({ name: 'writer (fork)', parent: lead.id, forkedFrom: ids.get('writer'), branch: expect.stringMatching(/^husshuss\/writer-fork-/) })
+      expect(forked.workingDirectory).not.toBe(writer)
+      expect(await head(forked.workingDirectory)).toBe(await head(writer))
+      expect(existsSync(join(forked.workingDirectory, 'draft.txt'))).toBe(false)
+      // Its parent merges it like any writer of its own, and the original is untouched.
+      ids.set('writer (fork)', forked.id)
+      await commit(forked.workingDirectory, 'def add(a, b):\n    return a + b\n\ndef mul(a, b):\n    return b * a\n', 'Swap')
+      await submit('writer (fork)')
+      expect((await merge('lead', 'writer (fork)')).text).toMatch(/^Merged writer \(fork\): 2 commits from husshuss\/writer-fork-\w+ into husshuss\/session-/)
+      expect(await readFile(join(lead.workingDirectory, 'calc.py'), 'utf8')).toContain('b * a')
+      expect(await readFile(join(writer, 'calc.py'), 'utf8')).toContain('a * b')
+
+      // A forked main agent gets its own session branch, from the original's, with what was merged into it.
+      await client.call({ type: 'send', agent: lead.id, text: 'reply hi' })
+      await waitUntil('lead reply', () => store.entries(lead.id).some((e) => e.event.type === 'turnFinished'))
+      const leadFork = (await client.call({ type: 'fork', agent: lead.id, message: firstMessage(lead.id) })) as AgentInfo
+      expect(leadFork).toMatchObject({ forkedFrom: lead.id, sessionBranch: expect.stringMatching(/^husshuss\/session-/) })
+      expect(leadFork.parent).toBeUndefined()
+      expect(leadFork.sessionBranch).not.toBe(lead.sessionBranch)
+      expect(await head(leadFork.workingDirectory)).toBe(await head(lead.workingDirectory))
+      // Its writers branch from its own session branch and merge into it, not into the original's.
+      const before = await head(lead.workingDirectory)
+      const sub = await control('lead (fork)', 'spawn_agent', { task: 'reply ok', name: 'side' })
+      const side = /agent_id ([\w-]+)/.exec(sub.text)![1]!
+      ids.set('side', side)
+      await control('lead (fork)', 'wait_for_agent', { agent_id: side })
+      const sideFolder = listed().find((a) => a.id === side)!.workingDirectory
+      await writeFile(join(sideFolder, 'side.txt'), 'side\n')
+      await git(sideFolder, ['add', 'side.txt'])
+      await git(sideFolder, ['commit', '-q', '-m', 'Side'])
+      await submit('side')
+      expect((await merge('lead (fork)', 'side')).text).toContain(`into ${leadFork.sessionBranch}`)
+      expect(existsSync(join(leadFork.workingDirectory, 'side.txt'))).toBe(true)
+      expect(await head(lead.workingDirectory)).toBe(before)
+
+      // A writer whose branch is gone forks from its parent's folder.
+      await git(writer, ['clean', '-fq']) // its draft would keep the folder (T29)
+      await submit('writer')
+      await merge('lead', 'writer')
+      expect(existsSync(writer)).toBe(false)
+      const late = (await client.call({ type: 'fork', agent: ids.get('writer')!, message: firstMessage(ids.get('writer')!) })) as AgentInfo
+      expect(await head(late.workingDirectory)).toBe(await head(lead.workingDirectory))
+      // Lineage comes back from the store.
+      expect(store.agents().filter((a) => a.forkedFrom).map((a) => [a.name, a.forkedFrom])).toEqual([
+        ['writer (fork)', ids.get('writer')],
+        ['lead (fork)', lead.id],
+        ['writer (fork)', ids.get('writer')],
+      ])
       await done()
     })
 

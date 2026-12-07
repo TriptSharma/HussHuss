@@ -77,7 +77,7 @@ export function App() {
       {reviewing ? (
         <ReviewQueue agents={agents} />
       ) : agent ? (
-        <AgentChat key={agent.id} agent={agent} select={setSelected} />
+        <AgentChat key={agent.id} agent={agent} origin={agents.find((a) => a.id === agent.forkedFrom)} select={setSelected} />
       ) : (
         <main className="chat">
           <header className="titlebar" />
@@ -98,7 +98,8 @@ function forkBlocked(agent: AgentInfo, item: TextItem): string | undefined {
   return item.endsTurn ? undefined : `${KIND_LABEL[agent.kind]} forks only from the last message of a finished turn`
 }
 
-function AgentChat({ agent, select }: { agent: AgentInfo; select: (agent: string) => void }) {
+/** `origin`: the chat this one was forked from. */
+function AgentChat({ agent, origin, select }: { agent: AgentInfo; origin?: AgentInfo; select: (agent: string) => void }) {
   const [transcript, dispatch] = useReducer(reduce, emptyTranscript)
   useEffect(() => window.husshuss.watch(agent.id, dispatch), [agent.id])
   const { items, status } = transcript
@@ -178,6 +179,14 @@ function AgentChat({ agent, select }: { agent: AgentInfo; select: (agent: string
           onScroll={({ currentTarget: el }) => (atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40)}
         >
           <div className="column">
+            {origin && (
+              <p className="forked-from muted">
+                Forked from{' '}
+                <button type="button" className="link" onClick={() => select(origin.id)}>
+                  {origin.name}
+                </button>
+              </p>
+            )}
             {items.length === 0 && <p className="muted">{agent.kind === 'fake' ? 'Try “reply hi”, “slow”, “tool”, “permission”, “question” or “plan”.' : `Working in ${agent.workingDirectory}`}</p>}
             {(() => {
               // Your message is edited in a fork cut at the agent message before it, or in an empty chat for your first.

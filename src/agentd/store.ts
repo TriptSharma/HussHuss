@@ -189,7 +189,7 @@ export interface Merge {
 }
 
 /** An agent as the store has it: the token only as its hash. */
-export type StoredAgent = Omit<NewAgent, 'token' | 'project'> & { project: string; status: AgentStatus; tokenHash: string; unread: [string, string][]; review: boolean }
+export type StoredAgent = Omit<NewAgent, 'token' | 'project' | 'fork'> & { project: string; status: AgentStatus; tokenHash: string; unread: [string, string][]; review: boolean; forkedFrom?: string }
 
 export class Store {
   private constructor(private readonly db: DatabaseSync) {}
@@ -342,7 +342,9 @@ export class Store {
       .prepare(
         `SELECT agent.id, kind, agent.name, status, parent_id, writes, working_directory, branch, agent.worktree_path, tmux_window, cli_session_ref, token_hash, unread_json, agent.review_required,
                 project.path, CASE WHEN session.main_agent_id = agent.id THEN session.session_branch END AS session_branch, base_branch,
-                session.worktree_path AS session_worktree
+                session.worktree_path AS session_worktree,
+                (SELECT original.agent_id FROM conversation fork JOIN conversation original ON original.id = fork.forked_from_conversation_id
+                 WHERE fork.agent_id = agent.id) AS forked_from
          FROM agent JOIN session ON session.id = agent.session_id JOIN project ON project.id = session.project_id
          ORDER BY agent.rowid`,
       )
@@ -363,6 +365,7 @@ export class Store {
       tokenHash: String(row.token_hash),
       unread: row.unread_json === null ? [] : (JSON.parse(String(row.unread_json)) as [string, string][]),
       review: row.review_required === 1,
+      ...(row.forked_from === null ? {} : { forkedFrom: String(row.forked_from) }),
     }))
   }
 

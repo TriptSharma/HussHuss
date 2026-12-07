@@ -24,7 +24,7 @@ import { PaneView } from '../core/tmux/pane-view'
 import { TmuxServer } from '../core/tmux/server'
 import type { AgentInfo, DiscardInfo, Entry, ProjectSettings, UiPush, UiRequest } from '../core/ui-protocol'
 import type { MergeStatus, NewAgent, PendingMerge, Report, SessionBranchRow, Store, StoredAgent, WorktreeRow } from './store'
-import { type WorktreeManager, git, mainCheckout, runSetup } from './worktrees'
+import { type Worktree, type WorktreeManager, git, mainCheckout, runSetup } from './worktrees'
 
 interface Agent {
   info: AgentInfo
@@ -208,6 +208,7 @@ export class Agentd {
     const info: AgentInfo = { id: stored.id, name: stored.name, kind: stored.kind, workingDirectory: stored.workingDirectory, status: stored.status, capabilities, parent: parent?.info.id }
     if (stored.sessionBranch) info.sessionBranch = stored.sessionBranch.branch
     if (stored.review) info.review = true
+    if (stored.forkedFrom) info.forkedFrom = stored.forkedFrom
     if (stored.worktree) Object.assign(info, existsSync(stored.worktree.path) ? { branch: stored.worktree.branch } : { removed: true })
     const agent: Agent = {
       info,
@@ -564,14 +565,9 @@ export class Agentd {
     const tree = branch ?? own
     const workingDirectory = tree?.directory ?? folder
     const yours = parent ? this.projectOf(parent) : folder
-    const script = tree ? this.store.setupScript(yours) : ''
-    const session = await (async () => {
-      if (script) await runSetup(workingDirectory, script, yours)
-      return adapter.launch({ agentID: id, name, workingDirectory, readOnly, instructions: instructionsFor(readOnly, parent, own), agentToken: token })
-    })().catch(async (error: unknown) => {
-      if (tree) await this.worktrees!.remove(tree, { discard: true }).catch(() => undefined) // new, with nothing of the agent's in it
-      throw error
-    })
+    const session = await this.startIn(tree, yours, () =>
+      adapter.launch({ agentID: id, name, workingDirectory, readOnly, instructions: instructionsFor(readOnly, parent, own), agentToken: token }),
+    )
     const sessionBranch = branch && { base: branch.baseBranch, branch: branch.branch, worktree: branch.path }
     const project = parent ? undefined : folder
     const worktree = own && { branch: own.branch, path: own.path }
@@ -579,28 +575,55 @@ export class Agentd {
     return this.register(row, session, adapter, parent, own && { commit: own.startsFrom, uncommitted: own.uncommitted })
   }
 
+  /** Runs the project's setup script in a new worktree, then starts its agent. If either fails, the worktree goes: nothing of the agent's is in it yet. */
+  private async startIn(tree: Worktree | undefined, project: string, start: () => Promise<AgentSession>): Promise<AgentSession> {
+    const script = tree ? this.store.setupScript(project) : ''
+    try {
+      if (script) await runSetup(tree!.directory, script, project)
+      return await start()
+    } catch (error) {
+      if (tree) await this.worktrees!.remove(tree, { discard: true }).catch(() => undefined)
+      throw error
+    }
+  }
+
   /**
    * A new chat holding the agent's conversation up to and including its message `message` (T30), cut by
    * the adapter, then sent `text`: your edited message (T31). Without `message` it starts a new session, for
-   * your first message. The fork keeps the original's role and place in the tree. It runs in the same
-   * folder, with no branch of its own: a forked main agent shares the session branch.
+   * your first message. The fork keeps the original's role and place in the tree, and follows the worktree
+   * rules (T32): a forked main agent gets a session branch of its own, from the original's; a forked writer
+   * gets a branch of its own, from the original's last commit, or from its parent's folder once the
+   * original's branch is gone. A reader shares its folder, as before.
    */
   private async fork(original: Agent, message?: string, text?: string): Promise<AgentInfo> {
-    const { kind, name: from, workingDirectory } = original.info
+    const { kind, name: from } = original.info
     const adapter = this.adapters[kind]
     if (!adapter) throw new AgentError('launchFailed', `${kind} is not available`)
     if (message === undefined && !text?.trim()) throw new Error('Give a message to fork at, or the text to start with')
     if (message !== undefined && !canFork(adapter.capabilities)) throw new AgentError('notSupported', `${from} can't be forked`)
     const entries = message === undefined ? [] : cut(this.store.entries(original.info.id), message)
-    const { readOnly, parent, project, sessionBranch } = original
+    const { readOnly, parent, project } = original
     const id = randomUUID()
     const token = randomBytes(16).toString('hex')
     const name = `${from} (fork)`
-    const instructions = instructionsFor(readOnly, parent, original.worktree)
-    const config = { agentID: id, name, workingDirectory, readOnly, instructions, agentToken: token, history: entries.map(({ event }) => event) }
-    const session = message === undefined ? await adapter.launch(config) : await adapter.fork(original.session.ref, message, config)
-    const row = { id, kind, name, workingDirectory, project, sessionBranch, readOnly, token, parentID: parent?.info.id, fork: { agent: original.info.id, message, entries } }
-    const info = await this.register(row, session, adapter, parent)
+    let { sessionBranch } = original
+    let own: (Worktree & { startsFrom: string; uncommitted: number }) | undefined
+    let tree: Worktree | undefined
+    if (this.worktrees && sessionBranch) {
+      const branch = await this.worktrees.startSession(sessionBranch.worktree, id)
+      tree = branch
+      if (branch) sessionBranch = { base: sessionBranch.base, branch: branch.branch, worktree: branch.path }
+    } else if (this.worktrees && original.worktree && parent) {
+      tree = own = await this.worktrees.create(original.info.removed ? parent.info.workingDirectory : original.info.workingDirectory, name, id)
+    }
+    const workingDirectory = tree?.directory ?? original.info.workingDirectory
+    const worktree = own && { branch: own.branch, path: own.path }
+    const config = { agentID: id, name, workingDirectory, readOnly, instructions: instructionsFor(readOnly, parent, worktree), agentToken: token, history: entries.map(({ event }) => event) }
+    const session = await this.startIn(tree, tree ? this.projectOf(original) : '', () =>
+      message === undefined ? adapter.launch(config) : adapter.fork(original.session.ref, message, config),
+    )
+    const row = { id, kind, name, workingDirectory, project, sessionBranch, worktree, readOnly, token, parentID: parent?.info.id, fork: { agent: original.info.id, message, entries } }
+    const info = await this.register(row, session, adapter, parent, own && { commit: own.startsFrom, uncommitted: own.uncommitted })
     if (text?.trim()) await session.send({ text, author: 'user' })
     return info
   }
@@ -613,6 +636,7 @@ export class Agentd {
     if (window) info.attachCommand = this.attachCommand(window)
     if (sessionBranch) info.sessionBranch = sessionBranch.branch
     if (worktree) info.branch = worktree.branch
+    if (row.fork) info.forkedFrom = row.fork.agent
     this.store.addAgent({ ...row, tmuxWindow: window, sessionRef: session.ref })
     const agent: Agent = { info, session, readOnly, watchers: new Set(), answers: new Map(), window, parent, turnText: new Map(), waiters: new Set(), unread: new Map(), project, sessionBranch, worktree, origin }
     this.agents.set(id, agent)

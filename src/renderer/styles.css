@@ -48,6 +48,8 @@ pre { margin: 0; padding: 10px 12px; border-radius: 6px; background: var(--subtl
 code { font-family: var(--mono); font-size: 12px; }
 .code-block { position: relative; margin: 8px 0; }
 .agent-message { position: relative; }
+.forked-from { margin: 0; font-size: 12px; }
+.link { padding: 0; border: none; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
 .user-message { align-self: flex-end; max-width: 80%; position: relative; }
 .user-message .user { max-width: none; }
 .user-message .fork { top: 6px; right: calc(100% + 6px); white-space: nowrap; }
