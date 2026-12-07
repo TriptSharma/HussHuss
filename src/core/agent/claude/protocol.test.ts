@@ -102,6 +102,14 @@ describe('ClaudeProtocol', () => {
     expect(p.read(line)).toEqual([{ type: 'turnFinished', outcome: { type: 'failed', message: 'Invalid API key · Please run /login' } }])
   })
 
+  it("reports the turn's tokens from its result, counting cache reads and writes as input", () => {
+    const p = new ClaudeProtocol(cwd)
+    const usage = { input_tokens: 2, cache_creation_input_tokens: 300, cache_read_input_tokens: 9000, output_tokens: 40 }
+    expect(p.read(JSON.stringify({ type: 'result', subtype: 'success', usage }))).toEqual([
+      { type: 'turnFinished', outcome: { type: 'completed' }, usage: { input: 9302, cachedInput: 9000, output: 40 } },
+    ])
+  })
+
   it('ignores sub-agent traffic and lines that are not JSON', () => {
     const p = new ClaudeProtocol(cwd)
     const sub = JSON.stringify({ type: 'assistant', parent_tool_use_id: 'task1', message: { content: [{ type: 'tool_use', id: 'x', name: 'Bash', input: {} }] } })

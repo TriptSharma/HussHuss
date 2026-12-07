@@ -1,5 +1,5 @@
 import { relative } from 'node:path'
-import type { AgentEvent, Answer, FileDiff, MessageID, RequestID, RequestKind, ToolResult } from '../interface'
+import type { AgentEvent, Answer, FileDiff, MessageID, RequestID, RequestKind, ToolResult, TurnOutcome } from '../interface'
 import type { CliProtocol } from '../runner-link'
 
 // Claude Code's stream-json protocol (`claude -p --input-format stream-json --output-format
@@ -161,11 +161,18 @@ export class ClaudeProtocol implements CliProtocol {
     const interrupted = this.interrupting
     this.interrupting = false
     // API errors (an expired login, overload) end as subtype "success" with is_error set and the error as the result.
-    if (msg.subtype === 'success' && !msg.is_error) events.push({ type: 'turnFinished', outcome: { type: 'completed' } })
-    else if (interrupted) events.push({ type: 'turnFinished', outcome: { type: 'interrupted' } })
+    const u = msg.usage
+    const usage = u && {
+      input: (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0),
+      cachedInput: u.cache_read_input_tokens ?? 0,
+      output: u.output_tokens ?? 0,
+    }
+    const finished = (outcome: TurnOutcome): AgentEvent => (usage ? { type: 'turnFinished', outcome, usage } : { type: 'turnFinished', outcome })
+    if (msg.subtype === 'success' && !msg.is_error) events.push(finished({ type: 'completed' }))
+    else if (interrupted) events.push(finished({ type: 'interrupted' }))
     else {
       const message = (typeof msg.result === 'string' && msg.result) || (msg.errors ?? []).join('; ') || String(msg.subtype)
-      events.push({ type: 'turnFinished', outcome: { type: 'failed', message } })
+      events.push(finished({ type: 'failed', message }))
     }
     return events
   }

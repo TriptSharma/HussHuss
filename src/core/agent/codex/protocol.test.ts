@@ -83,6 +83,18 @@ describe('CodexProtocol', () => {
     ])
   })
 
+  it("reports each turn's tokens: what the thread's totals grew by", async () => {
+    const { p } = await started()
+    const usage = (input: number, cached: number, output: number) =>
+      note('thread/tokenUsage/updated', { tokenUsage: { total: { inputTokens: input, cachedInputTokens: cached, outputTokens: output }, last: {} } })
+    p.read(usage(100, 60, 10))
+    expect(p.read(note('turn/completed', { turn: { id: 'tu1', status: 'completed' } }))).toEqual([{ type: 'turnFinished', outcome: { type: 'completed' }, usage: { input: 100, cachedInput: 60, output: 10 } }])
+    p.read(note('turn/started', { turn: { id: 'tu2' } }))
+    p.read(usage(150, 90, 12))
+    p.read(usage(230, 170, 20))
+    expect(p.read(note('turn/completed', { turn: { id: 'tu2', status: 'completed' } }))).toEqual([{ type: 'turnFinished', outcome: { type: 'completed' }, usage: { input: 130, cachedInput: 110, output: 10 } }])
+  })
+
   it('ends interrupted, failed and refused turns', async () => {
     const { p } = await started()
     p.read(note('item/started', { item: message('m1', 'final_answer'), turnId: 'tu1' }))

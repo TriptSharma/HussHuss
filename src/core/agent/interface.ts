@@ -116,7 +116,8 @@ export type AgentEvent =
   | { type: 'request'; request: UserRequest }
   /** Answered here or in the pane, or withdrawn by the agent (e.g. on interrupt). */
   | { type: 'requestResolved'; id: RequestID }
-  | { type: 'turnFinished'; outcome: TurnOutcome }
+  /** `usage` is the turn's tokens, when the CLI reports them (T47). */
+  | { type: 'turnFinished'; outcome: TurnOutcome; usage?: TokenUsage }
   /** Always the last event. */
   | { type: 'ended'; end: SessionEnd }
 
@@ -183,6 +184,13 @@ export function accepts(kind: RequestKind, answer: Answer): boolean {
     case 'question':
       return answer.type === 'answers' && answer.answers.length === kind.questions.length
   }
+}
+
+/** A turn's tokens. `input` counts every input token, cached or not; `cachedInput` is the part read from the cache. */
+export interface TokenUsage {
+  input: number
+  cachedInput: number
+  output: number
 }
 
 export type TurnOutcome = { type: 'completed' } | { type: 'interrupted' } | { type: 'failed'; message: string }

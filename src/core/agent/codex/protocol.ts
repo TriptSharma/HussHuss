@@ -1,6 +1,6 @@
 import { relative } from 'node:path'
 import { MCP_SERVER } from '../../control-protocol'
-import type { AgentEvent, Answer, FileDiff, MessageID, RequestID, ToolResult } from '../interface'
+import type { AgentEvent, Answer, FileDiff, MessageID, RequestID, TokenUsage, ToolResult, TurnOutcome } from '../interface'
 import type { CliProtocol } from '../runner-link'
 
 // Codex's app-server protocol (`codex app-server`: JSON-RPC, one message per line), as recorded by the
@@ -24,6 +24,9 @@ export class CodexProtocol implements CliProtocol {
   private calls = new Map<number, { resolve: (result: Json) => void; reject: (error: Error) => void }>()
   private threadID = ''
   private turnID = ''
+  /** The thread's token totals, now and when the running turn started. */
+  private total: TokenUsage = { input: 0, cachedInput: 0, output: 0 }
+  private turnStart: TokenUsage = this.total
   private turnStartCall = 0
   /** Message id of each open agent message, by item id. */
   private openText = new Map<string, MessageID>()
@@ -124,7 +127,13 @@ export class CodexProtocol implements CliProtocol {
     switch (method) {
       case 'turn/started':
         this.turnID = params.turn?.id ?? this.turnID
+        this.turnStart = this.total
         return []
+      case 'thread/tokenUsage/updated': {
+        const total = params.tokenUsage?.total ?? {}
+        this.total = { input: total.inputTokens ?? 0, cachedInput: total.cachedInputTokens ?? 0, output: total.outputTokens ?? 0 }
+        return []
+      }
       case 'item/started':
         return this.itemStarted(params.item ?? {}, params.turnId ?? this.turnID)
       case 'item/agentMessage/delta': {
@@ -178,9 +187,11 @@ export class CodexProtocol implements CliProtocol {
     this.openText.clear()
     this.items.clear()
     this.requests.clear()
-    if (turn.status === 'completed') events.push({ type: 'turnFinished', outcome: { type: 'completed' } })
-    else if (turn.status === 'interrupted') events.push({ type: 'turnFinished', outcome: { type: 'interrupted' } })
-    else events.push({ type: 'turnFinished', outcome: { type: 'failed', message: String(turn.error?.message ?? turn.status ?? 'failed') } })
+    // Codex reports the thread's running total: the turn's share is what it grew by.
+    const usage = { input: this.total.input - this.turnStart.input, cachedInput: this.total.cachedInput - this.turnStart.cachedInput, output: this.total.output - this.turnStart.output }
+    const outcome: TurnOutcome =
+      turn.status === 'completed' ? { type: 'completed' } : turn.status === 'interrupted' ? { type: 'interrupted' } : { type: 'failed', message: String(turn.error?.message ?? turn.status ?? 'failed') }
+    events.push(this.total === this.turnStart ? { type: 'turnFinished', outcome } : { type: 'turnFinished', outcome, usage })
     return events
   }
 
