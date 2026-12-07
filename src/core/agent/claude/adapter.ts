@@ -32,6 +32,13 @@ const BASE_ARGS = [
   '--permission-prompt-tool', 'stdio',
 ]
 
+/**
+ * Keeps your own instruction files and Claude Code memory out (DESIGN.md §9 Q7, T46). `--setting-sources project`
+ * already skips your settings, hooks, skills, plugins and agents, but CLAUDE.md files are read in every folder above
+ * the agent's, and worktrees live under your home, where ~/.claude/CLAUDE.md is one of them.
+ */
+const ISOLATION = JSON.stringify({ autoMemoryEnabled: false, claudeMdExcludes: [join(homedir(), '.claude/**'), join(homedir(), '*.md')] })
+
 /** Removes the write tools entirely (spike T04); asking the user writes nothing. */
 const READ_ONLY_TOOLS = 'Read,Grep,Glob,AskUserQuestion'
 
@@ -88,7 +95,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   }
 
   private start(id: string, config: LaunchConfig, sessionArgs: string[]): Promise<AgentSession> {
-    const args = [...BASE_ARGS, ...sessionArgs]
+    const args = [...BASE_ARGS, '--settings', ISOLATION, ...sessionArgs]
     const model = config.model ?? this.options.defaultModel
     if (model) args.push('--model', model)
     if (config.readOnly) args.push('--tools', READ_ONLY_TOOLS)

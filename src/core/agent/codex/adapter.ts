@@ -25,9 +25,10 @@ export function locateCodex(): string | undefined {
 
 /**
  * Apps and plugins bring their own MCP servers (ChatGPT connectors, computer use). `multi_agent_v2`
- * would keep Codex's own sub-agent tools on despite `agents.enabled = false` (see `start`).
+ * would keep Codex's own sub-agent tools on despite `agents.enabled = false` (see `start`). Your hooks
+ * and memories stay off too (DESIGN.md §9 Q7, T46).
  */
-const DISABLED_FEATURES = ['--disable', 'apps', '--disable', 'plugins', '--disable', 'multi_agent_v2']
+const DISABLED_FEATURES = ['--disable', 'apps', '--disable', 'plugins', '--disable', 'multi_agent_v2', '--disable', 'hooks', '--disable', 'memories']
 
 export interface CodexOptions extends RunnerOptions {
   /** The `codex` executable; found on the usual paths when missing. */
@@ -80,7 +81,8 @@ export class CodexAdapter implements AgentAdapter {
       ...(config.instructions ? { developerInstructions: config.instructions } : {}),
       config: overrides,
     }
-    const cli = [this.codex, ...DISABLED_FEATURES, 'app-server']
+    // Your `notify` program would run after every agent's turn.
+    const cli = [this.codex, ...DISABLED_FEATURES, '-c', 'notify=[]', 'app-server']
     return startRunner(this.options, { kind: this.kind, id }, this.capabilities, config, cli, {}, start)
   }
 

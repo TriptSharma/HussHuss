@@ -287,7 +287,7 @@ A forked reader shares its folder. A forked writer stays under the original's pa
 | 4 | Does Claude Code send every prompt to the app, including plans? | **Settled:** yes. Permissions, AskUserQuestion and ExitPlanMode all arrive as `can_use_tool`. |
 | 5 | Background helper (`agentd`) or the app alone | **Decided 2026-12-02:** keep the helper |
 | 6 | App name, which sets the tmux socket, branch prefix and folder names | **Decided:** `HussHuss` (tmux socket `husshuss`, branch prefix `husshuss/`) |
-| 7 | Should agents load your own CLI setup (CLAUDE.md, settings and hooks, your MCP servers and claude.ai connectors), or run isolated with only the app's tools? | **Default: isolated.** A per-project "Use my CLI setup" setting can turn it on later (task T44). |
+| 7 | Should agents load your own CLI setup (CLAUDE.md, settings and hooks, your MCP servers and claude.ai connectors), or run isolated with only the app's tools? | **Default: isolated.** A per-project "Use my CLI setup" setting can turn it on later (task T44). Claude Code: `--setting-sources project` skips your settings, hooks, skills, plugins and agents. `--settings` turns off auto-memory and excludes `~/.claude/**` and `~/*.md` from CLAUDE.md loading, which otherwise walks every folder above the worktree. The project's own CLAUDE.md still loads. Codex: your MCP servers, apps, plugins, hooks, memories and `notify` program are off. Its global `~/.codex/AGENTS.md` still loads: Codex reads it from `CODEX_HOME` with no switch to skip it (T46). |
 
 ## 10. Risks
 
