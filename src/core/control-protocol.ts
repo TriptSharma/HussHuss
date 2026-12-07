@@ -32,6 +32,13 @@ export const TOOLS = [
         name: { type: 'string', description: 'A short name for it, shown in the app.' },
         agent_type: { type: 'string', enum: ['claude-code', 'codex'], description: 'Which CLI runs it: Claude Code or Codex. Default: the same as you.' },
         task_id: { type: 'string', description: "A task from the task list for it to do: it becomes the task's assignee, and the task inProgress." },
+        after: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Agent ids of writers you started whose work this task builds on, such as code that its docs or tests cover. It is held, and starts only once each is merged into your branch, ' +
+            'from the commit that has their work; the merge result says when. If one is discarded or fails, it is cancelled and you are told. Leave it out for work that needs no one else\'s.',
+        },
         writes: {
           type: 'boolean',
           description:

@@ -693,6 +693,61 @@ describe('Agentd', () => {
       await done()
     })
 
+    it('holds a launch until the writers it waits for are merged (T55)', async () => {
+      const { base, lead, store, client, control, ids, spawn, commit, submit, merge, done } = await setup()
+      const told = (text: string) => store.entries(lead.id).some((e) => e.event.type === 'userMessage' && e.event.message.text.includes(text))
+      const hold = async (name: string, after: string[]) => {
+        const held = await control('lead', 'spawn_agent', { task: 'reply ok', name, after })
+        const id = /agent_id ([\w-]+)/.exec(held.text)?.[1]
+        if (id) ids.set(name, id)
+        return held.text
+      }
+      const mulFolder = await spawn('lead', 'mul')
+      const subFolder = await spawn('lead', 'sub')
+      await spawn('lead', 'reader', false)
+
+      // Held until both are merged; nothing else can name it yet.
+      expect(await hold('docs', [ids.get('mul')!, ids.get('sub')!])).toMatch(/^Held sub-agent "docs" with agent_id [\w-]+: it starts once mul and sub are merged into your branch/)
+      const docs = ids.get('docs')!
+      expect(JSON.parse((await control('lead', 'list_agents', {})).text)).toContainEqual(expect.objectContaining({ agent_id: docs, status: 'held', starts_after_merging: 'mul and sub' }))
+      expect((await control('lead', 'wait_for_agent', { agent_id: docs })).text).toMatch(/^docs hasn't started: it starts once mul and sub are merged/)
+      expect((await control('lead', 'send_to_agent', { agent_id: docs, message: 'hi' })).text).toMatch(/^docs hasn't started yet/)
+      expect((await control('lead', 'spawn_agent', { task: 'reply ok', after: [ids.get('reader')] })).text).toBe("after names writers you started, each on its own branch: reader isn't one.")
+      expect((await control('lead', 'spawn_agent', { task: 'reply ok', after: ['nope'] })).text).toBe('no sub-agent nope of yours')
+
+      // The first merge leaves it held, and names the writer still at work on an older branch.
+      await commit(mulFolder, 'def add(a, b):\n    return a + b\n\ndef mul(a, b):\n    return a * b\n', 'Add mul')
+      await submit('mul')
+      const first = (await merge('lead', 'mul')).text
+      expect(first).toContain(`These writers of yours are still at work on branches started before this merge, so they don't have it: sub (agent_id ${ids.get('sub')}).`)
+      expect(first).not.toContain('docs')
+
+      // The second starts it, from the commit with both.
+      await writeFile(join(subFolder, 'sub.py'), 'def sub(a, b):\n    return a - b\n')
+      await git(subFolder, ['add', 'sub.py'])
+      await git(subFolder, ['commit', '-q', '-m', 'Add sub'])
+      await submit('sub')
+      const second = (await merge('lead', 'sub')).text
+      expect(second).toMatch(new RegExp(`Now that its wait is over: Started sub-agent "docs" with agent_id ${docs}\\. It works on its own branch`))
+      expect(second).not.toContain('still at work')
+      const docsFolder = join(base, 'trees', 'repo', `docs-${docs.replaceAll('-', '').slice(0, 8)}`)
+      expect(await readFile(join(docsFolder, 'calc.py'), 'utf8')).toContain('def mul')
+      expect(existsSync(join(docsFolder, 'sub.py'))).toBe(true)
+      expect((await control('lead', 'wait_for_agent', { agent_id: docs })).text).toBe('ok')
+
+      // Discarding what it waits for cancels it, and what waits on it in turn; stopping a held one cancels it.
+      await spawn('lead', 'w')
+      await hold('tests', [ids.get('w')!])
+      await hold('notes', [ids.get('tests')!])
+      await hold('extra', [ids.get('docs')!])
+      expect((await control('lead', 'stop_agent', { agent_id: ids.get('extra') })).text).toBe(`Held sub-agent "extra" (agent_id ${ids.get('extra')}) was cancelled, so it never started: you stopped it.`)
+      await client.call({ type: 'discard', agent: ids.get('w')! })
+      await waitUntil('told', () => told(`Held sub-agent "tests" (agent_id ${ids.get('tests')}) was cancelled, so it never started: the user discarded w's branch.`))
+      await waitUntil('told', () => told(`Held sub-agent "notes" (agent_id ${ids.get('notes')}) was cancelled, so it never started: tests, which it waited for, was cancelled.`))
+      expect((await control('lead', 'wait_for_agent', { agent_id: ids.get('tests') })).text).toBe(`no sub-agent ${ids.get('tests')} of yours`)
+      await done()
+    })
+
     it('merges several writers into one branch, one after another or all at once', async () => {
       const { lead, client, listed, spawn, submit, merge, done } = await setup()
       const session = lead.sessionBranch!

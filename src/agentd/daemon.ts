@@ -67,6 +67,17 @@ interface Agent {
   stopping?: boolean
 }
 
+/** A spawn_agent call held until the writers it names are merged into its caller's branch (T55). */
+interface Held {
+  caller: Agent
+  name: string
+  writes: boolean
+  /** The ids of the writers it still waits for: started agents, or held ones. */
+  after: string[]
+  /** Starts it, and returns spawn_agent's usual result. */
+  start: () => Promise<string>
+}
+
 /**
  * The main agent's role (T34): a read-only coordinator that plans with the task list, delegates every
  * change, and merges the results. Without it, Codex reads its read-only sandbox as "no changes at all".
@@ -78,7 +89,8 @@ const COORDINATOR = [
   "A writing sub-agent gets its own git branch and worktree, from your folder's last commit. Use writes: false for research or review.",
   "After starting sub-agents, wait for them with wait_for_agent in the same turn, then reply. If you end your turn instead, each result that comes back while you're idle starts a turn of its own, which costs more. End your turn without waiting only when the work will take long and the user may want you meanwhile.",
   "When a writer hands in its report, read it and check its changes, then merge it into this session's branch with merge_agent, which marks its task done. If something is wrong, ask it for changes with send_to_agent rather than starting over.",
-  'Start a blocked task only once the tasks it waits for are merged, so that its branch has their work.',
+  "A blocked task must start from a branch that has the work it waits for. Start it with after set to the writers of those tasks: it is held, and starts by itself once they are merged into your branch. The merge result says when it starts, then wait for it.",
+  "A merge result also lists your writers still at work on branches from before that merge. If one of them needs the change, tell it with send_to_agent to merge your branch and adapt.",
   "Before you report back, read the merged result as a whole. If the parts don't fit together, start a follow-up task instead of passing the problem on.",
   'Use ask_user only for a decision you cannot make yourself; otherwise decide, and say what you assumed. Stop work that is no longer needed with stop_agent.',
   "The user brings the session's work into their own checkout with Merge session branch. Delegating is how changes are made here, not a way around your sandbox.",
@@ -179,6 +191,8 @@ export class Agentd {
   private readonly resuming = new Set<string>()
   /** Merges waiting for the user's review, by merge id. */
   private readonly reviews = new Map<string, PendingMerge>()
+  /** spawn_agent calls waiting for merges before they start, by the agent id they will have (T55). Kept in memory only. */
+  private readonly held = new Map<string, Held>()
 
   private readonly adapters: AgentdOptions['adapters']
   private readonly stamp: string
@@ -419,27 +433,16 @@ export class Agentd {
         const taskID = text(args.task_id)
         const todo = taskID ? this.store.tasks(caller.info.id).find((t) => t.id === taskID) : undefined
         if (taskID && !todo) throw new Error(`no task ${taskID} in this session's list`)
-        const child = await this.launch(kind, name, folder, !writes, caller)
-        const agent = this.agent(child.id)
-        // Stopped while it started: it would outlive the agent it reports to.
-        if (caller.stopping || !isRunning(caller)) {
-          await agent.session.stop().catch(() => undefined)
-          throw new Error('You were stopped while it started, so it was stopped too.')
-        }
-        await agent.session.send({ text: task, author: 'parent' })
-        const left = agent.origin?.uncommitted ?? 0
-        const where = agent.worktree
-          ? `It works on its own branch, ${agent.worktree.branch}, in ${agent.info.workingDirectory}. It starts from your last commit, ${agent.origin?.commit}.` +
-            (left ? ` Your ${left} uncommitted file${left === 1 ? " isn't" : "s aren't"} in its branch.` : '')
-          : writes
-            ? 'It works in your folder: yours is not in a git worktree, so it has no branch of its own, and no other writer can work there until it finishes.'
-            : 'It is read-only.'
-        if (todo) {
-          this.store.updateTask(caller.info.id, todo.id, { assignee: child.id, status: 'inProgress' })
-          this.broadcastAgents()
-        }
-        const assigned = todo ? ` It is assigned "${todo.title}", now inProgress; merging its branch marks it done.` : ''
-        return `Started sub-agent "${name}" with agent_id ${child.id}. ${where}${assigned} Its result comes back when it finishes: call wait_for_agent, or it is sent to you as a message.`
+        const id = randomUUID()
+        const start = () => this.startChild(caller, id, { kind, name, task, writes, todo })
+        const after = this.waitsFor(caller, args.after)
+        if (!after.length) return start()
+        this.held.set(id, { caller, name, writes, after, start })
+        const them = after.length === 1 ? 'it' : 'them'
+        return (
+          `Held sub-agent "${name}" with agent_id ${id}: it starts once ${this.names(after)} ${after.length === 1 ? 'is' : 'are'} merged into your branch, so its work starts from theirs. ` +
+          `Wait for ${them} and merge ${them} with merge_agent as usual: the merge's result says when ${name} starts, then wait for it. If one is discarded or fails, it's cancelled and you're told.`
+        )
       }
       case 'submit_work': {
         if (!caller.parent) throw new Error('submit_work is for sub-agents: it hands a report to the agent that started you, and you have none.')
@@ -465,6 +468,9 @@ export class Agentd {
       case 'merge_agent':
         return this.mergeAgent(caller, String(args.agent_id))
       case 'wait_for_agent': {
+        const held = this.held.get(String(args.agent_id))
+        // Waiting would hang: it starts only when the caller merges what it waits for.
+        if (held?.caller === caller) return `${held.name} hasn't started: it starts once ${this.names(held.after)} ${held.after.length === 1 ? 'is' : 'are'} merged into your branch. Wait for and merge those first; the merge's result says when ${held.name} starts.`
         const target = this.reach(caller, args.agent_id)
         const seconds = Math.min(Math.max(Number(args.timeout_seconds) || 600, 1), 1800)
         const finished = target.info.status === 'done' || target.info.status === 'failed' || (target.info.status === 'idle' && target.lastResult !== undefined)
@@ -483,17 +489,21 @@ export class Agentd {
       }
       case 'list_agents': {
         const mine = [...this.agents.values()].filter((agent) => isDescendant(agent, caller))
-        if (mine.length === 0) return 'You have no sub-agents.'
+        const held = [...this.held].filter(([, h]) => h.caller === caller || isDescendant(h.caller, caller))
+        if (mine.length + held.length === 0) return 'You have no sub-agents.'
         return JSON.stringify(
-          mine.map(({ info, parent, readOnly, worktree }) => ({
-            agent_id: info.id,
-            name: info.name,
-            kind: info.kind,
-            status: info.status,
-            parent_id: parent?.info.id,
-            writes: !readOnly,
-            ...(worktree ? { branch: worktree.branch } : {}),
-          })),
+          [
+            ...mine.map(({ info, parent, readOnly, worktree }) => ({
+              agent_id: info.id,
+              name: info.name,
+              kind: info.kind,
+              status: info.status,
+              parent_id: parent?.info.id,
+              writes: !readOnly,
+              ...(worktree ? { branch: worktree.branch } : {}),
+            })),
+            ...held.map(([id, h]) => ({ agent_id: id, name: h.name, status: 'held', parent_id: h.caller.info.id, writes: h.writes, starts_after_merging: this.names(h.after) })),
+          ],
           null,
           2,
         )
@@ -503,6 +513,7 @@ export class Agentd {
       case 'get_agent_status':
         return JSON.stringify(this.status(this.reach(caller, args.agent_id)), null, 2)
       case 'stop_agent':
+        if (this.held.get(String(args.agent_id))?.caller === caller) return this.cancelHeld(String(args.agent_id), 'you stopped it')
         return this.stopTree(this.reach(caller, args.agent_id))
       case 'ask_user':
         return this.askUser(caller, text(args.question), Array.isArray(args.options) ? args.options.map(text).filter(Boolean) : [])
@@ -535,11 +546,110 @@ export class Agentd {
     }
   }
 
+  /** spawn_agent's launch, now or once the writers it waits for are merged. */
+  private async startChild(caller: Agent, id: string, { kind, name, task, writes, todo }: { kind: AgentKind; name: string; task: string; writes: boolean; todo?: Task }): Promise<string> {
+    const child = await this.launch(kind, name, caller.info.workingDirectory, !writes, caller, undefined, id)
+    const agent = this.agent(child.id)
+    // Stopped while it started: it would outlive the agent it reports to.
+    if (caller.stopping || !isRunning(caller)) {
+      await agent.session.stop().catch(() => undefined)
+      throw new Error('You were stopped while it started, so it was stopped too.')
+    }
+    await agent.session.send({ text: task, author: 'parent' })
+    const left = agent.origin?.uncommitted ?? 0
+    const where = agent.worktree
+      ? `It works on its own branch, ${agent.worktree.branch}, in ${agent.info.workingDirectory}. It starts from your last commit, ${agent.origin?.commit}.` +
+        (left ? ` Your ${left} uncommitted file${left === 1 ? " isn't" : "s aren't"} in its branch.` : '')
+      : writes
+        ? 'It works in your folder: yours is not in a git worktree, so it has no branch of its own, and no other writer can work there until it finishes.'
+        : 'It is read-only.'
+    if (todo) {
+      this.store.updateTask(caller.info.id, todo.id, { assignee: child.id, status: 'inProgress' })
+      this.broadcastAgents()
+    }
+    const assigned = todo ? ` It is assigned "${todo.title}", now inProgress; merging its branch marks it done.` : ''
+    return `Started sub-agent "${name}" with agent_id ${child.id}. ${where}${assigned} Its result comes back when it finishes: call wait_for_agent, or it is sent to you as a message.`
+  }
+
   /** A sub-agent of the caller's, at any depth: the only agents its tools reach (DESIGN §7). The main agent's are every agent in its session. */
   private reach(caller: Agent, id: unknown): Agent {
     const target = this.agents.get(String(id))
+    const held = this.held.get(String(id))
+    if (held && (held.caller === caller || isDescendant(held.caller, caller))) throw new Error(`${held.name} hasn't started yet: it starts once ${this.names(held.after)} ${held.after.length === 1 ? 'is' : 'are'} merged.`)
     if (!target || !isDescendant(target, caller)) throw new Error(`no sub-agent ${String(id)} of yours`)
     return target
+  }
+
+  /** spawn_agent's `after` (T55): the caller's writers, started or held, that aren't merged into its branch yet. */
+  private waitsFor(caller: Agent, after: unknown): string[] {
+    if (after === undefined || (Array.isArray(after) && after.length === 0)) return []
+    if (!Array.isArray(after)) throw new Error('after must be a list of agent ids')
+    const own = ownBranch(caller)
+    if (!own) throw new Error("You own no branch to merge into, so nothing is merged before it starts: leave out after.")
+    const ids = [...new Set(after.map(String))]
+    return ids.filter((id) => {
+      const held = this.held.get(id)
+      if (held?.caller === caller) {
+        if (!held.writes) throw new Error(`${held.name} is read-only, so it is never merged: after names writers.`)
+        return true
+      }
+      const dep = this.reach(caller, id)
+      const { name } = dep.info
+      if (dep.parent !== caller || !dep.worktree) throw new Error(`after names writers you started, each on its own branch: ${name} isn't one.`)
+      if (this.store.merges(id).some((m) => m.status === 'merged' && m.targetBranch === own.branch)) return false
+      if (dep.info.removed) throw new Error(`${name}'s branch was discarded or merged elsewhere, so it won't be merged into yours.`)
+      if (dep.info.status === 'failed') throw new Error(`${name} failed, so it won't hand in its work as it is. Resume it with send_to_agent, or leave it out of after.`)
+      return true
+    })
+  }
+
+  /** Agents' names, by id, for messages: started agents or held ones. */
+  private names(ids: string[]): string {
+    const names = ids.map((id) => this.agents.get(id)?.info.name ?? this.held.get(id)?.name ?? id)
+    return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
+  }
+
+  /** Cancels a held launch, and any held on it in turn. Returns what its caller is told. */
+  private cancelHeld(id: string, why: string): string {
+    const held = this.held.get(id)
+    if (!held) return ''
+    this.held.delete(id)
+    for (const [other, h] of this.held) if (h.after.includes(id)) this.tell(h.caller, `held:${other}`, this.cancelHeld(other, `${held.name}, which it waited for, was cancelled`))
+    return `Held sub-agent "${held.name}" (agent_id ${id}) was cancelled, so it never started: ${why}.`
+  }
+
+  /** The agent was discarded or failed: launches held on it are cancelled, and their callers told. */
+  private failHolds(agent: Agent, why: string): void {
+    for (const [id, h] of this.held) if (h.after.includes(agent.info.id)) this.tell(h.caller, `held:${id}`, this.cancelHeld(id, why))
+  }
+
+  /**
+   * After `child` is merged into `branch` by `caller` (T55): launches held on it start once nothing else holds
+   * them, and the caller hears which of its writers still at work branched before this merge.
+   */
+  private async landed(caller: Agent, child: Agent, branch: string, commit?: string): Promise<string> {
+    const notes: string[] = []
+    for (const [id, h] of [...this.held]) {
+      if (!h.after.includes(child.info.id)) continue
+      const say = (text: string) => (h.caller === caller ? notes.push(text) : this.tell(h.caller, `held:${id}`, text))
+      if (ownBranch(h.caller)?.branch !== branch) say(this.cancelHeld(id, `${child.info.name} was merged into ${branch}, not your branch`))
+      else if (!isRunning(h.caller) || h.caller.stopping) this.cancelHeld(id, 'you were stopped')
+      else if ((h.after = h.after.filter((a) => a !== child.info.id)).length === 0) {
+        this.held.delete(id)
+        say(await h.start().then((started) => `Now that its wait is over: ${started}`, (error: unknown) => `Starting held sub-agent "${h.name}" failed: ${error instanceof Error ? error.message : String(error)}`))
+      }
+    }
+    if (commit) {
+      const working = [...this.agents.values()].filter((a) => a.parent === caller && a !== child && a.worktree && !a.info.removed && isRunning(a) && !this.store.report(a.info.id))
+      const behind: Agent[] = []
+      for (const a of working) if (!(await git(a.worktree!.path, ['merge-base', '--is-ancestor', commit, 'HEAD']).then(() => true, () => false))) behind.push(a)
+      if (behind.length)
+        notes.push(
+          `These writers of yours are still at work on branches started before this merge, so they don't have it: ${behind.map((a) => `${a.info.name} (agent_id ${a.info.id})`).join(', ')}. ` +
+            `If one needs this change, tell it with send_to_agent to run git merge ${branch} in its folder and adapt to it.`,
+        )
+    }
+    return notes.map((n) => ` ${n}`).join('')
   }
 
   private fail(message: string): never {
@@ -604,6 +714,7 @@ export class Agentd {
       }
     }
     tree.sort((a, b) => depth(a) - depth(b))
+    for (const [id, h] of this.held) if (h.caller === target || isDescendant(h.caller, target)) this.cancelHeld(id, 'its caller was stopped')
     const others = tree.filter((a) => a !== target).map((a) => a.info.name)
     if (tree.length === 0) return `${target.info.name} and its sub-agents had already ended.`
     return (
@@ -783,14 +894,13 @@ export class Agentd {
    * and worktree of its own (T24), also when its parent is read-only and shares a worktree itself. One
    * started in your own folder (a chat from before T23, or outside git) shares that folder.
    */
-  private async launch(kind: AgentKind, name: string, folder: string, readOnly: boolean, parent?: Agent, git?: 'ask' | 'init'): Promise<AgentInfo> {
+  private async launch(kind: AgentKind, name: string, folder: string, readOnly: boolean, parent?: Agent, git?: 'ask' | 'init', id: string = randomUUID()): Promise<AgentInfo> {
     const adapter = this.adapters[kind]
     if (!adapter) throw new AgentError('launchFailed', `${kind} is not available`)
     if (!parent && git && this.worktrees && !(await this.worktrees.canBranch(folder))) {
       if (git === 'ask') throw new AgentError('notGitRepo', `${folder} has no git commit to start branches from`)
       await this.worktrees.initRepo(folder)
     }
-    const id = randomUUID()
     const token = randomBytes(16).toString('hex')
     const branch = parent ? undefined : await this.worktrees?.startSession(folder, id)
     // Only from one of the app's worktrees: a writer started in your own folder (a chat from before T23) shares it, as before.
@@ -911,7 +1021,7 @@ export class Agentd {
     const outcome = await this.runMerge(child, own, report, !caller.readOnly)
     if (outcome.status) this.store.addMerge(id, { targetBranch: own.branch, status: outcome.status, commit: outcome.commit })
     if (outcome.failed) throw new Error(outcome.text)
-    return outcome.text + (await this.removeMerged(child, own))
+    return outcome.text + (await this.removeMerged(child, own)) + (await this.landed(caller, child, own.branch, outcome.commit))
   }
 
   /**
@@ -955,6 +1065,7 @@ export class Agentd {
     }
     Object.assign(agent.info, { branch: undefined, removed: true, pendingMerge: undefined })
     this.settleTasks(agent, 'failed')
+    this.failHolds(agent, `the user discarded ${name}'s branch`)
     this.broadcastAgents()
     if (agent.parent) this.tell(agent.parent, `discard:${agent.info.id}`, `The user discarded ${name}'s branch, ${tree.branch}: its work is gone and it has ended. Don't wait for it or merge it.`)
     return `Discarded ${name}'s branch ${tree.branch} and its folder.`
@@ -1061,7 +1172,7 @@ export class Agentd {
       const outcome = await this.runMerge(child, own, report, false)
       this.store.setMerge(id, { status: outcome.status ?? 'merged', commit: outcome.commit })
       done()
-      const text = outcome.text + (outcome.failed ? '' : await this.removeMerged(child, own))
+      const text = outcome.text + (outcome.failed ? '' : (await this.removeMerged(child, own)) + (await this.landed(caller, child, own.branch, outcome.commit)))
       this.tell(caller, `review:${id}`, `The user approved merging ${name}. ${text}`)
       return text
     }
@@ -1138,7 +1249,10 @@ export class Agentd {
       }
       case 'ended':
         if (!live) return
-        if (event.end.type === 'crashed') this.settleTasks(agent, 'failed')
+        if (event.end.type === 'crashed') {
+          this.settleTasks(agent, 'failed')
+          this.failHolds(agent, `${agent.info.name} crashed`)
+        }
         // A crash always reaches the parent (DESIGN §8); a stop only answers waiters, so stopping everything wakes no one.
         if (agent.waiters.size > 0 || event.end.type === 'crashed') this.deliver(agent, event.end.type === 'stopped' ? `${agent.info.name} was stopped.` : `${agent.info.name} crashed: ${event.end.message}`)
         return
