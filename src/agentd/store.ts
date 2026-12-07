@@ -108,12 +108,19 @@ const MIGRATIONS = [
     id TEXT PRIMARY KEY,
     child_agent_id TEXT NOT NULL REFERENCES agent(id),
     target_branch TEXT NOT NULL,
-    status TEXT NOT NULL, -- merged or conflict; pendingReview and rejected come with review (T28)
-    reviewer TEXT NOT NULL, -- parent, or me once review is on (T28)
+    status TEXT NOT NULL, -- merged, conflict, pendingReview or rejected (changes requested in review)
+    reviewer TEXT NOT NULL, -- parent, or me when review is on (T28)
     commit_sha TEXT, -- the merge commit
     created_at INTEGER NOT NULL
   );
   CREATE INDEX merge_child ON merge(child_agent_id);
+  `,
+  // Review (T28): an agent's own review setting, and for a merge that waits for the user, who asked for it, with which report, and their feedback.
+  `
+  ALTER TABLE agent ADD COLUMN review_required INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE merge ADD COLUMN by_agent_id TEXT REFERENCES agent(id);
+  ALTER TABLE merge ADD COLUMN report_id TEXT REFERENCES report(id);
+  ALTER TABLE merge ADD COLUMN feedback TEXT;
   `,
 ]
 
@@ -161,7 +168,16 @@ export interface Report {
   submittedAt: number
 }
 
-export type MergeStatus = 'merged' | 'conflict'
+export type MergeStatus = 'merged' | 'conflict' | 'pendingReview' | 'rejected'
+
+/** A merge waiting for the user's review: whose branch, into which branch, asked for by which agent, with which report. */
+export interface PendingMerge {
+  id: string
+  child: string
+  targetBranch: string
+  by: string
+  report: string
+}
 
 /** One merge_agent attempt: into which branch, how it went, and the merge commit when it went through. */
 export interface Merge {
@@ -171,7 +187,7 @@ export interface Merge {
 }
 
 /** An agent as the store has it: the token only as its hash. */
-export type StoredAgent = Omit<NewAgent, 'token' | 'project'> & { project: string; status: AgentStatus; tokenHash: string; unread: [string, string][] }
+export type StoredAgent = Omit<NewAgent, 'token' | 'project'> & { project: string; status: AgentStatus; tokenHash: string; unread: [string, string][]; review: boolean }
 
 export class Store {
   private constructor(private readonly db: DatabaseSync) {}
@@ -264,6 +280,21 @@ export class Store {
     this.db.prepare('UPDATE project SET setup_script = ? WHERE path = ?').run(script.trim() ? script : null, project)
   }
 
+  /** Whether every merge in the project waits for the user's review. */
+  projectReview(project: string): boolean {
+    const row = this.db.prepare('SELECT review_required FROM project WHERE path = ?').get(project) as { review_required: number } | undefined
+    return row?.review_required === 1
+  }
+
+  setProjectReview(project: string, on: boolean): void {
+    this.db.prepare('UPDATE project SET review_required = ? WHERE path = ?').run(on ? 1 : 0, project)
+  }
+
+  /** Whether merges of this agent, and of the agents under it, wait for the user's review. */
+  setReview(agent: string, on: boolean): void {
+    this.db.prepare('UPDATE agent SET review_required = ? WHERE id = ?').run(on ? 1 : 0, agent)
+  }
+
   setUnread(agent: string, unread: [string, string][]): void {
     this.db.prepare('UPDATE agent SET unread_json = ? WHERE id = ?').run(unread.length ? JSON.stringify(unread) : null, agent)
   }
@@ -297,7 +328,7 @@ export class Store {
   agents(): StoredAgent[] {
     const rows = this.db
       .prepare(
-        `SELECT agent.id, kind, agent.name, status, parent_id, writes, working_directory, branch, agent.worktree_path, tmux_window, cli_session_ref, token_hash, unread_json,
+        `SELECT agent.id, kind, agent.name, status, parent_id, writes, working_directory, branch, agent.worktree_path, tmux_window, cli_session_ref, token_hash, unread_json, agent.review_required,
                 project.path, CASE WHEN session.main_agent_id = agent.id THEN session.session_branch END AS session_branch, base_branch,
                 session.worktree_path AS session_worktree
          FROM agent JOIN session ON session.id = agent.session_id JOIN project ON project.id = session.project_id
@@ -319,6 +350,7 @@ export class Store {
       sessionRef: JSON.parse(String(row.cli_session_ref)) as SessionRef,
       tokenHash: String(row.token_hash),
       unread: row.unread_json === null ? [] : (JSON.parse(String(row.unread_json)) as [string, string][]),
+      review: row.review_required === 1,
     }))
   }
 
@@ -332,16 +364,48 @@ export class Store {
 
   /** The agent's latest report: a later one replaces it. */
   report(agent: string): Report | undefined {
-    const row = this.db.prepare('SELECT id, goal, approach, assumptions_json, submitted_at FROM report WHERE agent_id = ? ORDER BY rowid DESC LIMIT 1').get(agent) as
+    return this.reportWhere('agent_id = ? ORDER BY rowid DESC LIMIT 1', agent)
+  }
+
+  reportByID(id: string): Report | undefined {
+    return this.reportWhere('id = ?', id)
+  }
+
+  private reportWhere(where: string, value: string): Report | undefined {
+    const row = this.db.prepare(`SELECT id, goal, approach, assumptions_json, submitted_at FROM report WHERE ${where}`).get(value) as
       | { id: string; goal: string; approach: string; assumptions_json: string; submitted_at: number }
       | undefined
     return row && { id: row.id, goal: row.goal, approach: row.approach, assumptions: JSON.parse(row.assumptions_json) as Report['assumptions'], submittedAt: row.submitted_at }
   }
 
-  addMerge(child: string, { targetBranch, status, commit }: { targetBranch: string; status: MergeStatus; commit?: string }): void {
+  /** The user's verdict on each of the report's assumptions, in order. */
+  setVerdicts(report: string, verdicts: ('accepted' | 'rejected')[]): void {
+    const found = this.reportByID(report)
+    if (!found) return
+    const assumptions = found.assumptions.map((a, i) => ({ text: a.text, verdict: verdicts[i] ?? 'accepted' }))
+    this.db.prepare('UPDATE report SET assumptions_json = ? WHERE id = ?').run(JSON.stringify(assumptions), report)
+  }
+
+  /** Records a merge attempt; one waiting for review names the agent that asked and the report it was asked with. Returns its id. */
+  addMerge(child: string, { targetBranch, status, commit, by, report }: { targetBranch: string; status: MergeStatus; commit?: string; by?: string; report?: string }): string {
+    const id = randomUUID()
     this.db
-      .prepare("INSERT INTO merge (id, child_agent_id, target_branch, status, reviewer, commit_sha, created_at) VALUES (?, ?, ?, ?, 'parent', ?, ?)")
-      .run(randomUUID(), child, targetBranch, status, commit ?? null, Date.now())
+      .prepare('INSERT INTO merge (id, child_agent_id, target_branch, status, reviewer, commit_sha, by_agent_id, report_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, child, targetBranch, status, status === 'pendingReview' ? 'me' : 'parent', commit ?? null, by ?? null, report ?? null, Date.now())
+    return id
+  }
+
+  /** How a reviewed merge ended: merged or conflicting once approved, or rejected with the user's feedback. */
+  setMerge(id: string, { status, commit, feedback }: { status: MergeStatus; commit?: string; feedback?: string }): void {
+    this.db.prepare('UPDATE merge SET status = ?, commit_sha = ?, feedback = ? WHERE id = ?').run(status, commit ?? null, feedback ?? null, id)
+  }
+
+  /** Merges waiting for the user's review, oldest first. */
+  pendingMerges(): PendingMerge[] {
+    const rows = this.db
+      .prepare("SELECT id, child_agent_id, target_branch, by_agent_id, report_id FROM merge WHERE status = 'pendingReview' ORDER BY rowid")
+      .all() as Record<string, string>[]
+    return rows.map((row) => ({ id: row.id!, child: row.child_agent_id!, targetBranch: row.target_branch!, by: row.by_agent_id!, report: row.report_id! }))
   }
 
   /** Every merge attempt of the agent's branch, oldest first. */

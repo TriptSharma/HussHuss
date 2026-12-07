@@ -54,7 +54,7 @@ describe('Store', () => {
     reopened.close()
 
     const db = new DatabaseSync(path)
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 5 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 6 })
     expect(db.prepare('SELECT count(*) n FROM project').get()).toEqual({ n: 1 }) // one project for one folder
     expect(db.prepare('SELECT count(*) n FROM session').get()).toEqual({ n: 2 })
     expect(db.prepare("SELECT status, token_hash FROM agent WHERE id = 'a1'").get()).toEqual({
@@ -103,6 +103,36 @@ describe('Store', () => {
     store.close()
 
     expect(Store.open(path).report('kid')).toMatchObject({ goal: 'Add mul', approach: 'Edited calc.py', assumptions: [{ text: 'Integers only' }] })
+    await dir.remove()
+  })
+
+  it('keeps review settings, merges waiting for review, and the verdicts on assumptions', async () => {
+    const dir = await tempDir('store review')
+    const path = join(dir.path, 'husshuss.db')
+    const store = Store.open(path)
+    store.addAgent(agent('lead', dir.path))
+    store.addAgent({ ...agent('kid', dir.path), parentID: 'lead' })
+    const project = store.agents()[0]!.project
+    expect(store.projectReview(project)).toBe(false)
+    store.setProjectReview(project, true)
+    store.setReview('kid', true)
+    const report = store.addReport('kid', { goal: 'Add mul', approach: 'Edited calc.py', assumptions: ['Integers only', 'No docs'] })
+    const waiting = store.addMerge('kid', { targetBranch: 'session', status: 'pendingReview', by: 'lead', report: report.id })
+    store.addMerge('kid', { targetBranch: 'session', status: 'merged', commit: 'abc' })
+    store.close()
+
+    const again = Store.open(path)
+    expect(again.projectReview(project)).toBe(true)
+    expect(again.agents().map((a) => a.review)).toEqual([false, true])
+    expect(again.pendingMerges()).toEqual([{ id: waiting, child: 'kid', targetBranch: 'session', by: 'lead', report: report.id }])
+    again.setVerdicts(report.id, ['accepted', 'rejected'])
+    again.setMerge(waiting, { status: 'rejected', feedback: 'Handle floats' })
+    expect(again.pendingMerges()).toEqual([])
+    expect(again.reportByID(report.id)!.assumptions).toEqual([
+      { text: 'Integers only', verdict: 'accepted' },
+      { text: 'No docs', verdict: 'rejected' },
+    ])
+    expect(again.merges('kid').map((m) => m.status)).toEqual(['rejected', 'merged'])
     await dir.remove()
   })
 

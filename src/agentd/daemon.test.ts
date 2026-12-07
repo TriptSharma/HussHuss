@@ -277,9 +277,11 @@ describe('Agentd', () => {
         }
       }
       const store = Store.open(join(base, 'husshuss.db'))
-      const agentd = new Agentd({ adapters: { fake: new TokenFake() }, stamp: 's', onQuit: () => undefined, store, worktrees: new WorktreeManager(join(base, 'trees')) })
+      const worktrees = new WorktreeManager(join(base, 'trees'))
+      const agentd = new Agentd({ adapters: { fake: new TokenFake() }, stamp: 's', onQuit: () => undefined, store, worktrees })
       await agentd.listen(join(base, 'ui.sock'), join(base, 'control.sock'))
-      const client = await UiClient.connect(join(base, 'ui.sock'), { agents: () => undefined, backlog: () => undefined, entry: () => undefined, closed: () => undefined })
+      let agents: AgentInfo[] = []
+      const client = await UiClient.connect(join(base, 'ui.sock'), { agents: (list) => (agents = list), backlog: () => undefined, entry: () => undefined, closed: () => undefined })
       const lead = (await client.call({ type: 'launch', kind: 'fake', name: 'lead', workingDirectory: repo, readOnly: true })) as AgentInfo
       const control = (who: string, tool: string, args: Record<string, unknown>) => callControl(join(base, 'control.sock'), { token: tokens.get(who)!, tool, args })
       const ids = new Map<string, string>()
@@ -303,7 +305,7 @@ describe('Agentd', () => {
         store.close()
         await dir.remove()
       }
-      return { repo, lead, store, control, ids, spawn, commit, submit, merge, done }
+      return { base, repo, lead, store, worktrees, client, listed: () => agents, control, ids, spawn, commit, submit, merge, done }
     }
 
     it("merges a writer into the session branch with its report, and sends a conflict back to the writer", async () => {
@@ -358,6 +360,78 @@ describe('Agentd', () => {
       await submit('two')
       expect((await merge('lead', 'two')).text).toMatch(/^Merged two: 2 commits from husshuss\/two-\w+ into husshuss\/session-\w+, as \w+\.$/)
       expect(store.merges(ids.get('two')!).map((m) => m.status)).toEqual(['conflict', 'merged'])
+      await done()
+    })
+
+    it("holds a merge for the user's review when the project or an agent asks for it", async () => {
+      const { base, lead, store, worktrees, client, listed, control, ids, spawn, commit, submit, merge, done } = await setup()
+      const session = lead.sessionBranch!
+      const told = (text: string) => store.entries(lead.id).some((e) => e.event.type === 'userMessage' && e.event.message.author === 'system' && e.event.message.text.includes(text))
+      const waiting = (name: string) => listed().find((a) => a.name === name)?.pendingMerge
+
+      // With the project's review on, merge_agent waits, and the review shows on the agent with its report and diff.
+      await client.call({ type: 'setProjectSettings', agent: lead.id, script: '', review: true })
+      const adder = await spawn('lead', 'adder')
+      await commit(adder, 'def add(a, b):\n    return a + b\n\n\ndef mul(a, b):\n    return a * b\n', 'Add mul')
+      await submit('adder')
+      expect((await merge('lead', 'adder')).text).toBe(`adder's merge into ${session} is waiting for the user's review. Their decision comes to you as a message; carry on meanwhile.`)
+      expect((await merge('lead', 'adder')).text).toBe("adder is already waiting for the user's review.")
+      await waitUntil('review shown', () => waiting('adder') !== undefined)
+      const first = waiting('adder')!
+      expect(first).toMatchObject({ into: session, by: lead.id, report: { goal: 'adder goal', approach: 'adder approach', assumptions: ['adder assumption'] } })
+      expect(await client.call({ type: 'reviewDiff', merge: first.id })).toContain('+def mul(a, b):')
+      expect(await git(lead.workingDirectory, ['log', '-1', '--format=%s'])).toBe('first') // nothing merged yet
+
+      // Requesting changes sends adder back with the feedback and the rejected assumption, and tells the lead.
+      await expect(client.call({ type: 'review', merge: first.id, approve: true, feedback: '', rejected: [0] })).rejects.toThrow('request changes instead of approving')
+      await expect(client.call({ type: 'review', merge: first.id, approve: false, feedback: ' ', rejected: [] })).rejects.toThrow('Say what to change')
+      expect(await client.call({ type: 'review', merge: first.id, approve: false, feedback: 'Add a docstring', rejected: [0] })).toBe('adder was sent back with your changes.')
+      const changes = 'Add a docstring\n\nRejected assumptions:\n- adder assumption'
+      expect(store.entries(ids.get('adder')!).some((e) => e.event.type === 'userMessage' && e.event.message.text.includes(changes))).toBe(true)
+      await waitUntil('lead told of the changes', () => told(`The user asked adder for changes instead of merging it:\n\n${changes}\n\nadder was sent back`))
+      expect(store.report(ids.get('adder')!)!.assumptions).toEqual([{ text: 'adder assumption', verdict: 'rejected' }])
+      await waitUntil('review closed', () => waiting('adder') === undefined)
+      await control('lead', 'wait_for_agent', { agent_id: ids.get('adder') })
+
+      // It resubmits; the user approves, the merge goes in with the new report, and the lead is told.
+      await commit(adder, '"""Calculator."""\n\n\ndef add(a, b):\n    return a + b\n\n\ndef mul(a, b):\n    return a * b\n', 'Docstring')
+      await submit('adder')
+      expect((await merge('lead', 'adder')).text).toContain("waiting for the user's review")
+      await waitUntil('second review', () => waiting('adder') !== undefined)
+      const second = waiting('adder')!
+      expect(await client.call({ type: 'review', merge: second.id, approve: true, feedback: '', rejected: [] })).toMatch(new RegExp(`^Merged adder: 2 commits from husshuss/adder-\\w+ into ${session}`))
+      await waitUntil('lead told of the approval', () => told('The user approved merging adder. Merged adder: 2 commits'))
+      expect(await readFile(join(lead.workingDirectory, 'calc.py'), 'utf8')).toContain('Calculator.')
+      expect(store.merges(ids.get('adder')!).map((m) => m.status)).toEqual(['rejected', 'merged'])
+      await expect(client.call({ type: 'review', merge: second.id, approve: true, feedback: '', rejected: [] })).rejects.toThrow('no longer waiting for review')
+
+      // An agent's own setting covers the agents under it; with the project's off, the others merge at once.
+      await client.call({ type: 'setProjectSettings', agent: lead.id, script: '', review: false })
+      await spawn('lead', 'writer')
+      await client.call({ type: 'setReview', agent: ids.get('writer')!, on: true })
+      await waitUntil('writer reviewed', () => listed().find((a) => a.name === 'writer')?.review === true)
+      const sub = await spawn('writer', 'sub')
+      await commit(sub, 'def add(a, b):\n    return a + b  # sub\n', 'Sub')
+      await submit('sub')
+      expect((await merge('writer', 'sub')).text).toContain("waiting for the user's review")
+      const other = await spawn('lead', 'other')
+      await writeFile(join(other, 'other.txt'), 'other\n')
+      await git(other, ['add', 'other.txt'])
+      await git(other, ['commit', '-q', '-m', 'Other'])
+      await submit('other')
+      expect((await merge('lead', 'other')).text).toMatch(/^Merged other: 1 commit/)
+
+      // A review still waiting comes back after a restart.
+      const restarted = new Agentd({ adapters: { fake: new FakeAgentAdapter() }, stamp: 's', onQuit: () => undefined, store, worktrees })
+      await restarted.listen(join(base, 'two.sock'))
+      await restarted.reattach()
+      let after: AgentInfo[] = []
+      const again = await UiClient.connect(join(base, 'two.sock'), { agents: (list) => (after = list), backlog: () => undefined, entry: () => undefined, closed: () => undefined })
+      await waitUntil('agents after restart', () => after.some((a) => a.pendingMerge))
+      expect(after.filter((a) => a.pendingMerge).map((a) => [a.name, a.pendingMerge!.by])).toEqual([['sub', ids.get('writer')]])
+      expect(after.find((a) => a.name === 'writer')!.review).toBe(true)
+      again.close()
+      await restarted.close()
       await done()
     })
 
@@ -420,11 +494,11 @@ describe('Agentd', () => {
     const control = (who: string, tool: string, args: Record<string, unknown>) => callControl(join(base, 'control.sock'), { token: tokens.get(who)!, tool, args })
 
     const lead = (await client.call({ type: 'launch', kind: 'fake', name: 'lead', workingDirectory: repo, readOnly: true })) as AgentInfo
-    expect(await client.call({ type: 'setupScript', agent: lead.id })).toEqual({ project: repo, script: '' })
+    expect(await client.call({ type: 'projectSettings', agent: lead.id })).toEqual({ project: repo, script: '', review: false })
     expect(existsSync(join(lead.workingDirectory, '.env'))).toBe(false)
     const script = 'cp "$HUSSHUSS_PROJECT/.env" . && pwd > setup-ran.txt'
-    await client.call({ type: 'setSetupScript', agent: lead.id, script })
-    expect(await client.call({ type: 'setupScript', agent: lead.id })).toEqual({ project: repo, script })
+    await client.call({ type: 'setProjectSettings', agent: lead.id, script, review: false })
+    expect(await client.call({ type: 'projectSettings', agent: lead.id })).toEqual({ project: repo, script, review: false })
 
     // A writer's worktree is set up before it starts, from your project folder.
     const spawned = await control('lead', 'spawn_agent', { task: 'reply ok', name: 'writer' })
@@ -435,12 +509,12 @@ describe('Agentd', () => {
     // So is a new chat's session worktree; the script is the project's, so every chat there gets it.
     const second = (await client.call({ type: 'launch', kind: 'fake', name: 'second', workingDirectory: repo, readOnly: true })) as AgentInfo
     expect(await readFile(join(second.workingDirectory, '.env'), 'utf8')).toBe('SECRET=1\n')
-    expect(await client.call({ type: 'setupScript', agent: second.id })).toEqual({ project: repo, script })
+    expect(await client.call({ type: 'projectSettings', agent: second.id })).toEqual({ project: repo, script, review: false })
     // A reader gets no worktree, so nothing runs.
     expect((await control('lead', 'spawn_agent', { task: 'reply ok', name: 'reader', writes: false })).isError).toBeFalsy()
 
     // A failing script stops the start with the end of its output, and leaves no branch or worktree behind.
-    await client.call({ type: 'setSetupScript', agent: second.id, script: 'echo installing; echo "no such package" >&2; exit 3' })
+    await client.call({ type: 'setProjectSettings', agent: second.id, script: 'echo installing; echo "no such package" >&2; exit 3', review: false })
     const failed = await control('lead', 'spawn_agent', { task: 'reply ok', name: 'broken' })
     expect(failed.isError).toBe(true)
     expect(failed.text).toContain("The project's setup script failed with exit code 3")
@@ -451,8 +525,8 @@ describe('Agentd', () => {
     expect(JSON.parse((await control('lead', 'list_agents', {})).text).map((a: { name: string }) => a.name)).toEqual(['writer', 'reader'])
 
     // An empty script clears it.
-    await client.call({ type: 'setSetupScript', agent: lead.id, script: '  \n' })
-    expect(await client.call({ type: 'setupScript', agent: lead.id })).toEqual({ project: repo, script: '' })
+    await client.call({ type: 'setProjectSettings', agent: lead.id, script: '  \n', review: false })
+    expect(await client.call({ type: 'projectSettings', agent: lead.id })).toEqual({ project: repo, script: '', review: false })
 
     await agentd.stopAll()
     await agentd.close()

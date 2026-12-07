@@ -202,13 +202,13 @@ Changes from the v1 sketch, settled while building T10:
 |---|---|
 | `project` | id, path, name, is_git, setup_script, review_required, proof_required |
 | `session` | id, project_id, main_agent_id, base_branch, session_branch, worktree_path |
-| `agent` | id, session_id, parent_id, kind, name, status, writes, depth, branch, worktree_path, tmux_window, cli_session_ref, token_hash |
+| `agent` | id, session_id, parent_id, kind, name, status, writes, depth, branch, worktree_path, tmux_window, cli_session_ref, token_hash, review_required (covers the agents under it too) |
 | `conversation` | id, agent_id, forked_from_conversation_id, forked_at_message_id |
 | `message` | conversation_id, seq, author (me, agent, parent, system), content_json (one agent event and the answer it carried, as the UI protocol's `Entry`), status (the agent's status after it), created_at |
 | `request` | id, agent_id, kind, payload_json, status (open, answered), answer_json, created_at, answered_at |
 | `task` | id, session_id, title, assignee_agent_id, status (to do, in progress, in review, merged, failed), branch |
 | `report` | id, agent_id, task_id, goal, approach, assumptions_json (each with a verdict), proof_json, submitted_at |
-| `merge` | id, child_agent_id, target_branch, status (pending review, merged, conflict, rejected), reviewer (parent or me), commit_sha |
+| `merge` | id, child_agent_id, target_branch, status (pending review, merged, conflict, rejected), reviewer (parent or me), commit_sha, by_agent_id (who asked), report_id (the report reviewed), feedback (the changes asked for) |
 | `permission_rule` | id, scope (agent or project), scope_id, pattern, decision. Backs "Always allow". |
 
 The store is the source of truth. tmux holds only running processes, so everything can be rebuilt after a reboot. The store lives at `~/Library/Application Support/HussHuss/husshuss.db`, beside the UI socket. Migrations are numbered by `PRAGMA user_version`; T19 creates `project`, `session`, `agent`, `conversation`, `message`, `request` and `task`, and the later tables come with the tasks that use them. `request` is keyed by (agent_id, id) because request ids are only unique per agent.
@@ -221,7 +221,7 @@ The store is the source of truth. tmux holds only running processes, so everythi
 
 **Question or permission.** The adapter emits `.request`. The Orchestrator stores it, marks the agent as waiting, pins a card in that agent's chat, raises the Needs you count and sends a notification. Your answer goes through `respond`, and the card stays in the chat in its answered state.
 
-**Finish and merge.** The worker commits and calls `submit_work(goal, approach, assumptions, proof?)`. Its parent is notified, reads the report and diff, and calls `merge_agent`. If review is on, the merge waits in the review queue for you. agentd merges into the parent's branch with the report in the commit message. On a conflict, the merge is marked and handed to a worker, or to you. The worktree is removed only after a successful merge or an explicit discard.
+**Finish and merge.** The worker commits and calls `submit_work(goal, approach, assumptions, proof?)`. Its parent is notified, reads the report and diff, and calls `merge_agent`. If review is on (the project's setting, or the agent's or an ancestor's own), the merge waits in the review queue for you: approve, and agentd merges and tells the agent that asked; or request changes, with feedback and rejected assumptions, and the worker is sent back while the asker is told. agentd merges into the parent's branch with the report in the commit message. On a conflict, the merge is marked and handed to a worker, or to you. The worktree is removed only after a successful merge or an explicit discard.
 
 **Fork.** "Fork from here" calls the adapter's `fork(session, at)`. A new conversation row records where it came from. A forked worker gets a new worktree; a forked main agent gets a new session branch.
 

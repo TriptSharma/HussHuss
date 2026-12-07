@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import type { AgentKind, AgentStatus } from '../core/agent/interface'
-import type { AgentInfo, SetupScript } from '../preload/api'
+import type { AgentInfo, ProjectSettings } from '../preload/api'
 import { agentTree } from './agent-tree'
 import { ChatItem } from './ChatItem'
 import { RequestCard } from './RequestCard'
+import { ReviewQueue } from './ReviewQueue'
 import { TerminalView } from './TerminalView'
 import { type Item, emptyTranscript, reduce } from './transcript'
 
@@ -25,9 +26,11 @@ export function App() {
   const [selected, setSelected] = useState<string>()
   const [error, setError] = useState<string>()
   const [starting, setStarting] = useState<AgentKind>()
+  const [reviewing, setReviewing] = useState(false)
   useEffect(() => window.husshuss.onAgents(setAgents), [])
   useEffect(() => void window.husshuss.kinds().then(setKinds), [])
   const agent = agents.find((a) => a.id === selected)
+  const waiting = agents.filter((a) => a.pendingMerge).length
 
   // The project's setup script can take minutes, so the button says it's starting.
   const newChat = (kind: AgentKind) => {
@@ -50,15 +53,20 @@ export function App() {
             <button
               key={a.id}
               type="button"
-              className={a.id === selected ? 'chat-link selected' : 'chat-link'}
+              className={a.id === selected && !reviewing ? 'chat-link selected' : 'chat-link'}
               style={{ paddingLeft: 8 + depth * 16 }}
-              onClick={() => setSelected(a.id)}
+              onClick={() => (setSelected(a.id), setReviewing(false))}
             >
               <span className={`dot ${a.status}`} role="img" aria-label={STATUS_LABEL[a.status]} />
               <span className="name">{a.name}</span>
             </button>
           ))}
         </nav>
+        {(waiting > 0 || reviewing) && (
+          <button type="button" aria-pressed={reviewing} onClick={() => setReviewing(!reviewing)}>
+            Review ({waiting})
+          </button>
+        )}
         {kinds.map((kind) => (
           <button key={kind} type="button" disabled={starting === kind} onClick={() => newChat(kind)}>
             {starting === kind ? 'Starting…' : NEW_CHAT[kind]}
@@ -66,7 +74,9 @@ export function App() {
         ))}
         {error && <p className="notice error">{error}</p>}
       </aside>
-      {agent ? (
+      {reviewing ? (
+        <ReviewQueue agents={agents} />
+      ) : agent ? (
         <AgentChat key={agent.id} agent={agent} />
       ) : (
         <main className="chat">
@@ -86,7 +96,7 @@ function AgentChat({ agent }: { agent: AgentInfo }) {
   const ended = agent.status === 'done' || agent.status === 'failed'
   const fail = (error: unknown) => dispatch({ error: error instanceof Error ? error.message : String(error) })
   const [raw, setRaw] = useState(false)
-  const [editingSetup, setEditingSetup] = useState(false)
+  const [editingProject, setEditingProject] = useState(false)
   const requests =items.filter((item): item is Extract<Item, { kind: 'request' }> => item.kind === 'request' && item.open)
 
   // Follow new output only while the view is scrolled to the bottom.
@@ -103,9 +113,17 @@ function AgentChat({ agent }: { agent: AgentInfo }) {
         {agent.name} <span className="muted">· {KIND_LABEL[agent.kind]} · {STATUS_LABEL[agent.status]}</span>
         <span className="actions">
           {agent.sessionBranch && <MergeButton agent={agent} done={(notice) => dispatch({ notice })} fail={fail} />}
+          <button
+            type="button"
+            aria-pressed={agent.review === true}
+            title="Merges of this agent and the agents under it wait for your review"
+            onClick={() => window.husshuss.setReview(agent.id, !agent.review).catch(fail)}
+          >
+            Review merges
+          </button>
           {!agent.parent && (
-            <button type="button" aria-pressed={editingSetup} onClick={() => setEditingSetup(!editingSetup)}>
-              Setup script
+            <button type="button" aria-pressed={editingProject} onClick={() => setEditingProject(!editingProject)}>
+              Project settings
             </button>
           )}
           {agent.attachCommand && (
@@ -118,7 +136,7 @@ function AgentChat({ agent }: { agent: AgentInfo }) {
           )}
         </span>
       </header>
-      {editingSetup && <SetupScriptEditor agent={agent.id} close={() => setEditingSetup(false)} fail={fail} />}
+      {editingProject && <ProjectSettingsEditor agent={agent.id} close={() => setEditingProject(false)} fail={fail} />}
       {raw ? (
         <TerminalView agent={agent.id} />
       ) : (
@@ -194,16 +212,18 @@ function MergeButton({ agent, done, fail }: { agent: AgentInfo; done: (notice: s
   )
 }
 
-/** The project's setup script, which runs in each of its new worktrees before the agent starts. */
-function SetupScriptEditor({ agent, close, fail }: { agent: string; close: () => void; fail: (error: unknown) => void }) {
-  const [setup, setSetup] = useState<SetupScript>()
+/** The project's settings: whether every merge waits for your review, and the setup script each new worktree runs. */
+function ProjectSettingsEditor({ agent, close, fail }: { agent: string; close: () => void; fail: (error: unknown) => void }) {
+  const [setup, setSetup] = useState<ProjectSettings>()
   const [script, setScript] = useState('')
+  const [review, setReview] = useState(false)
   const [saving, setSaving] = useState(false)
   useEffect(
     () =>
-      void window.husshuss.setupScript(agent).then((loaded) => {
+      void window.husshuss.projectSettings(agent).then((loaded) => {
         setSetup(loaded)
         setScript(loaded.script)
+        setReview(loaded.review)
       }, fail),
     [agent],
   )
@@ -211,15 +231,24 @@ function SetupScriptEditor({ agent, close, fail }: { agent: string; close: () =>
   const save = () => {
     setSaving(true)
     window.husshuss
-      .setSetupScript(agent, script)
+      .setProjectSettings(agent, script, review)
       .then(close, fail)
       .finally(() => setSaving(false))
   }
   return (
     <div className="column setup">
-      <section className="card" aria-label="Setup script">
+      <section className="card" aria-label="Project settings">
         <p>
-          <strong>Setup script</strong> <span className="muted mono">{setup.project}</span>
+          <strong>Project settings</strong> <span className="muted mono">{setup.project}</span>
+        </p>
+        <label className="option">
+          <input type="checkbox" checked={review} onChange={(e) => setReview(e.target.checked)} /> Every merge waits for your review
+        </label>
+        <p className="muted">
+          An agent's merge waits in Review until you approve it or ask for changes. To review one chat or agent only, use Review merges in its chat.
+        </p>
+        <p>
+          <strong>Setup script</strong>
         </p>
         <p className="muted">
           Runs in each new worktree of this project before its agent starts, in your login shell. Use it to install dependencies and copy files git doesn't track.{' '}

@@ -96,3 +96,14 @@ pre.error { color: var(--failed); }
 .setup { padding-top: 12px; }
 .setup .card { border-color: var(--border); }
 .setup textarea { min-height: 60px; }
+.review { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 24px; display: flex; flex-direction: column; gap: 12px; }
+.review-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.review-tabs button[aria-pressed='true'], .assumptions button[aria-pressed='true'] { background: var(--subtle); }
+.review-body { display: grid; grid-template-columns: minmax(280px, 2fr) 3fr; gap: 16px; align-items: start; }
+.review-body .card { border-color: var(--border); }
+.review-body .label { margin: 4px 0 0; font-size: 11px; opacity: 0.55; }
+.review-body .diff { margin: 0; }
+.review-body .diff pre { max-height: calc(100vh - 160px); }
+.assumptions { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.assumptions li span { margin-right: 8px; }
+.assumptions li.rejected span { text-decoration: line-through; opacity: 0.6; }

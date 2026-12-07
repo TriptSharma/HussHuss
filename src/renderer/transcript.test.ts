@@ -105,6 +105,8 @@ describe('diff', () => {
   it('classifies unified diff lines and counts changes', () => {
     const unified = '--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n keep\n-old\n+new\n+more\n\\ No newline at end of file\n'
     expect(diffLines(unified).map(diffLineKind)).toEqual(['meta', 'meta', 'hunk', 'context', 'removed', 'added', 'added', 'meta'])
+    // git diff's own file headers, as the review queue shows them
+    expect(['diff --git a/x b/x', 'index 1a2b..3c4d 100644', 'new file mode 100644', ' x'].map(diffLineKind)).toEqual(['meta', 'meta', 'meta', 'context'])
     expect(diffStats(unified)).toEqual({ added: 2, removed: 1 })
     expect(diffStats(diff.unified)).toEqual({ added: 1, removed: 0 })
   })

@@ -82,7 +82,8 @@ export const TOOLS = [
     description:
       "Merge a finished writing sub-agent's branch into your own branch, with its completion report as the merge commit's message. Read its report and check its changes first. " +
       'It needs the report, no uncommitted changes to tracked files on either side, and the sub-agent not working. ' +
-      'If the branches conflict and you can write, your folder is left mid-merge for you to resolve; if you are read-only, nothing changes and the sub-agent is sent back to resolve them.',
+      'If the branches conflict and you can write, your folder is left mid-merge for you to resolve; if you are read-only, nothing changes and the sub-agent is sent back to resolve them. ' +
+      'If the user reviews merges, it waits for their decision instead, which comes to you as a message: the merge done, or the changes they asked the sub-agent for.',
     inputSchema: {
       type: 'object',
       properties: { agent_id: { type: 'string' } },

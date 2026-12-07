@@ -124,8 +124,15 @@ export function serveAgents(): void {
   ipcMain.handle('agent:stop', (_event, agent: unknown) => call({ type: 'stop', agent: String(agent) }))
   ipcMain.handle('agent:resume', (_event, agent: unknown) => call({ type: 'resume', agent: String(agent) }))
   ipcMain.handle('agent:mergeSession', (_event, agent: unknown) => call({ type: 'mergeSession', agent: String(agent) }))
-  ipcMain.handle('agent:setupScript', (_event, agent: unknown) => call({ type: 'setupScript', agent: String(agent) }))
-  ipcMain.handle('agent:setSetupScript', (_event, agent: unknown, script: unknown) => call({ type: 'setSetupScript', agent: String(agent), script: String(script) }))
+  ipcMain.handle('agent:projectSettings', (_event, agent: unknown) => call({ type: 'projectSettings', agent: String(agent) }))
+  ipcMain.handle('agent:setProjectSettings', (_event, agent: unknown, script: unknown, review: unknown) =>
+    call({ type: 'setProjectSettings', agent: String(agent), script: String(script), review: review === true }),
+  )
+  ipcMain.handle('agent:setReview', (_event, agent: unknown, on: unknown) => call({ type: 'setReview', agent: String(agent), on: on === true }))
+  ipcMain.handle('review:diff', (_event, merge: unknown) => call({ type: 'reviewDiff', merge: String(merge) }))
+  ipcMain.handle('review:decide', (_event, merge: unknown, approve: unknown, feedback: unknown, rejected: unknown) =>
+    call({ type: 'review', merge: String(merge), approve: approve === true, feedback: String(feedback ?? ''), rejected: Array.isArray(rejected) ? rejected.map(Number) : [] }),
+  )
   ipcMain.handle('terminal:open', async (_event, agent: unknown, cols: unknown, rows: unknown) => {
     const size = { cols: Number(cols), rows: Number(rows) }
     await call({ type: 'openTerminal', agent: String(agent), ...size })

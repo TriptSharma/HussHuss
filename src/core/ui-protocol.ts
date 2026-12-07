@@ -16,12 +16,28 @@ export interface AgentInfo {
   attachCommand?: string
   /** A main agent's session branch, which `mergeSession` merges into your checkout. */
   sessionBranch?: string
+  /** Its own review setting: merges of this agent and the agents under it wait for you. The project has one too, in `ProjectSettings`. */
+  review?: boolean
+  /** Its branch's merge, waiting for your review. */
+  pendingMerge?: PendingReview
 }
 
-/** A project's setup script ('' for none), and the project folder it belongs to. */
-export interface SetupScript {
+/** A merge waiting for your review: its branch, the branch it goes into, the agent that asked, and the report it was asked with. */
+export interface PendingReview {
+  id: string
+  branch: string
+  into: string
+  by: string
+  report: { goal: string; approach: string; assumptions: string[] }
+}
+
+/** A project's settings, and the project folder they belong to. */
+export interface ProjectSettings {
   project: string
+  /** Runs in each new worktree; '' for none. */
   script: string
+  /** Every merge in the project waits for your review. */
+  review: boolean
 }
 
 /** One agent event with the status `AgentStatusTracker` derived after it. */
@@ -44,9 +60,15 @@ export type UiCall =
   | { type: 'resume'; agent: string }
   /** Merges a main agent's session branch into what is checked out in its project folder. Resolves with what happened, as a sentence. */
   | { type: 'mergeSession'; agent: string }
-  /** The setup script of the agent's project, which runs in each new worktree. Resolves with a `SetupScript`. */
-  | { type: 'setupScript'; agent: string }
-  | { type: 'setSetupScript'; agent: string; script: string }
+  /** The settings of the agent's project. Resolves with its `ProjectSettings`. */
+  | { type: 'projectSettings'; agent: string }
+  | { type: 'setProjectSettings'; agent: string; script: string; review: boolean }
+  /** The agent's own review setting. */
+  | { type: 'setReview'; agent: string; on: boolean }
+  /** The changes a merge waiting for review would bring, as a unified diff. */
+  | { type: 'reviewDiff'; merge: string }
+  /** Approves a merge waiting for review, or sends the sub-agent back with the changes to make: `feedback`, and the assumptions rejected, by index. Resolves with what happened. */
+  | { type: 'review'; merge: string; approve: boolean; feedback: string; rejected: number[] }
   /** Pushes the agent's `backlog`, then each later `entry`, to this connection. */
   | { type: 'watch'; agent: string }
   /** Streams the agent's tmux pane to this connection as `terminal` pushes, starting with the screen as it is. */

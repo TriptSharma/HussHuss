@@ -21,8 +21,8 @@ import { type ControlCall, type ControlReply, isAppTool } from '../core/control-
 import { APP_NAME } from '../core/identity'
 import { PaneView } from '../core/tmux/pane-view'
 import { TmuxServer } from '../core/tmux/server'
-import type { AgentInfo, Entry, SetupScript, UiPush, UiRequest } from '../core/ui-protocol'
-import type { Report, SessionBranchRow, Store, StoredAgent, WorktreeRow } from './store'
+import type { AgentInfo, Entry, ProjectSettings, UiPush, UiRequest } from '../core/ui-protocol'
+import type { MergeStatus, PendingMerge, Report, SessionBranchRow, Store, StoredAgent, WorktreeRow } from './store'
 import { type WorktreeManager, git, runSetup } from './worktrees'
 
 interface Agent {
@@ -86,6 +86,10 @@ const reportText = (report: Report) =>
     report.assumptions.length ? `Assumptions:\n${report.assumptions.map((a) => `- ${a.text}`).join('\n')}` : 'Assumptions: none',
   ].join('\n')
 
+/** The branch an agent owns, which merge_agent merges into: a main agent's session branch, or a writer's own. A reader owns none. */
+const ownBranch = (agent: Agent): { branch: string; path: string } | undefined =>
+  agent.sessionBranch ? { branch: agent.sessionBranch.branch, path: agent.sessionBranch.worktree } : agent.readOnly ? undefined : agent.worktree
+
 /** readline repeats its socket's errors and throws if nobody listens; the socket's own handlers act on them. */
 const lineReader = (socket: Socket) => createInterface({ input: socket }).on('error', () => undefined)
 
@@ -129,6 +133,8 @@ export class Agentd {
   /** Agents by the sha256 of their control token. */
   private readonly byToken = new Map<string, Agent>()
   private readonly resuming = new Set<string>()
+  /** Merges waiting for the user's review, by merge id. */
+  private readonly reviews = new Map<string, PendingMerge>()
 
   private readonly adapters: AgentdOptions['adapters']
   private readonly stamp: string
@@ -177,6 +183,7 @@ export class Agentd {
       this.store.append(stored.id, { event: { type: 'ended', end }, status: agent.info.status })
       this.store.setStatus(stored.id, agent.info.status)
     }
+    for (const pending of this.store.pendingMerges()) this.showReview(pending)
     this.broadcastAgents()
   }
 
@@ -188,6 +195,7 @@ export class Agentd {
     const capabilities = [...(this.adapters[stored.kind]?.capabilities ?? [])]
     const info: AgentInfo = { id: stored.id, name: stored.name, kind: stored.kind, workingDirectory: stored.workingDirectory, status: stored.status, capabilities, parent: parent?.info.id }
     if (stored.sessionBranch) info.sessionBranch = stored.sessionBranch.branch
+    if (stored.review) info.review = true
     const agent: Agent = {
       info,
       session: endedSession(stored.sessionRef),
@@ -439,12 +447,25 @@ export class Agentd {
         if (!project || !sessionBranch || !this.worktrees) throw new AgentError('notSupported', `${info.name} has no session branch`)
         return this.worktrees.mergeSession(project, sessionBranch.branch, sessionBranch.worktree)
       }
-      case 'setupScript': {
+      case 'projectSettings': {
         const project = this.projectOf(this.agent(request.agent))
-        return { project, script: this.store.setupScript(project) } satisfies SetupScript
+        return { project, script: this.store.setupScript(project), review: this.store.projectReview(project) } satisfies ProjectSettings
       }
-      case 'setSetupScript':
-        return this.store.setSetupScript(this.projectOf(this.agent(request.agent)), String(request.script))
+      case 'setProjectSettings': {
+        const project = this.projectOf(this.agent(request.agent))
+        this.store.setSetupScript(project, String(request.script))
+        return this.store.setProjectReview(project, request.review === true)
+      }
+      case 'setReview': {
+        const { info } = this.agent(request.agent)
+        info.review = request.on === true
+        this.store.setReview(info.id, info.review)
+        return this.broadcastAgents()
+      }
+      case 'reviewDiff':
+        return this.reviewDiff(String(request.merge))
+      case 'review':
+        return this.review(String(request.merge), request.approve === true, String(request.feedback ?? ''), Array.isArray(request.rejected) ? request.rejected.map(Number) : [])
       case 'watch': {
         const agent = this.agent(request.agent)
         agent.watchers.add(connection)
@@ -541,14 +562,13 @@ export class Agentd {
    * merge_agent (DESIGN §6): merges a sub-agent's branch into the branch the caller owns, with the
    * sub-agent's completion report as the commit message. The main agent owns the session branch and may
    * merge any agent under it; a writer owns its own branch and merges its direct sub-agents; a reader
-   * owns none. On a conflict a writer is left mid-merge to resolve it; a read-only main agent's folder
-   * is left as it was, and the sub-agent is sent back to bring the branch into its own and resolve it.
+   * owns none. With review on (T28) the merge waits for the user instead, and the caller hears their decision.
    */
   private async mergeAgent(caller: Agent, id: string): Promise<string> {
     const child = this.agents.get(id)
     if (!child || !isDescendant(child, caller)) throw new Error(`no sub-agent ${id} of yours`)
     const name = child.info.name
-    const own = caller.sessionBranch ? { branch: caller.sessionBranch.branch, path: caller.sessionBranch.worktree } : caller.readOnly ? undefined : caller.worktree
+    const own = ownBranch(caller)
     if (!own || !this.worktrees)
       throw new Error(
         caller.readOnly
@@ -556,36 +576,133 @@ export class Agentd {
           : 'You have no branch of your own to merge into.',
       )
     if (caller.parent && child.parent !== caller) throw new Error(`${name} isn't your direct sub-agent: the agent that started it merges it`)
+    const report = await this.mergeable(child)
+    if (this.reviewed(child)) {
+      if (child.info.pendingMerge) return `${name} is already waiting for the user's review.`
+      const pending = { child: id, targetBranch: own.branch, by: caller.info.id, report: report.id }
+      this.showReview({ id: this.store.addMerge(id, { ...pending, status: 'pendingReview' }), ...pending })
+      this.broadcastAgents()
+      return `${name}'s merge into ${own.branch} is waiting for the user's review. Their decision comes to you as a message; carry on meanwhile.`
+    }
+    const outcome = await this.runMerge(child, own, report, !caller.readOnly)
+    if (outcome.status) this.store.addMerge(id, { targetBranch: own.branch, status: outcome.status, commit: outcome.commit })
+    if (outcome.failed) throw new Error(outcome.text)
+    return outcome.text
+  }
+
+  /** What merging an agent needs: its own branch, no turn running, a report, and no uncommitted changes to tracked files. Returns the report. */
+  private async mergeable(child: Agent): Promise<Report> {
+    const name = child.info.name
     if (!child.worktree) throw new Error(`${name} has no branch to merge: ${child.readOnly ? 'it is read-only' : 'it works in your folder'}`)
     if (['running', 'waitingInput', 'waitingPermission'].includes(child.info.status)) throw new Error(`${name} is still working: wait for it first`)
     const report = this.store.report(child.info.id)
     if (!report) throw new Error(`${name} has no completion report, so its branch can't be merged. Ask it to commit its work and call submit_work.`)
-    // Changes to tracked files block the merge. Untracked files, often build output like __pycache__/, don't: they're named.
-    const there = existsSync(child.worktree.path)
-    const leftover = there ? await git(child.worktree.path, ['status', '--porcelain', '--untracked-files=no']) : ''
+    // Changes to tracked files block the merge. Untracked files, often build output like __pycache__/, don't: runMerge names them.
+    const leftover = existsSync(child.worktree.path) ? await git(child.worktree.path, ['status', '--porcelain', '--untracked-files=no']) : ''
     if (leftover) throw new Error(`${name} has uncommitted changes in its folder, so nothing was merged. Ask it to commit them:\n${leftover}`)
-    const untracked = there ? (await git(child.worktree.path, ['ls-files', '--others', '--exclude-standard', '--directory'])).split('\n').filter(Boolean) : []
-    const notMerged = untracked.length ? ` These untracked files in its folder were not merged: ${untracked.join(', ')}` : ''
+    return report
+  }
 
-    const branch = child.worktree.branch
+  /**
+   * Merges the agent's branch into `own`. On a conflict, `keepConflicts` leaves that folder mid-merge for
+   * its owner to resolve; otherwise nothing changes there and the agent is sent back to resolve it in its own branch.
+   */
+  private async runMerge(
+    child: Agent,
+    own: { branch: string; path: string },
+    report: Report,
+    keepConflicts: boolean,
+  ): Promise<{ text: string; status?: MergeStatus; commit?: string; failed?: boolean }> {
+    const { name } = child.info
+    const { branch, path } = child.worktree!
+    const untracked = existsSync(path) ? (await git(path, ['ls-files', '--others', '--exclude-standard', '--directory'])).split('\n').filter(Boolean) : []
+    const notMerged = untracked.length ? ` These untracked files in its folder were not merged: ${untracked.join(', ')}` : ''
     const message = `${APP_NAME}: merge ${name} (${branch})\n\n${reportText(report)}`
-    const outcome = await this.worktrees.mergeBranch(own.path, branch, message, !caller.readOnly)
+    const outcome = await this.worktrees!.mergeBranch(own.path, branch, message, keepConflicts)
     if ('commit' in outcome) {
-      if (outcome.count === 0) return `${own.branch} already has everything on ${branch}: there was nothing to merge.`
-      this.store.addMerge(child.info.id, { targetBranch: own.branch, status: 'merged', commit: outcome.commit })
-      return `Merged ${name}: ${outcome.count} commit${outcome.count === 1 ? '' : 's'} from ${branch} into ${own.branch}, as ${outcome.commit}.${notMerged}`
+      if (outcome.count === 0) return { text: `${own.branch} already has everything on ${branch}: there was nothing to merge.` }
+      const commits = `${outcome.count} commit${outcome.count === 1 ? '' : 's'}`
+      return { status: 'merged', commit: outcome.commit, text: `Merged ${name}: ${commits} from ${branch} into ${own.branch}, as ${outcome.commit}.${notMerged}` }
     }
-    this.store.addMerge(child.info.id, { targetBranch: own.branch, status: 'conflict' })
     const conflicts = `Merging ${name} into ${own.branch} conflicts in:\n${outcome.conflicts.join('\n')}\n`
-    if (!caller.readOnly)
-      throw new Error(`${conflicts}Your folder is mid-merge. Resolve the conflicts, git add the files, and run git commit --no-edit to finish with the prepared message. Or run git merge --abort to drop the merge.`)
-    if (!isRunning(child)) throw new Error(`${conflicts}Nothing was changed in your folder. ${name} has ended: start a writer to merge ${branch} into its branch and resolve them, or ask the user.`)
+    const failed = (text: string) => ({ status: 'conflict' as const, failed: true, text: conflicts + text })
+    if (keepConflicts)
+      return failed('Your folder is mid-merge. Resolve the conflicts, git add the files, and run git commit --no-edit to finish with the prepared message. Or run git merge --abort to drop the merge.')
+    if (!isRunning(child)) return failed(`Nothing was changed in your folder. ${name} has ended: start a writer to merge ${branch} into its branch and resolve them, or ask the user.`)
     child.lastResult = undefined // so wait_for_agent waits for this round, not the last one
-    await child.session.send({
-      text: `${conflicts}Run git merge ${own.branch} in your folder, resolve the conflicts, commit, and call submit_work again.`,
-      author: 'system',
-    })
-    throw new Error(`${conflicts}Nothing was changed in your folder. ${name} was sent back to merge ${own.branch} into its branch and resolve them. Wait for it with wait_for_agent, then call merge_agent again, or ask the user.`)
+    await child.session.send({ text: `${conflicts}Run git merge ${own.branch} in your folder, resolve the conflicts, commit, and call submit_work again.`, author: 'system' })
+    return failed(`Nothing was changed in your folder. ${name} was sent back to merge ${own.branch} into its branch and resolve them. Wait for it with wait_for_agent, then call merge_agent again, or ask the user.`)
+  }
+
+  /** Whether merging the agent waits for the user: the project's review setting, or its own or an ancestor's. */
+  private reviewed(agent: Agent): boolean {
+    for (let at: Agent | undefined = agent; at; at = at.parent) if (at.info.review) return true
+    return this.store.projectReview(this.projectOf(agent))
+  }
+
+  /** Shows a merge waiting for review on its agent, for the review queue. */
+  private showReview(pending: PendingMerge): void {
+    const child = this.agents.get(pending.child)
+    const report = this.store.reportByID(pending.report)
+    if (!child?.worktree || !report) return
+    this.reviews.set(pending.id, pending)
+    const { goal, approach, assumptions } = report
+    child.info.pendingMerge = { id: pending.id, branch: child.worktree.branch, into: pending.targetBranch, by: pending.by, report: { goal, approach, assumptions: assumptions.map((a) => a.text) } }
+  }
+
+  private pendingReview(id: string): { pending: PendingMerge; child: Agent; caller: Agent; report: Report } {
+    const pending = this.reviews.get(id)
+    const child = pending && this.agents.get(pending.child)
+    const caller = pending && this.agents.get(pending.by)
+    const report = pending && this.store.reportByID(pending.report)
+    if (!pending || !child || !caller || !report) throw new Error('That merge is no longer waiting for review')
+    return { pending, child, caller, report }
+  }
+
+  /** The changes a merge waiting for review brings: its branch since it left the branch it goes into. */
+  private reviewDiff(id: string): Promise<string> {
+    const { pending, child, caller } = this.pendingReview(id)
+    // shortcut: git's output is capped at execFile's 1 MB default, so a larger diff fails; stream it if reviews get that big.
+    return git(ownBranch(caller)?.path ?? child.worktree!.path, ['diff', `${pending.targetBranch}...${child.worktree!.branch}`])
+  }
+
+  /**
+   * The user's decision on a merge waiting for review (T28). Approving merges it now; requesting changes
+   * sends the sub-agent back with the feedback and the assumptions rejected. The agent that asked is told either way.
+   */
+  private async review(id: string, approve: boolean, feedback: string, rejected: number[]): Promise<string> {
+    const { child, caller, report } = this.pendingReview(id)
+    const { name } = child.info
+    const verdicts = report.assumptions.map((_, i) => (rejected.includes(i) ? 'rejected' : 'accepted') as 'accepted' | 'rejected')
+    const done = () => {
+      this.store.setVerdicts(report.id, verdicts)
+      this.reviews.delete(id)
+      child.info.pendingMerge = undefined
+      this.broadcastAgents()
+    }
+    if (approve) {
+      if (rejected.length) throw new Error('You rejected an assumption: request changes instead of approving.')
+      const own = ownBranch(caller)
+      if (!own || !this.worktrees) throw new Error(`${caller.info.name} no longer has a branch to merge into.`)
+      await this.mergeable(child)
+      const outcome = await this.runMerge(child, own, report, false)
+      this.store.setMerge(id, { status: outcome.status ?? 'merged', commit: outcome.commit })
+      done()
+      this.tell(caller, `review:${id}`, `The user approved merging ${name}. ${outcome.text}`)
+      return outcome.text
+    }
+    const changes = [feedback.trim(), rejected.length ? `Rejected assumptions:\n${rejected.map((i) => `- ${report.assumptions[i]?.text}`).join('\n')}` : ''].filter(Boolean).join('\n\n')
+    if (!changes) throw new Error('Say what to change, or reject an assumption.')
+    this.store.setMerge(id, { status: 'rejected', feedback: changes })
+    done()
+    if (!isRunning(child)) {
+      this.tell(caller, `review:${id}`, `The user asked for changes to ${name} instead of merging it:\n\n${changes}\n\n${name} has ended, so it can't make them: start a writer for them, or ask the user.`)
+      return `${name} has ended, so it can't make the changes. ${caller.info.name} was told.`
+    }
+    child.lastResult = undefined
+    await child.session.send({ text: `The user reviewed your work and asks for changes before your branch is merged:\n\n${changes}\n\nMake them, commit, and call submit_work again.`, author: 'user' })
+    this.tell(caller, `review:${id}`, `The user asked ${name} for changes instead of merging it:\n\n${changes}\n\n${name} was sent back to make them. Wait for it with wait_for_agent, then call merge_agent again.`)
+    return `${name} was sent back with your changes.`
   }
 
   private async pump(agent: Agent, tracker = new AgentStatusTracker()): Promise<void> {
@@ -654,12 +771,15 @@ export class Agentd {
       for (const waiter of agent.waiters) waiter(result)
       return agent.waiters.clear()
     }
-    const { parent } = agent
-    if (!parent || !isRunning(parent)) return
-    const text = `Sub-agent "${agent.info.name}" (agent_id ${agent.info.id}) finished:\n\n${result}`
-    // Mid-turn the parent may still call wait_for_agent for it: hold it until the turn ends.
-    if (parent.info.status !== 'idle') return void (parent.unread.set(agent.info.id, text), this.saveUnread(parent))
-    parent.session.send({ text, author: 'system' }).catch(() => undefined) // the parent ended meanwhile
+    // Mid-turn the parent may still call wait_for_agent for it, which picks it up by the sub-agent's id.
+    if (agent.parent) this.tell(agent.parent, agent.info.id, `Sub-agent "${agent.info.name}" (agent_id ${agent.info.id}) finished:\n\n${result}`)
+  }
+
+  /** A message from the app to a running agent: now if it's idle, otherwise held under `key` until its turn ends. */
+  private tell(agent: Agent, key: string, text: string): void {
+    if (!isRunning(agent)) return
+    if (agent.info.status !== 'idle') return void (agent.unread.set(key, text), this.saveUnread(agent))
+    agent.session.send({ text, author: 'system' }).catch(() => undefined) // it ended meanwhile
   }
 
   /** The kinds it can run: an adapter is missing when its CLI isn't installed. */
