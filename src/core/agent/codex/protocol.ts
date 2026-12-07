@@ -23,7 +23,13 @@ export class CodexProtocol implements CliProtocol {
   private nextID = 1
   private calls = new Map<number, { resolve: (result: Json) => void; reject: (error: Error) => void }>()
   private threadID = ''
+  /**
+   * The running turn's id, from turn/started: Codex stops a turn only by its id, and refuses until then
+   * ("no active turn to interrupt"), though turn/start's reply already names it.
+   */
   private turnID = ''
+  /** A Stop that came before turn/started: sent as soon as it arrives (T48). */
+  private stopHeld = false
   /** The thread's token totals, now and when the running turn started. */
   private total: TokenUsage = { input: 0, cachedInput: 0, output: 0 }
   private turnStart: TokenUsage = this.total
@@ -75,7 +81,21 @@ export class CodexProtocol implements CliProtocol {
   }
 
   interrupt(): string {
+    if (this.turnID) return this.interruptLine()
+    this.stopHeld = true
+    return ''
+  }
+
+  private interruptLine(): string {
     return line({ id: this.nextID++, method: 'turn/interrupt', params: { threadId: this.threadID, turnId: this.turnID } })
+  }
+
+  private turnNamed(id: string | undefined): void {
+    if (!id) return
+    this.turnID = id
+    if (!this.stopHeld) return
+    this.stopHeld = false
+    this.write(this.interruptLine())
   }
 
   private call(method: string, params: unknown): Promise<Json> {
@@ -93,7 +113,7 @@ export class CodexProtocol implements CliProtocol {
       return []
     }
     if (msg.id !== this.turnStartCall) return []
-    if (msg.result?.turn?.id) this.turnID = msg.result.turn.id
+    if (msg.error) this.stopHeld = false
     // A turn that never started still has to finish, or the runner waits for it forever.
     return msg.error ? [{ type: 'turnFinished', outcome: { type: 'failed', message: String(msg.error.message ?? 'turn/start failed') } }] : []
   }
@@ -126,7 +146,7 @@ export class CodexProtocol implements CliProtocol {
   private notification(method: string, params: Json): AgentEvent[] {
     switch (method) {
       case 'turn/started':
-        this.turnID = params.turn?.id ?? this.turnID
+        this.turnNamed(params.turn?.id)
         this.turnStart = this.total
         return []
       case 'thread/tokenUsage/updated': {
@@ -187,6 +207,8 @@ export class CodexProtocol implements CliProtocol {
     this.openText.clear()
     this.items.clear()
     this.requests.clear()
+    this.turnID = '' // a later Stop must not name this turn
+    this.stopHeld = false
     // Codex reports the thread's running total: the turn's share is what it grew by.
     const usage = { input: this.total.input - this.turnStart.input, cachedInput: this.total.cachedInput - this.turnStart.cachedInput, output: this.total.output - this.turnStart.output }
     const outcome: TurnOutcome =

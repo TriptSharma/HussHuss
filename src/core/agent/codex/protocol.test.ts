@@ -46,7 +46,33 @@ describe('CodexProtocol', () => {
       { type: 'messageFinished', id: 'tu1:m2' },
       { type: 'turnFinished', outcome: { type: 'completed' } },
     ])
+  })
+
+  it('stops a turn by its id, holding a Stop that comes before Codex names the turn (T48)', async () => {
+    const { p, written } = await started()
+    p.user('one')
+    p.read(note('turn/started', { turn: { id: 'tu1' } }))
     expect(JSON.parse(p.interrupt())).toEqual({ id: 4, method: 'turn/interrupt', params: { threadId: 'th1', turnId: 'tu1' } })
+    p.read(note('turn/completed', { turn: { id: 'tu1', status: 'interrupted' } }))
+
+    // Stop right after turn/start: not the old turn's id, and not yet at the reply (Codex refuses until
+    // turn/started), but once at turn/started.
+    p.user('two')
+    expect(p.interrupt()).toBe('')
+    p.read(JSON.stringify({ id: 5, result: { turn: { id: 'tu2' } } }))
+    expect(p.interrupt()).toBe('')
+    expect(written).toEqual([])
+    p.read(note('turn/started', { turn: { id: 'tu2' } }))
+    expect(written).toEqual([{ id: 6, method: 'turn/interrupt', params: { threadId: 'th1', turnId: 'tu2' } }])
+    expect(p.read(note('turn/completed', { turn: { id: 'tu2', status: 'interrupted' } }))).toEqual([{ type: 'turnFinished', outcome: { type: 'interrupted' } }])
+
+    // A held Stop for a turn Codex refused is dropped with it.
+    p.user('three')
+    expect(p.interrupt()).toBe('')
+    p.read(JSON.stringify({ id: 7, error: { code: -32600, message: 'busy' } }))
+    p.user('four')
+    p.read(note('turn/started', { turn: { id: 'tu4' } }))
+    expect(written).toHaveLength(1)
   })
 
   it('turns approvals into permission requests and answers them', async () => {
