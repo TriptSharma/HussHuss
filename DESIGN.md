@@ -41,12 +41,13 @@ The first scaffold (T08–T10) was Swift. We switched before any UI existed, whe
 ```
 ┌─────────── UI app (Electron + React) ────────────┐
 │ sidebar · chat · top pane · status bar · cards   │
+│ Notifier (macOS notifications)                   │
 └────────────────────────┬─────────────────────────┘
                          │ local socket (UI protocol)
 ┌────────────────────────▼─────────────────────────┐
 │ agentd: background helper inside the app bundle  │
 │   Orchestrator · Store (SQLite) · WorktreeManager │
-│   TmuxController · ControlServer · Notifier       │
+│   TmuxController · ControlServer                  │
 └──────┬──────────────────────────────┬────────────┘
        │ tmux -L <app-name> -C        │ Unix socket: agent events and MCP calls
 ┌──────▼──────────────────────────────▼────────────┐
@@ -72,7 +73,7 @@ The first scaffold (T08–T10) was Swift. We switched before any UI existed, whe
 | `Orchestrator` | agentd | The agent tree, tasks, limits, routing of requests, the merge policy and result delivery. |
 | `WorktreeManager` | agentd | Session branches, a worktree per writer (branched from the parent's last commit), setup scripts, merges and cleanup. |
 | `Store` | agentd | SQLite, the single source of truth (§5). Node's built-in `node:sqlite` is preferred, so the app ships no native modules. |
-| `Notifier` | agentd | macOS notifications with answer buttons. |
+| `Notifier` | UI app (window process) | macOS notifications with answer buttons (T39), from the agent list agentd sends. agentd runs as plain Node, which can't post them, so they show while the app is running, its window open or not. |
 | UI | app | Views only. Holds no agent state of its own. |
 
 ### 3.3 What the tmux pane shows
@@ -219,7 +220,14 @@ The store is the source of truth. tmux holds only running processes, so everythi
 
 **Spawn a sub-agent.** The main agent calls `spawn_agent(task, agent_type, writes)`. ControlServer checks the token, the depth limit (an agent 3 levels below the main agent starts none) and the concurrency limit (8 sub-agents working at once across the app; finished ones waiting to be merged don't count, and a launch held with `after` is checked when it's asked for, not when it starts). If `writes` is set, WorktreeManager creates a branch and worktree from the last commit on the parent's branch, and runs the setup script. Nothing is committed for it: the parent commits what the worker needs first, and the spawn result says if uncommitted changes were left out. The adapter then launches the agent in a new tmux window, and a task row links the agent to the task.
 
-**Question or permission.** The adapter emits `.request`. The Orchestrator stores it, marks the agent as waiting, pins a card in that agent's chat, raises the Needs you count and sends a notification. The agent list carries each agent's open requests with when each was asked, so the status bar counts them and the Needs you inbox lists every agent's, oldest first, each answered in place. Your answer goes through `respond`, and the card stays in the chat in its answered state. A sub-agent's request comes straight to you, never to its parent. Every other chat of the session lists the agents waiting for you above its composer, each with a link to its chat.
+**Question or permission.** The adapter emits `.request`. The Orchestrator stores it, marks the agent as waiting, pins a card in that agent's chat, raises the Needs you count, and the app posts a notification unless its window is focused. The agent list carries each agent's open requests with when each was asked, so the status bar counts them and the Needs you inbox lists every agent's, oldest first, each answered in place. Your answer goes through `respond`, and the card stays in the chat in its answered state. A sub-agent's request comes straight to you, never to its parent. Every other chat of the session lists the agents waiting for you above its composer, each with a link to its chat.
+
+**Notifications (T39).** The window process diffs each agent list for requests and merges waiting for review that are new. It skips those open when the app starts, and those that arrive while its window is focused, since the status bar shows them.
+
+- **Buttons:** a permission gets Allow and Deny. A single question with up to four options and one choice gets a button per option, and one with no options gets a reply box. A merge gets Approve.
+- **Anything else** (several questions or choices, more options, a plan) is answered in the app.
+- **Clicking** a notification opens the agent's chat, or the review queue for a merge, opening the window if you closed it.
+- **Answered elsewhere:** a notification closes once its request or merge is gone. A merge whose report is replaced gets a new one, so Approve only approves the report it showed. An answer that fails opens the app.
 
 **Message a sub-agent.** You can write in any sub-agent's chat. Its reply goes to its parent like any result, marked as a turn the parent didn't ask for: "The user messaged <name> directly, so this turn wasn't one you asked for. They wrote:" with your message quoted, then the reply. A reply to the parent's own `send_to_agent` comes back unmarked, and a fork's turns go to no one.
 

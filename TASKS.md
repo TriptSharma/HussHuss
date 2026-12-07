@@ -122,7 +122,7 @@ These spikes are throwaway scripts, not app code.
 
 ## M8: Polish
 
-- [ ] **T39** macOS notifications with answer buttons for questions, permission prompts and merges waiting for review. _Needs: T38_
+- [x] **T39** macOS notifications with answer buttons for questions, permission prompts and merges waiting for review. _Needs: T38_ _Done 2026-12-07: the window process posts a notification for each new request and merge waiting for review, unless its window is focused: Allow/Deny, a button per option of a short question, a reply box for a free-text one, Approve for a merge. Clicking opens the chat or the review queue, and an answered notification closes. Checked with real Claude Code and Codex agents by firing the notifications' events from a debugger; real banners still need you to allow notifications. Report: `reports/T39.md`. Commit adf95d6._
 - [ ] **T40** Search across conversations, and a quick switcher. _Needs: T19_
 - [ ] **T41** Keyboard shortcuts, and a minimalist visual pass: native controls, color only for status. _Needs: T37, T38_
 - [ ] **T45** "Copy attach command" gives each terminal its own view of the agents: every attach makes its own session grouped with `agents` that removes itself when the terminal detaches (`new-session -t agents \; set destroy-unattached on \; select-window -t @N`), like the in-app Terminal view does. Today every attach joins the shared `agents` session, so switching windows in one terminal moves every other terminal attached there. Test: two terminals attached to different agents each stay on their own agent while the other switches, and after both detach `tmux list-sessions` shows only `agents`. _Needs: T14_ _(Open issue from `reports/T14.md`.)_
