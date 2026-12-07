@@ -5,7 +5,8 @@ import type { Update } from '../preload/api'
 /** `open`: the text is still streaming, the tool still running, the request still unanswered. A closed request's `answer` is the one given here. */
 export type Item =
   | { kind: 'user'; key: string; message: OutgoingMessage }
-  | { kind: 'text'; key: string; text: string; open: boolean }
+  /** `endsTurn`: the last thing a completed turn said, where an agent that forks only at turn ends can fork. */
+  | { kind: 'text'; key: string; text: string; open: boolean; endsTurn?: boolean }
   | { kind: 'tool'; key: string; call: ToolCall; result?: ToolResult; open: boolean }
   | { kind: 'request'; key: string; request: UserRequest; open: boolean; answer?: Answer }
   | { kind: 'notice'; key: string; text: string; error: boolean }
@@ -47,6 +48,8 @@ function apply(items: Item[], event: AgentEvent, answer?: Answer): Item[] {
     case 'turnFinished': {
       const { outcome } = event
       const closed = closeAll(items)
+      const last = closed.at(-1)
+      if (outcome.type === 'completed' && last?.kind === 'text') closed[closed.length - 1] = { ...last, endsTurn: true }
       if (outcome.type === 'interrupted') return [...closed, notice(closed, 'Interrupted', false)]
       if (outcome.type === 'failed') return [...closed, notice(closed, `Turn failed: ${outcome.message}`, true)]
       return closed

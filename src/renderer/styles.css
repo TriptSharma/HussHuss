@@ -47,6 +47,9 @@ html, body, #root { height: 100%; margin: 0; }
 pre { margin: 0; padding: 10px 12px; border-radius: 6px; background: var(--subtle); overflow-x: auto; font: 12px/1.45 var(--mono); }
 code { font-family: var(--mono); font-size: 12px; }
 .code-block { position: relative; margin: 8px 0; }
+.agent-message { position: relative; }
+.fork { position: absolute; top: -4px; right: 0; opacity: 0; font-size: 11px; }
+.agent-message:hover .fork, .fork:focus-visible { opacity: 1; }
 .copy { position: absolute; top: 6px; right: 6px; opacity: 0; font-size: 11px; }
 .code-block:hover .copy, .copy:focus-visible { opacity: 1; }
 

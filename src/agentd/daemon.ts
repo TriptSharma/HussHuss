@@ -15,6 +15,7 @@ import {
   type UserRequest,
   AgentError,
   AgentStatusTracker,
+  canFork,
 } from '../core/agent/interface'
 import { type RunnerHub, reattachRunner } from '../core/agent/runner-link'
 import { type ControlCall, type ControlReply, isAppTool } from '../core/control-protocol'
@@ -22,7 +23,7 @@ import { APP_NAME } from '../core/identity'
 import { PaneView } from '../core/tmux/pane-view'
 import { TmuxServer } from '../core/tmux/server'
 import type { AgentInfo, DiscardInfo, Entry, ProjectSettings, UiPush, UiRequest } from '../core/ui-protocol'
-import type { MergeStatus, PendingMerge, Report, SessionBranchRow, Store, StoredAgent, WorktreeRow } from './store'
+import type { MergeStatus, NewAgent, PendingMerge, Report, SessionBranchRow, Store, StoredAgent, WorktreeRow } from './store'
 import { type WorktreeManager, git, mainCheckout, runSetup } from './worktrees'
 
 interface Agent {
@@ -85,6 +86,17 @@ const reportText = (report: Report) =>
     `Approach: ${report.approach}`,
     report.assumptions.length ? `Assumptions:\n${report.assumptions.map((a) => `- ${a.text}`).join('\n')}` : 'Assumptions: none',
   ].join('\n')
+
+const MESSAGE_EVENTS = new Set(['messageStarted', 'textDelta', 'messageFinished'])
+
+/** A fork's starting entries (T30): the conversation up to and including agent message `message`, with its turn closed. */
+function cut(entries: Entry[], message: string): Entry[] {
+  const end = entries.findLastIndex(({ event }) => MESSAGE_EVENTS.has(event.type) && 'id' in event && event.id === message)
+  if (end < 0) throw new AgentError('unknownMessage', message)
+  const kept = entries.slice(0, end + 1)
+  const open = kept.findLastIndex(({ event }) => event.type === 'turnStarted') > kept.findLastIndex(({ event }) => event.type === 'turnFinished')
+  return open ? [...kept, { event: { type: 'turnFinished', outcome: { type: 'completed' } }, status: 'idle' }] : kept
+}
 
 /** The branch an agent owns, which merge_agent merges into: a main agent's session branch, or a writer's own. A reader owns none. */
 const ownBranch = (agent: Agent): { branch: string; path: string } | undefined =>
@@ -450,6 +462,8 @@ export class Agentd {
         return this.agent(request.agent).session.stop()
       case 'resume':
         return this.resume(this.agent(request.agent))
+      case 'fork':
+        return this.fork(this.agent(request.agent), request.message)
       case 'mergeSession': {
         const { project, sessionBranch, info } = this.agent(request.agent)
         if (!project || !sessionBranch || !this.worktrees) throw new AgentError('notSupported', `${info.name} has no session branch`)
@@ -558,16 +572,45 @@ export class Agentd {
       if (tree) await this.worktrees!.remove(tree, { discard: true }).catch(() => undefined) // new, with nothing of the agent's in it
       throw error
     })
+    const sessionBranch = branch && { base: branch.baseBranch, branch: branch.branch, worktree: branch.path }
+    const project = parent ? undefined : folder
+    const worktree = own && { branch: own.branch, path: own.path }
+    const row = { id, kind, name, workingDirectory, project, sessionBranch, worktree, readOnly, token, parentID: parent?.info.id }
+    return this.register(row, session, adapter, parent, own && { commit: own.startsFrom, uncommitted: own.uncommitted })
+  }
+
+  /**
+   * A new chat holding the agent's conversation up to and including its message `message` (T30), cut by
+   * the adapter. The fork keeps the original's role and place in the tree. It runs in the same folder,
+   * with no branch of its own: a forked main agent shares the session branch.
+   */
+  private async fork(original: Agent, message: string): Promise<AgentInfo> {
+    const { kind, name: from, workingDirectory } = original.info
+    const adapter = this.adapters[kind]
+    if (!adapter) throw new AgentError('launchFailed', `${kind} is not available`)
+    if (!canFork(adapter.capabilities)) throw new AgentError('notSupported', `${from} can't be forked`)
+    const entries = cut(this.store.entries(original.info.id), message)
+    const { readOnly, parent, project, sessionBranch } = original
+    const id = randomUUID()
+    const token = randomBytes(16).toString('hex')
+    const name = `${from} (fork)`
+    const instructions = instructionsFor(readOnly, parent, original.worktree)
+    const config = { agentID: id, name, workingDirectory, readOnly, instructions, agentToken: token, history: entries.map(({ event }) => event) }
+    const session = await adapter.fork(original.session.ref, message, config)
+    const row = { id, kind, name, workingDirectory, project, sessionBranch, readOnly, token, parentID: parent?.info.id, fork: { agent: original.info.id, message, entries } }
+    return this.register(row, session, adapter, parent)
+  }
+
+  /** Records a new agent and follows its session. */
+  private async register(row: Omit<NewAgent, 'sessionRef' | 'tmuxWindow'>, session: AgentSession, adapter: AgentAdapter, parent?: Agent, origin?: Agent['origin']): Promise<AgentInfo> {
+    const { id, name, kind, workingDirectory, readOnly, project, sessionBranch, worktree, token } = row
     const window = await this.windowOf(id)
     const info: AgentInfo = { id, name, kind, workingDirectory, status: 'idle', capabilities: [...adapter.capabilities], parent: parent?.info.id }
     if (window) info.attachCommand = this.attachCommand(window)
-    const sessionBranch = branch && { base: branch.baseBranch, branch: branch.branch, worktree: branch.path }
     if (sessionBranch) info.sessionBranch = sessionBranch.branch
-    if (own) info.branch = own.branch
-    const project = parent ? undefined : folder
-    const worktree = own && { branch: own.branch, path: own.path }
-    this.store.addAgent({ id, kind, name, workingDirectory, project, sessionBranch, worktree, readOnly, tmuxWindow: window, sessionRef: session.ref, token, parentID: parent?.info.id })
-    const agent: Agent = { info, session, readOnly, watchers: new Set(), answers: new Map(), window, parent, turnText: new Map(), waiters: new Set(), unread: new Map(), project, sessionBranch, worktree, origin: own && { commit: own.startsFrom, uncommitted: own.uncommitted } }
+    if (worktree) info.branch = worktree.branch
+    this.store.addAgent({ ...row, tmuxWindow: window, sessionRef: session.ref })
+    const agent: Agent = { info, session, readOnly, watchers: new Set(), answers: new Map(), window, parent, turnText: new Map(), waiters: new Set(), unread: new Map(), project, sessionBranch, worktree, origin }
     this.agents.set(id, agent)
     this.byToken.set(hash(token), agent)
     this.broadcastAgents()

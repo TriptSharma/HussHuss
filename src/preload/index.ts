@@ -32,6 +32,7 @@ const api: HussHussAPI = {
   interrupt: (agent) => ipcRenderer.invoke('agent:interrupt', agent),
   stop: (agent) => ipcRenderer.invoke('agent:stop', agent),
   resume: (agent) => ipcRenderer.invoke('agent:resume', agent),
+  fork: (agent, message) => ipcRenderer.invoke('agent:fork', agent, message),
   mergeSession: (agent) => ipcRenderer.invoke('agent:mergeSession', agent),
   projectSettings: (agent) => ipcRenderer.invoke('agent:projectSettings', agent),
   setProjectSettings: (agent, script, review) => ipcRenderer.invoke('agent:setProjectSettings', agent, script, review),

@@ -142,6 +142,8 @@ export interface NewAgent {
   token: string
   /** Set for a sub-agent: it joins its parent's session, one level deeper. */
   parentID?: string
+  /** For a fork (T30): the agent it was forked from, the message it was cut at, and the entries it starts with. */
+  fork?: { agent: string; message: string; entries: Entry[] }
 }
 
 export interface WorktreeRow {
@@ -255,8 +257,18 @@ export class Store {
           createHash('sha256').update(agent.token).digest('hex'),
           now,
         )
-      this.db.prepare('INSERT INTO conversation (id, agent_id) VALUES (?, ?)').run(randomUUID(), agent.id)
+      const conversation = randomUUID()
+      const { fork } = agent
+      this.db
+        .prepare('INSERT INTO conversation (id, agent_id, forked_from_conversation_id, forked_at_message_id) VALUES (?, ?, ?, ?)')
+        .run(conversation, agent.id, fork ? this.conversation(fork.agent) : null, fork?.message ?? null)
+      for (const entry of fork?.entries ?? []) this.record(agent.id, conversation, entry, now)
     })
+  }
+
+  /** The agent's current conversation. */
+  private conversation(agent: string): string {
+    return (this.db.prepare('SELECT id FROM conversation WHERE agent_id = ? ORDER BY rowid DESC LIMIT 1').get(agent) as { id: string }).id
   }
 
   setStatus(agent: string, status: AgentStatus): void {
@@ -301,27 +313,27 @@ export class Store {
 
   /** Appends one entry to the agent's conversation and keeps its requests' state in step. */
   append(agent: string, entry: Entry): void {
+    this.transaction(() => this.record(agent, this.conversation(agent), entry, Date.now()))
+  }
+
+  private record(agent: string, conversation: string, entry: Entry, now: number): void {
     const { event, status, ...content } = entry
-    const now = Date.now()
     const author = event.type !== 'userMessage' ? 'agent' : event.message.author === 'user' ? 'me' : event.message.author
-    this.transaction(() => {
-      const { id: conversation } = this.db.prepare('SELECT id FROM conversation WHERE agent_id = ? ORDER BY rowid DESC LIMIT 1').get(agent) as { id: string }
+    this.db
+      .prepare(
+        `INSERT INTO message (conversation_id, seq, author, content_json, status, created_at)
+         VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM message WHERE conversation_id = ?), ?, ?, ?, ?)`,
+      )
+      .run(conversation, conversation, author, JSON.stringify({ event, ...content }), status, now)
+    if (event.type === 'request') {
       this.db
-        .prepare(
-          `INSERT INTO message (conversation_id, seq, author, content_json, status, created_at)
-           VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM message WHERE conversation_id = ?), ?, ?, ?, ?)`,
-        )
-        .run(conversation, conversation, author, JSON.stringify({ event, ...content }), status, now)
-      if (event.type === 'request') {
-        this.db
-          .prepare("INSERT INTO request (agent_id, id, kind, payload_json, status, created_at) VALUES (?, ?, ?, ?, 'open', ?)")
-          .run(agent, event.request.id, event.request.kind.type, JSON.stringify(event.request.kind), now)
-      } else if (event.type === 'requestResolved') {
-        this.db
-          .prepare("UPDATE request SET status = ?, answer_json = ?, answered_at = ? WHERE agent_id = ? AND id = ? AND status = 'open'")
-          .run(entry.answer ? 'answered' : 'closed', entry.answer ? JSON.stringify(entry.answer) : null, now, agent, event.id)
-      }
-    })
+        .prepare("INSERT INTO request (agent_id, id, kind, payload_json, status, created_at) VALUES (?, ?, ?, ?, 'open', ?)")
+        .run(agent, event.request.id, event.request.kind.type, JSON.stringify(event.request.kind), now)
+    } else if (event.type === 'requestResolved') {
+      this.db
+        .prepare("UPDATE request SET status = ?, answer_json = ?, answered_at = ? WHERE agent_id = ? AND id = ? AND status = 'open'")
+        .run(entry.answer ? 'answered' : 'closed', entry.answer ? JSON.stringify(entry.answer) : null, now, agent, event.id)
+    }
   }
 
   /** Every agent, oldest first (parents before their sub-agents): what agentd loads at start. */

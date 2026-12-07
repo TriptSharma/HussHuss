@@ -6,8 +6,11 @@ import { isAppTool } from '../core/control-protocol'
 import { diffLineKind, diffLines, diffStats } from './diff'
 import { type Item, answerSummary, requestTitle } from './transcript'
 
-/** Items never change once replaced, so memo keeps finished messages from re-parsing on every delta. */
-export const ChatItem = memo(function ChatItem({ item }: { item: Item }) {
+/**
+ * Items never change once replaced, so memo keeps finished messages from re-parsing on every delta.
+ * `fork` (stable) offers "Fork from here" on an agent message; `forkBlocked` says why it's off there.
+ */
+export const ChatItem = memo(function ChatItem({ item, fork, forkBlocked }: { item: Item; fork?: (message: string) => void; forkBlocked?: string }) {
   switch (item.kind) {
     case 'user':
       return (
@@ -18,10 +21,17 @@ export const ChatItem = memo(function ChatItem({ item }: { item: Item }) {
       )
     case 'text':
       return (
-        <div className="text">
-          <Markdown remarkPlugins={[remarkGfm]} components={components}>
-            {item.text}
-          </Markdown>
+        <div className="agent-message">
+          <div className="text">
+            <Markdown remarkPlugins={[remarkGfm]} components={components}>
+              {item.text}
+            </Markdown>
+          </div>
+          {fork && (
+            <button type="button" className="fork" disabled={!!forkBlocked} title={forkBlocked ?? 'A new chat with the conversation up to here'} onClick={() => fork(item.key)}>
+              Fork from here
+            </button>
+          )}
         </div>
       )
     case 'tool':

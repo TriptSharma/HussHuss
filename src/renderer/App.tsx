@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import type { AgentKind, AgentStatus } from '../core/agent/interface'
 import type { AgentInfo, DiscardInfo, ProjectSettings } from '../preload/api'
 import { agentTree } from './agent-tree'
@@ -77,7 +77,7 @@ export function App() {
       {reviewing ? (
         <ReviewQueue agents={agents} />
       ) : agent ? (
-        <AgentChat key={agent.id} agent={agent} />
+        <AgentChat key={agent.id} agent={agent} select={setSelected} />
       ) : (
         <main className="chat">
           <header className="titlebar" />
@@ -88,7 +88,14 @@ export function App() {
   )
 }
 
-function AgentChat({ agent }: { agent: AgentInfo }) {
+/** Why an agent message can't be forked from, if it can't. */
+function forkBlocked(agent: AgentInfo, item: Extract<Item, { kind: 'text' }>): string | undefined {
+  if (agent.capabilities.includes('forkAtAnyMessage')) return undefined
+  if (!agent.capabilities.includes('forkAtTurnEnd')) return `${KIND_LABEL[agent.kind]} can't fork`
+  return item.endsTurn ? undefined : `${KIND_LABEL[agent.kind]} forks only from the last message of a finished turn`
+}
+
+function AgentChat({ agent, select }: { agent: AgentInfo; select: (agent: string) => void }) {
   const [transcript, dispatch] = useReducer(reduce, emptyTranscript)
   useEffect(() => window.husshuss.watch(agent.id, dispatch), [agent.id])
   const { items, status } = transcript
@@ -98,7 +105,22 @@ function AgentChat({ agent }: { agent: AgentInfo }) {
   const [raw, setRaw] = useState(false)
   const [editingProject, setEditingProject] = useState(false)
   const [discarding, setDiscarding] = useState(false)
-  const requests =items.filter((item): item is Extract<Item, { kind: 'request' }> => item.kind === 'request' && item.open)
+  const forking = useRef(false)
+  const fork = useCallback(
+    (message: string) => {
+      if (forking.current) return
+      forking.current = true
+      window.husshuss
+        .fork(agent.id, message)
+        .then(
+          (info) => select(info.id),
+          (error: unknown) => dispatch({ error: error instanceof Error ? error.message : String(error) }),
+        )
+        .finally(() => (forking.current = false))
+    },
+    [agent.id, select],
+  )
+  const requests = items.filter((item): item is Extract<Item, { kind: 'request' }> => item.kind === 'request' && item.open)
 
   // Follow new output only while the view is scrolled to the bottom.
   const scroller = useRef<HTMLDivElement>(null)
@@ -155,7 +177,7 @@ function AgentChat({ agent }: { agent: AgentInfo }) {
           <div className="column">
             {items.length === 0 && <p className="muted">{agent.kind === 'fake' ? 'Try “reply hi”, “slow”, “tool”, “permission”, “question” or “plan”.' : `Working in ${agent.workingDirectory}`}</p>}
             {items.map((item) => (
-              <ChatItem key={item.key} item={item} />
+              <ChatItem key={item.key} item={item} {...(item.kind === 'text' && !item.open && { fork, forkBlocked: forkBlocked(agent, item) })} />
             ))}
           </div>
         </div>

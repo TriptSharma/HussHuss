@@ -14,6 +14,7 @@ import { Store } from './store'
 import { WorktreeManager, git } from './worktrees'
 import { mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 
 describe('Agentd', () => {
   it('serves the UI protocol: launch, watch, send, respond, stop, quit', async () => {
@@ -145,6 +146,54 @@ describe('Agentd', () => {
     await second.stopAll()
     await second.close()
     again.close()
+    store.close()
+    await dir.remove()
+  })
+
+  it('forks a chat at one of its messages into a new chat with the conversation up to there (T30)', async () => {
+    const dir = await tempDir('agentd fork')
+    const store = Store.open(join(dir.path, 'husshuss.db'))
+    const agentd = new Agentd({ adapters: { fake: new FakeAgentAdapter() }, stamp: 's', onQuit: () => undefined, store })
+    await agentd.listen(join(dir.path, 'ui.sock'))
+    const entries = new Map<string, Entry[]>()
+    let backlog: Entry[] = []
+    const client = await UiClient.connect(join(dir.path, 'ui.sock'), {
+      agents: () => undefined,
+      backlog: (_, b) => (backlog = b),
+      entry: (agent, e) => entries.set(agent, [...(entries.get(agent) ?? []), e]),
+      closed: () => undefined,
+    })
+    const turns = (agent: string) => (entries.get(agent) ?? []).filter((e) => e.event.type === 'turnFinished').length
+    const { id: lead } = (await client.call({ type: 'launch', kind: 'fake', name: 'lead', workingDirectory: dir.path })) as AgentInfo
+    await client.call({ type: 'watch', agent: lead })
+    await client.call({ type: 'send', agent: lead, text: 'remember apple' })
+    await waitUntil('first turn', () => turns(lead) === 1)
+    await client.call({ type: 'send', agent: lead, text: 'remember pear' })
+    await waitUntil('second turn', () => turns(lead) === 2)
+    const history = entries.get(lead)!
+    const firstTurn = history.slice(0, history.findIndex((e) => e.event.type === 'turnFinished') + 1)
+    const message = (firstTurn.find((e) => e.event.type === 'messageStarted')!.event as { id: string }).id
+
+    await expect(client.call({ type: 'fork', agent: lead, message: 'nope' })).rejects.toMatchObject({ code: 'unknownMessage' })
+    const fork = (await client.call({ type: 'fork', agent: lead, message })) as AgentInfo
+    expect(fork).toMatchObject({ name: 'lead (fork)', kind: 'fake', status: 'idle', workingDirectory: dir.path })
+    expect(fork.id).not.toBe(lead)
+    await client.call({ type: 'watch', agent: fork.id })
+    expect(backlog).toEqual(firstTurn) // cut after the message, its turn closed
+    await client.call({ type: 'send', agent: fork.id, text: 'recall' })
+    await waitUntil('fork reply', () => turns(fork.id) === 1)
+    const reply = entries.get(fork.id)!.filter((e) => e.event.type === 'textDelta').map((e) => (e.event as { text: string }).text).join('')
+    expect(reply).toContain('apple')
+    expect(reply).not.toContain('pear')
+    expect(turns(lead)).toBe(2) // the original is untouched
+
+    await agentd.stopAll()
+    await agentd.close()
+    client.close()
+    const db = new DatabaseSync(join(dir.path, 'husshuss.db'))
+    const row = db.prepare('SELECT f.forked_at_message_id AS at, o.agent_id AS original FROM conversation f JOIN conversation o ON o.id = f.forked_from_conversation_id WHERE f.agent_id = ?').get(fork.id)
+    expect(row).toEqual({ at: message, original: lead })
+    db.close()
     store.close()
     await dir.remove()
   })

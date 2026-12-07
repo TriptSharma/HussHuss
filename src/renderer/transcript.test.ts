@@ -28,6 +28,22 @@ describe('transcript', () => {
     expect(done.items[1]).toMatchObject({ open: false, text: 'hi there' })
   })
 
+  it('marks the message a completed turn ends with, where a turn-end-only agent can fork (T30)', () => {
+    const turn = (id: string, ending: AgentEvent): AgentEvent[] => [
+      { type: 'turnStarted' },
+      { type: 'messageStarted', id: `${id}a` },
+      { type: 'messageFinished', id: `${id}a` },
+      { type: 'toolCallStarted', call: { ...call, id } },
+      { type: 'toolCallFinished', id, result: { isError: false, output: '' } },
+      { type: 'messageStarted', id: `${id}b` },
+      { type: 'messageFinished', id: `${id}b` },
+      ending,
+    ]
+    const t = play([...turn('1', { type: 'turnFinished', outcome: { type: 'completed' } }), ...turn('2', { type: 'turnFinished', outcome: { type: 'interrupted' } })])
+    const ends = t.items.filter((item) => item.kind === 'text').map((item) => [item.key, item.endsTurn ?? false])
+    expect(ends).toEqual([['1a', false], ['1b', true], ['2a', false], ['2b', false]])
+  })
+
   it('starts a message for a delta that arrives without messageStarted', () => {
     expect(play([{ type: 'textDelta', id: 'm1', text: 'x' }]).items).toMatchObject([{ kind: 'text', text: 'x', open: true }])
   })
