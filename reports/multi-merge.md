@@ -61,5 +61,5 @@ The Claude Code session branch after the first run:
 ## Issues found
 
 - **Python writers' folders are always kept when the project doesn't ignore `__pycache__/`.** Both writers that ran their code left `__pycache__/`, so their worktrees weren't removed. They stay until you use Discard branch. This is by design (T29 never deletes files git doesn't have), but it'll be common in projects without a `.gitignore`. A possible fix: treat files that only Python or the build creates as safe to delete. Not done.
-- **Parallel writers can't see each other's work.** The README was written before `mul` and `sub` were merged, so its example is incomplete. git can't catch that; only the lead can, by asking for a follow-up after merging.
+- **Parallel writers can't see each other's work.** The README was written before `mul` and `sub` were merged, so its example is incomplete. git can't catch that; only the lead can, by asking for a follow-up after merging. **T55 (M7)** now covers this: the lead plans the order, `spawn_agent` can wait for other agents' merges, and siblings hear about merges that affect them.
 - **Resolving a conflict needs the writer's permission prompts.** In the real app, `add-sub`'s `git merge` and its file edit each ask you for permission. My test script allowed them automatically.
