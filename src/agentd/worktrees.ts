@@ -160,7 +160,7 @@ export class WorktreeManager {
    * Removes the worktree and deletes its branch. With `into`, only once the branch is merged into
    * that branch and the worktree has nothing uncommitted; with `discard`, whatever it holds.
    */
-  async remove(worktree: Worktree, options: { into: string } | { discard: true }): Promise<void> {
+  async remove(worktree: Pick<Worktree, 'repo' | 'path' | 'branch'>, options: { into: string } | { discard: true }): Promise<void> {
     const { repo, path, branch } = worktree
     const discard = 'discard' in options
     return this.serial(repo, async () => {
@@ -169,6 +169,30 @@ export class WorktreeManager {
       else await git(repo, ['worktree', 'prune']) // its folder was deleted by hand
       await git(repo, ['branch', '-D', branch]) // merged, checked above, or discarded
     })
+  }
+
+  /** What discarding the worktree would lose: commits on no other branch, and the files changed or untracked in its folder. */
+  async unsaved({ repo, path, branch }: Pick<Worktree, 'repo' | 'path' | 'branch'>): Promise<{ commits: number; files: string[] }> {
+    const commits = Number(await git(repo, ['rev-list', '--count', branch, '--not', `--exclude=${branch}`, '--branches']))
+    const status = existsSync(path) ? await git(path, ['status', '--porcelain']) : ''
+    return { commits, files: status.split('\n').filter(Boolean).map((line) => line.slice(3)) }
+  }
+
+  /** Whether `folder` has a commit to start a session branch from: it is in a git repository with at least one commit. */
+  canBranch(folder: string): Promise<boolean> {
+    return hasCommit(folder)
+  }
+
+  /** Makes `folder` ready for a session branch: `git init` if it isn't in a repository, then its files as the first commit if there is none. */
+  async initRepo(folder: string): Promise<void> {
+    const inRepo = await git(folder, ['rev-parse', '--is-inside-work-tree']).then(
+      () => true,
+      () => false,
+    )
+    if (!inRepo) await git(folder, ['init', '-q'])
+    if (await hasCommit(folder)) return
+    await git(folder, ['add', '--all'])
+    await git(folder, ['commit', '-q', '--allow-empty', '-m', 'Initial commit'])
   }
 
   private readonly busy = new Map<string, Promise<unknown>>()
@@ -182,7 +206,7 @@ export class WorktreeManager {
 }
 
 /** The repository's main checkout, also when `dir` is inside a linked worktree. */
-async function mainCheckout(dir: string): Promise<string> {
+export async function mainCheckout(dir: string): Promise<string> {
   const list = await git(dir, ['worktree', 'list', '--porcelain']).catch((error: GitError) => {
     throw new GitError(error.args, `${dir} is not in a git repository`)
   })

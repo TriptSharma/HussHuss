@@ -1,8 +1,8 @@
 // The bridge between the window process and the UI. Types only, so both sides can import it.
 import type { AgentKind, Answer, RequestID } from '../core/agent/interface'
-import type { AgentInfo, Entry, PendingReview, ProjectSettings } from '../core/ui-protocol'
+import type { AgentInfo, DiscardInfo, Entry, PendingReview, ProjectSettings } from '../core/ui-protocol'
 
-export type { AgentInfo, Entry, PendingReview, ProjectSettings }
+export type { AgentInfo, DiscardInfo, Entry, PendingReview, ProjectSettings }
 
 /** `backlog` (every entry so far) arrives first on each watch, then one `entry` per event. */
 export type Update = { backlog: Entry[] } | { entry: Entry }
@@ -29,6 +29,10 @@ export interface HussHussAPI {
   setProjectSettings(agent: string, script: string, review: boolean): Promise<void>
   /** The agent's own review setting: merges of it and the agents under it wait for you. */
   setReview(agent: string, on: boolean): Promise<void>
+  /** What discarding the agent's branch would lose. */
+  discardInfo(agent: string): Promise<DiscardInfo>
+  /** Stops the agent and deletes its branch and worktree, whatever they hold. Resolves with what happened. */
+  discard(agent: string): Promise<string>
   /** What a merge waiting for review would bring, as a unified diff. */
   reviewDiff(merge: string): Promise<string>
   /** Approves a merge waiting for review, or sends it back with `feedback` and the rejected assumptions (by index). Resolves with what happened. */

@@ -36,6 +36,8 @@ const api: HussHussAPI = {
   projectSettings: (agent) => ipcRenderer.invoke('agent:projectSettings', agent),
   setProjectSettings: (agent, script, review) => ipcRenderer.invoke('agent:setProjectSettings', agent, script, review),
   setReview: (agent, on) => ipcRenderer.invoke('agent:setReview', agent, on),
+  discardInfo: (agent) => ipcRenderer.invoke('agent:discardInfo', agent),
+  discard: (agent) => ipcRenderer.invoke('agent:discard', agent),
   reviewDiff: (merge) => ipcRenderer.invoke('review:diff', merge),
   decideReview: (merge, approve, feedback, rejected) => ipcRenderer.invoke('review:decide', merge, approve, feedback, rejected),
   async openTerminal(agent, cols, rows, listener) {

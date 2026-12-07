@@ -20,6 +20,19 @@ export interface AgentInfo {
   review?: boolean
   /** Its branch's merge, waiting for your review. */
   pendingMerge?: PendingReview
+  /** A writer's own branch, while its worktree is there to discard. */
+  branch?: string
+  /** Its branch and worktree were removed, after a merge or a discard, so it can't be resumed. */
+  removed?: boolean
+}
+
+/** What discarding an agent's branch would lose. */
+export interface DiscardInfo {
+  branch: string
+  /** Commits on no other branch. */
+  commits: number
+  /** Files changed or untracked in its folder. */
+  files: string[]
 }
 
 /** A merge waiting for your review: its branch, the branch it goes into, the agent that asked, and the report it was asked with. */
@@ -51,7 +64,8 @@ export interface Entry {
 export type UiCall =
   /** Resolves with agentd's build stamp, so the app can replace an agentd left over from an older build. */
   | { type: 'hello' }
-  | { type: 'launch'; kind: AgentKind; name: string; workingDirectory: string; readOnly?: boolean }
+  /** `git` for a new chat: 'ask' fails with notGitRepo when the folder has no commit to branch from; 'init' sets up git there first. */
+  | { type: 'launch'; kind: AgentKind; name: string; workingDirectory: string; readOnly?: boolean; git?: 'ask' | 'init' }
   | { type: 'send'; agent: string; text: string }
   | { type: 'respond'; agent: string; request: RequestID; answer: Answer }
   | { type: 'interrupt'; agent: string }
@@ -69,6 +83,10 @@ export type UiCall =
   | { type: 'reviewDiff'; merge: string }
   /** Approves a merge waiting for review, or sends the sub-agent back with the changes to make: `feedback`, and the assumptions rejected, by index. Resolves with what happened. */
   | { type: 'review'; merge: string; approve: boolean; feedback: string; rejected: number[] }
+  /** What discarding the agent's branch would lose. Resolves with a `DiscardInfo`. */
+  | { type: 'discardInfo'; agent: string }
+  /** Stops the agent and deletes its branch and worktree, whatever they hold. Resolves with what happened. */
+  | { type: 'discard'; agent: string }
   /** Pushes the agent's `backlog`, then each later `entry`, to this connection. */
   | { type: 'watch'; agent: string }
   /** Streams the agent's tmux pane to this connection as `terminal` pushes, starting with the screen as it is. */

@@ -89,6 +89,8 @@ export type AgentErrorCode =
   | 'unknownRequest'
   | 'answerDoesNotMatchRequest'
   | 'launchFailed'
+  /** A new chat's folder has no git commit to branch from (T29): the app offers to set up git. */
+  | 'notGitRepo'
 
 export class AgentError extends Error {
   constructor(

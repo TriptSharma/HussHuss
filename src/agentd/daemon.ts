@@ -21,9 +21,9 @@ import { type ControlCall, type ControlReply, isAppTool } from '../core/control-
 import { APP_NAME } from '../core/identity'
 import { PaneView } from '../core/tmux/pane-view'
 import { TmuxServer } from '../core/tmux/server'
-import type { AgentInfo, Entry, ProjectSettings, UiPush, UiRequest } from '../core/ui-protocol'
+import type { AgentInfo, DiscardInfo, Entry, ProjectSettings, UiPush, UiRequest } from '../core/ui-protocol'
 import type { MergeStatus, PendingMerge, Report, SessionBranchRow, Store, StoredAgent, WorktreeRow } from './store'
-import { type WorktreeManager, git, runSetup } from './worktrees'
+import { type WorktreeManager, git, mainCheckout, runSetup } from './worktrees'
 
 interface Agent {
   info: AgentInfo
@@ -196,6 +196,7 @@ export class Agentd {
     const info: AgentInfo = { id: stored.id, name: stored.name, kind: stored.kind, workingDirectory: stored.workingDirectory, status: stored.status, capabilities, parent: parent?.info.id }
     if (stored.sessionBranch) info.sessionBranch = stored.sessionBranch.branch
     if (stored.review) info.review = true
+    if (stored.worktree) Object.assign(info, existsSync(stored.worktree.path) ? { branch: stored.worktree.branch } : { removed: true })
     const agent: Agent = {
       info,
       session: endedSession(stored.sessionRef),
@@ -227,6 +228,7 @@ export class Agentd {
     const adapter = this.adapters[info.kind]
     if (!adapter) throw new AgentError('launchFailed', `${info.kind} is not available`)
     if (isRunning(agent) || this.resuming.has(info.id)) throw new AgentError('launchFailed', `${info.name} is already running`)
+    if (info.removed) throw new AgentError('launchFailed', `${info.name}'s branch was merged or discarded and its folder removed, so it can't be resumed`)
     this.resuming.add(info.id)
     try {
       const token = randomBytes(16).toString('hex')
@@ -353,7 +355,13 @@ export class Agentd {
         const kind = (args.agent_type ?? caller.info.kind) as AgentKind
         if (!this.adapters[kind]) throw new Error(`agent_type must be one of: ${this.kinds().join(', ')}`)
         const writes = args.writes !== false
-        const child = await this.launch(kind, name, caller.info.workingDirectory, !writes, caller)
+        // Outside the app's worktrees a writer shares the folder (no git, or a chat from before T23): one at a time there (T29).
+        const folder = caller.info.workingDirectory
+        const sharing = writes && !this.worktrees?.holds(folder)
+        const writing = sharing && [...this.agents.values()].find((a) => a.parent && !a.readOnly && !a.worktree && a.info.workingDirectory === folder && isRunning(a) && (a.info.status !== 'idle' || a.lastResult === undefined))
+        if (writing)
+          throw new Error(`${writing.info.name} is writing in ${folder}. This folder has no git branches to keep writers apart, so only one works there at a time: wait for it with wait_for_agent, then start the next.`)
+        const child = await this.launch(kind, name, folder, !writes, caller)
         const agent = this.agent(child.id)
         await agent.session.send({ text: task, author: 'parent' })
         const left = agent.origin?.uncommitted ?? 0
@@ -361,7 +369,7 @@ export class Agentd {
           ? `It works on its own branch, ${agent.worktree.branch}, in ${agent.info.workingDirectory}. It starts from your last commit, ${agent.origin?.commit}.` +
             (left ? ` Your ${left} uncommitted file${left === 1 ? " isn't" : "s aren't"} in its branch.` : '')
           : writes
-            ? 'It works in your folder: yours is not in a git worktree, so it has no branch of its own.'
+            ? 'It works in your folder: yours is not in a git worktree, so it has no branch of its own, and no other writer can work there until it finishes.'
             : 'It is read-only.'
         return `Started sub-agent "${name}" with agent_id ${child.id}. ${where} Its result comes back when it finishes: call wait_for_agent, or it is sent to you as a message.`
       }
@@ -423,7 +431,7 @@ export class Agentd {
       case 'hello':
         return { stamp: this.stamp, kinds: this.kinds() }
       case 'launch':
-        return this.launch(request.kind, request.name, request.workingDirectory, request.readOnly ?? false)
+        return this.launch(request.kind, request.name, request.workingDirectory, request.readOnly ?? false, undefined, request.git)
       case 'send':
         return this.agent(request.agent).session.send({ text: request.text, author: 'user' })
       case 'respond': {
@@ -462,6 +470,10 @@ export class Agentd {
         this.store.setReview(info.id, info.review)
         return this.broadcastAgents()
       }
+      case 'discardInfo':
+        return this.discardInfo(this.agent(request.agent))
+      case 'discard':
+        return this.discard(this.agent(request.agent))
       case 'reviewDiff':
         return this.reviewDiff(String(request.merge))
       case 'review':
@@ -523,9 +535,13 @@ export class Agentd {
    * and worktree of its own (T24), also when its parent is read-only and shares a worktree itself. One
    * started in your own folder (a chat from before T23, or outside git) shares that folder.
    */
-  private async launch(kind: AgentKind, name: string, folder: string, readOnly: boolean, parent?: Agent): Promise<AgentInfo> {
+  private async launch(kind: AgentKind, name: string, folder: string, readOnly: boolean, parent?: Agent, git?: 'ask' | 'init'): Promise<AgentInfo> {
     const adapter = this.adapters[kind]
     if (!adapter) throw new AgentError('launchFailed', `${kind} is not available`)
+    if (!parent && git && this.worktrees && !(await this.worktrees.canBranch(folder))) {
+      if (git === 'ask') throw new AgentError('notGitRepo', `${folder} has no git commit to start branches from`)
+      await this.worktrees.initRepo(folder)
+    }
     const id = randomUUID()
     const token = randomBytes(16).toString('hex')
     const branch = parent ? undefined : await this.worktrees?.startSession(folder, id)
@@ -547,6 +563,7 @@ export class Agentd {
     if (window) info.attachCommand = this.attachCommand(window)
     const sessionBranch = branch && { base: branch.baseBranch, branch: branch.branch, worktree: branch.path }
     if (sessionBranch) info.sessionBranch = sessionBranch.branch
+    if (own) info.branch = own.branch
     const project = parent ? undefined : folder
     const worktree = own && { branch: own.branch, path: own.path }
     this.store.addAgent({ id, kind, name, workingDirectory, project, sessionBranch, worktree, readOnly, tmuxWindow: window, sessionRef: session.ref, token, parentID: parent?.info.id })
@@ -587,13 +604,59 @@ export class Agentd {
     const outcome = await this.runMerge(child, own, report, !caller.readOnly)
     if (outcome.status) this.store.addMerge(id, { targetBranch: own.branch, status: outcome.status, commit: outcome.commit })
     if (outcome.failed) throw new Error(outcome.text)
-    return outcome.text
+    return outcome.text + (await this.removeMerged(child, own))
+  }
+
+  /**
+   * After its branch is merged (T29) the agent's work is done: it stops, and its worktree and branch are
+   * removed, unless its folder still holds files git doesn't have. Those are kept until the user discards them.
+   */
+  private async removeMerged(child: Agent, own: { branch: string; path: string }): Promise<string> {
+    const { name } = child.info
+    if (isRunning(child)) await child.session.stop().catch(() => undefined)
+    try {
+      await this.worktrees!.remove({ repo: await mainCheckout(own.path), ...child.worktree! }, { into: own.branch })
+    } catch {
+      return ` ${name}'s work is done, so it was stopped. Its folder was kept because it holds files git doesn't track, until the user discards it.`
+    }
+    Object.assign(child.info, { branch: undefined, removed: true })
+    this.broadcastAgents()
+    return ` ${name}'s work is done, so it was stopped, and its branch and folder were removed.`
+  }
+
+  /** The agent's branch and worktree, to discard. */
+  private async discardable(agent: Agent): Promise<{ repo: string; branch: string; path: string }> {
+    if (!agent.worktree || agent.info.removed || !this.worktrees) throw new Error(`${agent.info.name} has no branch to discard`)
+    return { repo: await mainCheckout(this.projectOf(agent)), ...agent.worktree }
+  }
+
+  private async discardInfo(agent: Agent): Promise<DiscardInfo> {
+    const tree = await this.discardable(agent)
+    return { branch: tree.branch, ...(await this.worktrees!.unsaved(tree)) }
+  }
+
+  /** Discards the agent's branch at the user's word (T29): it stops, and its worktree and branch go, whatever they hold. Its parent is told. */
+  private async discard(agent: Agent): Promise<string> {
+    const tree = await this.discardable(agent)
+    const { name } = agent.info
+    if (isRunning(agent)) await agent.session.stop().catch(() => undefined)
+    await this.worktrees!.remove(tree, { discard: true })
+    const pending = agent.info.pendingMerge
+    if (pending) {
+      this.store.setMerge(pending.id, { status: 'rejected', feedback: 'Discarded by the user' })
+      this.reviews.delete(pending.id)
+    }
+    Object.assign(agent.info, { branch: undefined, removed: true, pendingMerge: undefined })
+    this.broadcastAgents()
+    if (agent.parent) this.tell(agent.parent, `discard:${agent.info.id}`, `The user discarded ${name}'s branch, ${tree.branch}: its work is gone and it has ended. Don't wait for it or merge it.`)
+    return `Discarded ${name}'s branch ${tree.branch} and its folder.`
   }
 
   /** What merging an agent needs: its own branch, no turn running, a report, and no uncommitted changes to tracked files. Returns the report. */
   private async mergeable(child: Agent): Promise<Report> {
     const name = child.info.name
     if (!child.worktree) throw new Error(`${name} has no branch to merge: ${child.readOnly ? 'it is read-only' : 'it works in your folder'}`)
+    if (child.info.removed) throw new Error(`${name}'s branch was already merged or discarded, and its folder removed.`)
     if (['running', 'waitingInput', 'waitingPermission'].includes(child.info.status)) throw new Error(`${name} is still working: wait for it first`)
     const report = this.store.report(child.info.id)
     if (!report) throw new Error(`${name} has no completion report, so its branch can't be merged. Ask it to commit its work and call submit_work.`)
@@ -616,7 +679,7 @@ export class Agentd {
     const { name } = child.info
     const { branch, path } = child.worktree!
     const untracked = existsSync(path) ? (await git(path, ['ls-files', '--others', '--exclude-standard', '--directory'])).split('\n').filter(Boolean) : []
-    const notMerged = untracked.length ? ` These untracked files in its folder were not merged: ${untracked.join(', ')}` : ''
+    const notMerged = untracked.length ? ` These untracked files in its folder were not merged: ${untracked.join(', ')}.` : ''
     const message = `${APP_NAME}: merge ${name} (${branch})\n\n${reportText(report)}`
     const outcome = await this.worktrees!.mergeBranch(own.path, branch, message, keepConflicts)
     if ('commit' in outcome) {
@@ -688,8 +751,9 @@ export class Agentd {
       const outcome = await this.runMerge(child, own, report, false)
       this.store.setMerge(id, { status: outcome.status ?? 'merged', commit: outcome.commit })
       done()
-      this.tell(caller, `review:${id}`, `The user approved merging ${name}. ${outcome.text}`)
-      return outcome.text
+      const text = outcome.text + (outcome.failed ? '' : await this.removeMerged(child, own))
+      this.tell(caller, `review:${id}`, `The user approved merging ${name}. ${text}`)
+      return text
     }
     const changes = [feedback.trim(), rejected.length ? `Rejected assumptions:\n${rejected.map((i) => `- ${report.assumptions[i]?.text}`).join('\n')}` : ''].filter(Boolean).join('\n\n')
     if (!changes) throw new Error('Say what to change, or reject an assumption.')

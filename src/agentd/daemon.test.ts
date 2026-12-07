@@ -309,7 +309,7 @@ describe('Agentd', () => {
     }
 
     it("merges a writer into the session branch with its report, and sends a conflict back to the writer", async () => {
-      const { lead, store, control, ids, spawn, commit, submit, merge, done } = await setup()
+      const { lead, store, client, control, ids, spawn, commit, submit, merge, done } = await setup()
       const session = lead.sessionBranch!
       const adder = await spawn('lead', 'adder')
 
@@ -327,7 +327,7 @@ describe('Agentd', () => {
       const merged = await merge('lead', 'adder')
       const sha = await git(lead.workingDirectory, ['rev-parse', '--short', 'HEAD'])
       expect(merged).toEqual({
-        text: `Merged adder: 1 commit from husshuss/adder-${ids.get('adder')!.replaceAll('-', '').slice(0, 8)} into ${session}, as ${sha}. These untracked files in its folder were not merged: __pycache__/`,
+        text: `Merged adder: 1 commit from husshuss/adder-${ids.get('adder')!.replaceAll('-', '').slice(0, 8)} into ${session}, as ${sha}. These untracked files in its folder were not merged: __pycache__/. adder's work is done, so it was stopped. Its folder was kept because it holds files git doesn't track, until the user discards it.`,
       })
       expect(existsSync(join(lead.workingDirectory, '__pycache__'))).toBe(false)
       expect(await readFile(join(lead.workingDirectory, 'calc.py'), 'utf8')).toContain('def mul')
@@ -335,7 +335,9 @@ describe('Agentd', () => {
         `HussHuss: merge adder (husshuss/adder-${ids.get('adder')!.replaceAll('-', '').slice(0, 8)})\n\nCompletion report\nGoal: adder goal\nApproach: adder approach\nAssumptions:\n- adder assumption`,
       )
       expect(store.merges(ids.get('adder')!)).toEqual([{ targetBranch: session, status: 'merged', commit: sha }])
-      expect((await merge('lead', 'adder')).text).toBe(`${session} already has everything on husshuss/adder-${ids.get('adder')!.replaceAll('-', '').slice(0, 8)}: there was nothing to merge.`)
+      expect((await merge('lead', 'adder')).text).toBe(
+        `${session} already has everything on husshuss/adder-${ids.get('adder')!.replaceAll('-', '').slice(0, 8)}: there was nothing to merge. adder's work is done, so it was stopped. Its folder was kept because it holds files git doesn't track, until the user discards it.`,
+      )
 
       // Two writers change the same line. The second conflicts: the lead's folder stays as it was, and
       // that writer is told to bring the session branch into its own and resolve it.
@@ -358,8 +360,24 @@ describe('Agentd', () => {
       await writeFile(join(two, 'calc.py'), 'def add(a, b):\n    return sum((b, a))\n')
       await git(two, ['commit', '-q', '-am', 'Resolve'])
       await submit('two')
-      expect((await merge('lead', 'two')).text).toMatch(/^Merged two: 2 commits from husshuss\/two-\w+ into husshuss\/session-\w+, as \w+\.$/)
+      expect((await merge('lead', 'two')).text).toMatch(
+        /^Merged two: 2 commits from husshuss\/two-\w+ into husshuss\/session-\w+, as \w+\. two's work is done, so it was stopped, and its branch and folder were removed\.$/,
+      )
       expect(store.merges(ids.get('two')!).map((m) => m.status)).toEqual(['conflict', 'merged'])
+      // Merged and clean, its worktree and branch are gone (T29), so it can't be merged or resumed again.
+      expect(existsSync(two)).toBe(false)
+      expect(await git(lead.workingDirectory, ['branch', '--list', 'husshuss/two-*'])).toBe('')
+      expect((await merge('lead', 'two')).text).toBe("two's branch was already merged or discarded, and its folder removed.")
+      await expect(client.call({ type: 'resume', agent: ids.get('two')! })).rejects.toThrow("can't be resumed")
+      // adder's folder kept its untracked __pycache__, so it stays until the user discards it, after seeing what goes.
+      expect(await client.call({ type: 'discardInfo', agent: ids.get('adder')! })).toEqual({ branch: expect.stringMatching(/^husshuss\/adder-/), commits: 0, files: ['__pycache__/'] })
+      expect(existsSync(adder)).toBe(true)
+      expect(await client.call({ type: 'discard', agent: ids.get('adder')! })).toMatch(/^Discarded adder's branch husshuss\/adder-\w+ and its folder\.$/)
+      expect(existsSync(adder)).toBe(false)
+      await waitUntil('lead told of the discard', () =>
+        store.entries(lead.id).some((e) => e.event.type === 'userMessage' && e.event.message.text.startsWith("The user discarded adder's branch")),
+      )
+      await expect(client.call({ type: 'discard', agent: ids.get('adder')! })).rejects.toThrow('adder has no branch to discard')
       await done()
     })
 
@@ -467,6 +485,36 @@ describe('Agentd', () => {
       expect((await control('lead', 'merge_agent', { agent_id: 'nobody' })).text).toBe('no sub-agent nobody of yours')
       await done()
     })
+  })
+
+  it('asks before starting a chat where branches have nothing to start from, and sets git up when told to', async () => {
+    const dir = await tempDir('agentd git')
+    const base = await realpath(dir.path)
+    const plain = join(base, 'plain')
+    const fresh = join(base, 'fresh')
+    await mkdir(plain)
+    await git(base, ['init', '-q', '-b', 'main', fresh]) // a repository with no commits yet
+    for (const setting of [['user.name', 'Test'], ['user.email', 'test@example.com'], ['commit.gpgsign', 'false']]) await git(fresh, ['config', ...setting])
+    await writeFile(join(fresh, 'notes.txt'), 'hi\n')
+    const store = Store.open(join(base, 'husshuss.db'))
+    const agentd = new Agentd({ adapters: { fake: new FakeAgentAdapter() }, stamp: 's', onQuit: () => undefined, store, worktrees: new WorktreeManager(join(base, 'trees')) })
+    await agentd.listen(join(base, 'ui.sock'))
+    const client = await UiClient.connect(join(base, 'ui.sock'), { agents: () => undefined, backlog: () => undefined, entry: () => undefined, closed: () => undefined })
+    const launch = (folder: string, git?: 'ask' | 'init') => client.call({ type: 'launch', kind: 'fake', name: 'chat', workingDirectory: folder, readOnly: true, git })
+
+    for (const folder of [plain, fresh]) await expect(launch(folder, 'ask')).rejects.toMatchObject({ code: 'notGitRepo' })
+    expect(((await launch(plain)) as AgentInfo).sessionBranch).toBeUndefined() // without git, as before
+    const set = (await launch(fresh, 'init')) as AgentInfo
+    expect(set.sessionBranch).toMatch(/^husshuss\/session-/)
+    expect(await git(fresh, ['log', '--format=%s'])).toBe('Initial commit')
+    expect(await readFile(join(set.workingDirectory, 'notes.txt'), 'utf8')).toBe('hi\n')
+    expect(((await launch(fresh, 'ask')) as AgentInfo).sessionBranch).toBeDefined() // set up now: no question
+
+    await agentd.stopAll()
+    await agentd.close()
+    client.close()
+    store.close()
+    await dir.remove()
   })
 
   it("runs the project's setup script in each new worktree before its agent starts", async () => {
@@ -581,10 +629,17 @@ describe('Agentd', () => {
     expect(tokens.has('lead-2')).toBe(true) // the default name
     expect(await control(token, 'spawn_agent', { task: 'x', agent_type: 'codex' })).toEqual({ text: 'agent_type must be one of: fake', isError: true }) // not installed
 
+    // The folder isn't in git, so writers share it, one at a time (T29). Readers don't count.
+    const slow = /agent_id ([\w-]+)/.exec((await control(token, 'spawn_agent', { task: 'slow', name: 'slowpoke' })).text)![1]!
+    expect((await control(token, 'spawn_agent', { task: 'reply x' })).text).toMatch(/^slowpoke is writing in .+ only one works there at a time/)
+    const reader = /agent_id ([\w-]+)/.exec((await control(token, 'spawn_agent', { task: 'reply x', writes: false })).text)![1]!
+    await control(token, 'wait_for_agent', { agent_id: reader })
+    await control(token, 'wait_for_agent', { agent_id: slow })
+
     // Mid-turn, results wait for the turn to end, and one picked up by wait_for_agent isn't sent again.
     await client.call({ type: 'send', agent: lead.id, text: 'question' })
     await waitUntil('lead asks', () => lists.at(-1)?.find((a) => a.id === lead.id)?.status === 'waitingInput')
-    const spawn = async (task: string) => /agent_id ([\w-]+)/.exec((await control(token, 'spawn_agent', { task })).text)![1]!
+    const spawn = async (task: string) => /agent_id ([\w-]+)/.exec((await control(token, 'spawn_agent', { task, writes: false })).text)![1]!
     const [alpha, beta] = [await spawn('reply alpha'), await spawn('reply beta')]
     await waitUntil('both finish', () => [alpha, beta].every((id) => lists.at(-1)?.find((a) => a.id === id)?.status === 'idle'))
     expect(await control(token, 'wait_for_agent', { agent_id: alpha })).toEqual({ text: 'alpha' })

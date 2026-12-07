@@ -214,6 +214,32 @@ describe('WorktreeManager', () => {
   })
 })
 
+describe('WorktreeManager before discarding, and without git', () => {
+  it('counts what discarding would lose: commits on no other branch, and changed or untracked files', async () => {
+    const { repo, worktrees } = await fixture()
+    const tree = await worktrees.create(repo, 'writer', ID)
+    expect(await worktrees.unsaved(tree)).toEqual({ commits: 0, files: [] })
+    await writeFile(join(tree.path, 'a.txt'), 'two\n')
+    await git(tree.path, ['commit', '-qam', 'two'])
+    await writeFile(join(tree.path, 'b.txt'), 'new\n')
+    expect(await worktrees.unsaved(tree)).toEqual({ commits: 1, files: ['b.txt'] })
+    await git(repo, ['branch', 'keep', tree.branch]) // now the commit is on another branch too
+    expect((await worktrees.unsaved(tree)).commits).toBe(0)
+  })
+
+  it('gives a repository with no commits its files as the first commit, so branches can start', async () => {
+    const { repo, worktrees } = await fixture(false)
+    await writeFile(join(repo, 'notes.txt'), 'hi\n')
+    expect(await worktrees.canBranch(repo)).toBe(false)
+    await worktrees.initRepo(repo)
+    expect(await worktrees.canBranch(repo)).toBe(true)
+    expect(await git(repo, ['log', '--format=%s'])).toBe('Initial commit')
+    expect(await git(repo, ['ls-files'])).toBe('notes.txt')
+    await worktrees.initRepo(repo) // already set up: nothing more
+    expect(await git(repo, ['rev-list', '--count', 'HEAD'])).toBe('1')
+  })
+})
+
 describe('runSetup', () => {
   async function folders() {
     const dir = await tempDir('setup test')

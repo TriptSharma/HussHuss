@@ -4,7 +4,7 @@ import { basename, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { BrowserWindow, app, dialog, ipcMain } from 'electron'
 import type { AgentKind, Answer } from '../core/agent/interface'
-import { UiClient } from '../core/ui-client'
+import { UiClient, UiError } from '../core/ui-client'
 import { supportDir, uiSocketPath } from '../core/paths'
 import type { AgentInfo, UiCall } from '../core/ui-protocol'
 
@@ -107,7 +107,27 @@ export function serveAgents(): void {
     const folder = picked.filePaths[0]
     if (picked.canceled || !folder) return undefined
     // The main agent coordinates and reads; its sub-agents do the writing (DESIGN.md §6).
-    return call({ type: 'launch', kind: kind as AgentKind, name: basename(folder), workingDirectory: folder, readOnly: true })
+    const launch = (git?: 'ask' | 'init') => call({ type: 'launch', kind: kind as AgentKind, name: basename(folder), workingDirectory: folder, readOnly: true, git })
+    try {
+      return await launch('ask')
+    } catch (error) {
+      if (!(error instanceof UiError) || error.code !== 'notGitRepo') throw error
+    }
+    // Each writer gets a branch of its own (T29), which needs a commit to start from.
+    const question: Electron.MessageBoxOptions = {
+      type: 'question',
+      message: `${basename(folder)} isn't set up for git`,
+      detail:
+        'HussHuss gives each writing agent its own git branch, which needs a commit to start from.\n\n' +
+        "Set up git runs git init here if needed and commits the folder's files as the first commit. Add a .gitignore first if some files shouldn't be committed.\n\n" +
+        'Without git, writing agents share this folder and only one can work at a time.',
+      buttons: ['Set up git', 'Continue without git', 'Cancel'],
+      defaultId: 0,
+      cancelId: 2,
+    }
+    const { response } = window ? await dialog.showMessageBox(window, question) : await dialog.showMessageBox(question)
+    if (response === 2) return undefined
+    return launch(response === 0 ? 'init' : undefined)
   })
   ipcMain.handle('agent:watch', async (_event, agent: unknown) => {
     await call({ type: 'watch', agent: String(agent) })
@@ -129,6 +149,8 @@ export function serveAgents(): void {
     call({ type: 'setProjectSettings', agent: String(agent), script: String(script), review: review === true }),
   )
   ipcMain.handle('agent:setReview', (_event, agent: unknown, on: unknown) => call({ type: 'setReview', agent: String(agent), on: on === true }))
+  ipcMain.handle('agent:discardInfo', (_event, agent: unknown) => call({ type: 'discardInfo', agent: String(agent) }))
+  ipcMain.handle('agent:discard', (_event, agent: unknown) => call({ type: 'discard', agent: String(agent) }))
   ipcMain.handle('review:diff', (_event, merge: unknown) => call({ type: 'reviewDiff', merge: String(merge) }))
   ipcMain.handle('review:decide', (_event, merge: unknown, approve: unknown, feedback: unknown, rejected: unknown) =>
     call({ type: 'review', merge: String(merge), approve: approve === true, feedback: String(feedback ?? ''), rejected: Array.isArray(rejected) ? rejected.map(Number) : [] }),

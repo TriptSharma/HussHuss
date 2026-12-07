@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import type { AgentKind, AgentStatus } from '../core/agent/interface'
-import type { AgentInfo, ProjectSettings } from '../preload/api'
+import type { AgentInfo, DiscardInfo, ProjectSettings } from '../preload/api'
 import { agentTree } from './agent-tree'
 import { ChatItem } from './ChatItem'
 import { RequestCard } from './RequestCard'
@@ -97,6 +97,7 @@ function AgentChat({ agent }: { agent: AgentInfo }) {
   const fail = (error: unknown) => dispatch({ error: error instanceof Error ? error.message : String(error) })
   const [raw, setRaw] = useState(false)
   const [editingProject, setEditingProject] = useState(false)
+  const [discarding, setDiscarding] = useState(false)
   const requests =items.filter((item): item is Extract<Item, { kind: 'request' }> => item.kind === 'request' && item.open)
 
   // Follow new output only while the view is scrolled to the bottom.
@@ -126,6 +127,11 @@ function AgentChat({ agent }: { agent: AgentInfo }) {
               Project settings
             </button>
           )}
+          {agent.branch && (
+            <button type="button" aria-pressed={discarding} onClick={() => setDiscarding(!discarding)}>
+              Discard branch
+            </button>
+          )}
           {agent.attachCommand && (
             <>
               <button type="button" aria-pressed={raw} onClick={() => setRaw(!raw)}>
@@ -137,6 +143,7 @@ function AgentChat({ agent }: { agent: AgentInfo }) {
         </span>
       </header>
       {editingProject && <ProjectSettingsEditor agent={agent.id} close={() => setEditingProject(false)} fail={fail} />}
+      {discarding && agent.branch && <DiscardCard agent={agent} close={() => setDiscarding(false)} done={(notice) => dispatch({ notice })} fail={fail} />}
       {raw ? (
         <TerminalView agent={agent.id} />
       ) : (
@@ -159,7 +166,7 @@ function AgentChat({ agent }: { agent: AgentInfo }) {
         ))}
       </div>
       {ended ? (
-        <Resume agent={agent.id} fail={fail} />
+        <Resume agent={agent} fail={fail} />
       ) : (
         <Composer
           turnRunning={turnRunning}
@@ -175,13 +182,19 @@ function AgentChat({ agent }: { agent: AgentInfo }) {
   )
 }
 
-/** An ended chat keeps its history; Resume starts the agent again from its stored session. */
-function Resume({ agent, fail }: { agent: string; fail: (error: unknown) => void }) {
+/** An ended chat keeps its history; Resume starts the agent again from its stored session, unless its branch is gone. */
+function Resume({ agent, fail }: { agent: AgentInfo; fail: (error: unknown) => void }) {
   const [starting, setStarting] = useState(false)
+  if (agent.removed)
+    return (
+      <div className="composer column">
+        <p className="muted">This agent has ended. Its branch was merged or discarded, so it can't be resumed.</p>
+      </div>
+    )
   const resume = () => {
     setStarting(true)
     window.husshuss
-      .resume(agent)
+      .resume(agent.id)
       .catch(fail)
       .finally(() => setStarting(false))
   }
@@ -265,6 +278,47 @@ function ProjectSettingsEditor({ agent, close, fail }: { agent: string; close: (
           </button>
           <button type="button" disabled={saving} onClick={save}>
             {saving ? 'Saving…' : 'Save'}
+          </button>
+        </div>
+      </section>
+    </div>
+  )
+}
+
+/** Asks before discarding the agent's branch, saying what would be lost (T29). */
+function DiscardCard({ agent, close, done, fail }: { agent: AgentInfo; close: () => void; done: (notice: string) => void; fail: (error: unknown) => void }) {
+  const [info, setInfo] = useState<DiscardInfo>()
+  const [busy, setBusy] = useState(false)
+  useEffect(() => void window.husshuss.discardInfo(agent.id).then(setInfo, fail), [agent.id])
+  if (!info) return null
+  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
+  const lost = [
+    info.commits ? `${plural(info.commits, 'commit')} that no other branch has` : '',
+    info.files.length ? `${plural(info.files.length, 'uncommitted file')} (${info.files.join(', ')})` : '',
+  ].filter(Boolean)
+  const discard = () => {
+    setBusy(true)
+    window.husshuss
+      .discard(agent.id)
+      .then((text) => (done(text), close()), fail)
+      .finally(() => setBusy(false))
+  }
+  return (
+    <div className="column setup">
+      <section className="card" aria-label="Discard branch">
+        <p>
+          <strong>Discard {agent.name}'s branch?</strong> <span className="muted mono">{info.branch}</span>
+        </p>
+        <p>
+          {agent.name} stops, and its branch and folder are deleted.{' '}
+          {lost.length ? `You lose ${lost.join(' and ')}. This can't be undone.` : 'Nothing is lost: its commits are on another branch, and its folder has no changes.'}
+        </p>
+        <div className="actions">
+          <button type="button" onClick={close}>
+            Cancel
+          </button>
+          <button type="button" disabled={busy} onClick={discard}>
+            {busy ? 'Discarding…' : 'Discard'}
           </button>
         </div>
       </section>
