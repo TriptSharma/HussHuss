@@ -153,7 +153,7 @@ type AgentEvent =                                 // discriminated on `type`
   | toolCallStarted | toolCallFinished            // file edits carry a FileDiff
   | request            // permission / question (Question[]) / plan (markdown)
   | requestResolved    // answered here or in the pane, or withdrawn
-  | turnFinished       // completed, interrupted, failed(message)
+  | turnFinished       // completed, interrupted, failed(message); usage: input, cached input and output tokens (T47)
   | ended              // stopped or crashed(exitStatus, message); always last
 
 type Answer = allow | deny(reason?) | answers(string[]) | approvePlan | requestChanges(feedback)
@@ -164,7 +164,7 @@ Changes from the v1 sketch, settled while building T10:
 - **The session ref is known at launch,** so there's no `sessionStarted` event. Claude Code takes the id from `--session-id <uuid>`, and Codex returns it from `thread/start`.
 - **Status is derived, not reported.** `AgentStatusTracker` works out idle, running, waiting (input or permission), done or failed from the events, in one place, so adapters only report what happened.
 - **New events:** `userMessage` (pane-typed messages reach the chat), `turnStarted`, `requestResolved` (a card answered in the pane updates in the app), and `ended`.
-- **Dropped until needed:** `Usage` on `turnFinished`, the `images` capability (until the composer takes attachments), `LaunchConfig.firstMessage` (call `send` after `launch`), and a separate `error` event (failures arrive as `turnFinished` failed or `ended` crashed).
+- **Dropped until needed:** the `images` capability (until the composer takes attachments), `LaunchConfig.firstMessage` (call `send` after `launch`), and a separate `error` event (failures arrive as `turnFinished` failed or `ended` crashed).
 - **`fork` takes an agent message id.** To fork from one of my messages (T31), fork at the agent message before it and send the edited text.
 
 **Contract tests** (`src/core/agent/contract.test.ts`): 11 checks covering streaming order, a tool call that writes a file, permission allow and deny (including a wrong-kind answer and a double answer), a question, a plan revised then approved, interrupt (mid-stream and with an open request), messages sent mid-turn, stop, resume and fork. A capability that's off is checked to reject with `notSupported`. Each adapter supplies a `ContractSubject`: the prompts that make its agent do each behaviour. The fake adapter (`FakeAgentAdapter`, also for UI work) runs the suite as three subjects: like Claude Code, like Codex, and with no fork or interrupt.
