@@ -22,8 +22,8 @@ A Mac app (Electron, React and TypeScript) for running Claude Code and Codex age
 | Worktrees | Every writing agent gets its own worktree and branch. A session branch collects merged work. Your checkout doesn't change until you merge the session branch. |
 | Merging | The parent reviews the report and diff, then merges. An optional review setting makes merges wait for you. |
 | Requests | Permission, multiple-choice, free-text and plan cards. Pinned above the composer, collected in the Needs you inbox, and sent as notifications. They come straight to you, never time out, and are never answered automatically. |
-| Forks | Separate chats nested in the sidebar. A forked worker gets a new worktree; a forked main agent gets a new session branch. |
-| Layout | Sidebar, chat and status bar by default. The agent tree is in a collapsible top pane. The task list sits above the composer. |
+| Forks | Separate chats nested under the chat they came from: a forked main agent in the sidebar, a forked sub-agent in the agent tree. A forked worker gets a new worktree; a forked main agent gets a new session branch. |
+| Layout | Sidebar, chat and status bar by default. The sidebar lists conversations: each session's main agent, with its forks. The session's agent tree, sub-agents included, is in a collapsible top pane under the chat's title bar, opened with the Agents button, which the app remembers. The task list sits above the composer. |
 
 ### 2.1 Why Electron (decided 2026-12-03)
 
@@ -229,7 +229,7 @@ The store is the source of truth. tmux holds only running processes, so everythi
 - **Same worktree:** the fork works on the original's branch, in its folder, with the files as they are now. Both chats change the same files. Merging or discarding the branch stops both; it can't be merged while either is mid-turn.
 - **New worktree:** a branch and folder of its own, with the files as they were when that message finished, uncommitted ones included. agentd snapshots a worktree agent's folder when each turn starts and after each tool call, as a commit kept under `refs/husshuss/snapshots/<agent>` (removed with its branch), and records which snapshot each message saw. A forked main agent's session branch starts from the original's commit at the message. A message from before snapshots, or whose snapshot git no longer has, forks from the original's last commit, or from its parent's folder once the original's branch is gone.
 
-A forked reader shares its folder. A forked writer stays under the original's parent, which can merge it like any writer of its own. But the fork is yours: its turns aren't sent to that parent, which didn't start it, unless the parent sent it a message with `send_to_agent`. In the sidebar a fork sits under the chat it came from, and its chat starts with a "Forked from" link.
+A forked reader shares its folder. A forked writer stays under the original's parent, which can merge it like any writer of its own. But the fork is yours: its turns aren't sent to that parent, which didn't start it, unless the parent sent it a message with `send_to_agent`. A fork sits under the chat it came from, in the sidebar for a main agent and in the top pane's tree for a sub-agent, and its chat starts with a "Forked from" link.
 
 **Quit and relaunch.** Nothing happens to the agents, because agentd keeps running. On launch the UI reconnects to agentd and renders from the store.
 
