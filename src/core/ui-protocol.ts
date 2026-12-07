@@ -43,7 +43,8 @@ export interface PendingReview {
   branch: string
   into: string
   by: string
-  report: { goal: string; approach: string; assumptions: string[] }
+  /** The sub-agent's latest report: a new one replaces it while the merge waits. `id` is checked when you decide. */
+  report: { id: string; goal: string; approach: string; assumptions: string[] }
 }
 
 /** A project's settings, and the project folder they belong to. */
@@ -88,8 +89,11 @@ export type UiCall =
   | { type: 'setReview'; agent: string; on: boolean }
   /** The changes a merge waiting for review would bring, as a unified diff. */
   | { type: 'reviewDiff'; merge: string }
-  /** Approves a merge waiting for review, or sends the sub-agent back with the changes to make: `feedback`, and the assumptions rejected, by index. Resolves with what happened. */
-  | { type: 'review'; merge: string; approve: boolean; feedback: string; rejected: number[] }
+  /**
+   * Approves a merge waiting for review, or sends the sub-agent back with the changes to make: `feedback`, and the assumptions
+   * rejected, by index. `report` is the report you saw; if the sub-agent has handed in a newer one, nothing happens. Resolves with what happened.
+   */
+  | { type: 'review'; merge: string; report: string; approve: boolean; feedback: string; rejected: number[] }
   /** What discarding the agent's branch would lose. Resolves with a `DiscardInfo`. */
   | { type: 'discardInfo'; agent: string }
   /** Stops the agent and deletes its branch and worktree, whatever they hold. Resolves with what happened. */

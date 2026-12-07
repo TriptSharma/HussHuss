@@ -38,7 +38,7 @@ export interface HussHussAPI {
   /** What a merge waiting for review would bring, as a unified diff. */
   reviewDiff(merge: string): Promise<string>
   /** Approves a merge waiting for review, or sends it back with `feedback` and the rejected assumptions (by index). Resolves with what happened. */
-  decideReview(merge: string, approve: boolean, feedback: string, rejected: number[]): Promise<string>
+  decideReview(merge: string, report: string, approve: boolean, feedback: string, rejected: number[]): Promise<string>
   /** Shows the agent's tmux pane: `listener` gets the screen as it is, then every byte the pane prints. Resolves with the close function. */
   openTerminal(agent: string, cols: number, rows: number, listener: (data: Uint8Array) => void): Promise<() => void>
   terminalInput(agent: string, data: string): void

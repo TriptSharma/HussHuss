@@ -394,8 +394,18 @@ export class Agentd {
         const { assumptions } = args
         if (!Array.isArray(assumptions) || assumptions.some((a) => typeof a !== 'string')) throw new Error('assumptions must be a list of strings, one per decision, or [] for none')
         const listed = (assumptions as string[]).map((a) => a.trim()).filter((a) => a && !/^none\.?$/i.test(a))
-        this.store.addReport(caller.info.id, { goal, approach, assumptions: listed })
-        return 'Report submitted. Your parent gets it instead of your last message when your turn ends, so put everything it needs in the report.'
+        const report = this.store.addReport(caller.info.id, { goal, approach, assumptions: listed })
+        const waiting = caller.info.pendingMerge && this.reviews.get(caller.info.pendingMerge.id)
+        if (waiting) {
+          // The review waiting for the user shows, and merges with, the latest report.
+          this.store.setMergeReport(waiting.id, report.id)
+          this.showReview({ ...waiting, report: report.id })
+          this.broadcastAgents()
+        }
+        return (
+          'Report submitted. Your parent gets it instead of your last message when your turn ends, so put everything it needs in the report.' +
+          (waiting ? " Your merge waiting for the user's review now shows this report." : '')
+        )
       }
       case 'merge_agent':
         return this.mergeAgent(caller, String(args.agent_id))
@@ -492,7 +502,7 @@ export class Agentd {
       case 'reviewDiff':
         return this.reviewDiff(String(request.merge))
       case 'review':
-        return this.review(String(request.merge), request.approve === true, String(request.feedback ?? ''), Array.isArray(request.rejected) ? request.rejected.map(Number) : [])
+        return this.review(String(request.merge), String(request.report), request.approve === true, String(request.feedback ?? ''), Array.isArray(request.rejected) ? request.rejected.map(Number) : [])
       case 'watch': {
         const agent = this.agent(request.agent)
         agent.watchers.add(connection)
@@ -665,8 +675,9 @@ export class Agentd {
       )
     if (caller.parent && child.parent !== caller) throw new Error(`${name} isn't your direct sub-agent: the agent that started it merges it`)
     const report = await this.mergeable(child)
-    if (this.reviewed(child)) {
-      if (child.info.pendingMerge) return `${name} is already waiting for the user's review.`
+    if (child.info.pendingMerge) return `${name} is already waiting for the user's review, which shows its latest report.`
+    // A branch already merged (its folder kept for untracked files) has nothing to review: runMerge says so.
+    if (this.reviewed(child) && Number(await git(own.path, ['rev-list', '--count', `HEAD..${child.worktree!.branch}`])) > 0) {
       const pending = { child: id, targetBranch: own.branch, by: caller.info.id, report: report.id }
       this.showReview({ id: this.store.addMerge(id, { ...pending, status: 'pendingReview' }), ...pending })
       this.broadcastAgents()
@@ -781,7 +792,7 @@ export class Agentd {
     if (!child?.worktree || !report) return
     this.reviews.set(pending.id, pending)
     const { goal, approach, assumptions } = report
-    child.info.pendingMerge = { id: pending.id, branch: child.worktree.branch, into: pending.targetBranch, by: pending.by, report: { goal, approach, assumptions: assumptions.map((a) => a.text) } }
+    child.info.pendingMerge = { id: pending.id, branch: child.worktree.branch, into: pending.targetBranch, by: pending.by, report: { id: report.id, goal, approach, assumptions: assumptions.map((a) => a.text) } }
   }
 
   private pendingReview(id: string): { pending: PendingMerge; child: Agent; caller: Agent; report: Report } {
@@ -804,9 +815,10 @@ export class Agentd {
    * The user's decision on a merge waiting for review (T28). Approving merges it now; requesting changes
    * sends the sub-agent back with the feedback and the assumptions rejected. The agent that asked is told either way.
    */
-  private async review(id: string, approve: boolean, feedback: string, rejected: number[]): Promise<string> {
+  private async review(id: string, seen: string, approve: boolean, feedback: string, rejected: number[]): Promise<string> {
     const { child, caller, report } = this.pendingReview(id)
     const { name } = child.info
+    if (report.id !== seen) throw new Error(`${name} handed in a new report after you opened this review. It's shown now: review it again.`)
     const verdicts = report.assumptions.map((_, i) => (rejected.includes(i) ? 'rejected' : 'accepted') as 'accepted' | 'rejected')
     const done = () => {
       this.store.setVerdicts(report.id, verdicts)

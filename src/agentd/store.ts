@@ -411,6 +411,11 @@ export class Store {
   }
 
   /** How a reviewed merge ended: merged or conflicting once approved, or rejected with the user's feedback. */
+  /** A merge waiting for review takes the sub-agent's new report. */
+  setMergeReport(id: string, report: string): void {
+    this.db.prepare("UPDATE merge SET report_id = ? WHERE id = ? AND status = 'pendingReview'").run(report, id)
+  }
+
   setMerge(id: string, { status, commit, feedback }: { status: MergeStatus; commit?: string; feedback?: string }): void {
     this.db.prepare('UPDATE merge SET status = ?, commit_sha = ?, feedback = ? WHERE id = ?').run(status, commit ?? null, feedback ?? null, id)
   }

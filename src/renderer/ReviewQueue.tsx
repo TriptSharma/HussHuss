@@ -33,7 +33,7 @@ export function ReviewQueue({ agents }: { agents: AgentInfo[] }) {
           </nav>
         )}
         {shown ? (
-          <Review key={shown.pendingMerge!.id} agent={shown} by={name(shown.pendingMerge!.by)} decided={setOutcome} />
+          <Review key={`${shown.pendingMerge!.id}:${shown.pendingMerge!.report.id}`} agent={shown} by={name(shown.pendingMerge!.by)} decided={setOutcome} />
         ) : (
           <p className="muted">Nothing is waiting for your review.</p>
         )}
@@ -56,12 +56,12 @@ function Review({ agent, by, decided }: { agent: AgentInfo; by: string; decided:
       (error: unknown) => live && setDiff(`Couldn't load the diff: ${message(error)}`),
     )
     return () => void (live = false)
-  }, [pending.id])
+  }, [pending.id, report.id])
   const toggle = (i: number) => setRejected((list) => (list.includes(i) ? list.filter((x) => x !== i) : [...list, i]))
   const decide = (approve: boolean) => {
     setBusy(true)
     window.husshuss
-      .decideReview(pending.id, approve, feedback, rejected)
+      .decideReview(pending.id, report.id, approve, feedback, rejected)
       .then(
         (text) => decided({ text }),
         (error: unknown) => decided({ text: message(error), error: true }),

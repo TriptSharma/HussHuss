@@ -40,7 +40,7 @@ const api: HussHussAPI = {
   discardInfo: (agent) => ipcRenderer.invoke('agent:discardInfo', agent),
   discard: (agent) => ipcRenderer.invoke('agent:discard', agent),
   reviewDiff: (merge) => ipcRenderer.invoke('review:diff', merge),
-  decideReview: (merge, approve, feedback, rejected) => ipcRenderer.invoke('review:decide', merge, approve, feedback, rejected),
+  decideReview: (merge, report, approve, feedback, rejected) => ipcRenderer.invoke('review:decide', merge, report, approve, feedback, rejected),
   async openTerminal(agent, cols, rows, listener) {
     const off = on('terminal:data', (id: string, data: Uint8Array) => id === agent && listener(data))
     try {

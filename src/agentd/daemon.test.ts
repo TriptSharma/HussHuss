@@ -475,7 +475,7 @@ describe('Agentd', () => {
       await commit(adder, 'def add(a, b):\n    return a + b\n\n\ndef mul(a, b):\n    return a * b\n', 'Add mul')
       await submit('adder')
       expect((await merge('lead', 'adder')).text).toBe(`adder's merge into ${session} is waiting for the user's review. Their decision comes to you as a message; carry on meanwhile.`)
-      expect((await merge('lead', 'adder')).text).toBe("adder is already waiting for the user's review.")
+      expect((await merge('lead', 'adder')).text).toBe("adder is already waiting for the user's review, which shows its latest report.")
       await waitUntil('review shown', () => waiting('adder') !== undefined)
       const first = waiting('adder')!
       expect(first).toMatchObject({ into: session, by: lead.id, report: { goal: 'adder goal', approach: 'adder approach', assumptions: ['adder assumption'] } })
@@ -483,9 +483,9 @@ describe('Agentd', () => {
       expect(await git(lead.workingDirectory, ['log', '-1', '--format=%s'])).toBe('first') // nothing merged yet
 
       // Requesting changes sends adder back with the feedback and the rejected assumption, and tells the lead.
-      await expect(client.call({ type: 'review', merge: first.id, approve: true, feedback: '', rejected: [0] })).rejects.toThrow('request changes instead of approving')
-      await expect(client.call({ type: 'review', merge: first.id, approve: false, feedback: ' ', rejected: [] })).rejects.toThrow('Say what to change')
-      expect(await client.call({ type: 'review', merge: first.id, approve: false, feedback: 'Add a docstring', rejected: [0] })).toBe('adder was sent back with your changes.')
+      await expect(client.call({ type: 'review', merge: first.id, report: first.report.id, approve: true, feedback: '', rejected: [0] })).rejects.toThrow('request changes instead of approving')
+      await expect(client.call({ type: 'review', merge: first.id, report: first.report.id, approve: false, feedback: ' ', rejected: [] })).rejects.toThrow('Say what to change')
+      expect(await client.call({ type: 'review', merge: first.id, report: first.report.id, approve: false, feedback: 'Add a docstring', rejected: [0] })).toBe('adder was sent back with your changes.')
       const changes = 'Add a docstring\n\nRejected assumptions:\n- adder assumption'
       expect(store.entries(ids.get('adder')!).some((e) => e.event.type === 'userMessage' && e.event.message.text.includes(changes))).toBe(true)
       await waitUntil('lead told of the changes', () => told(`The user asked adder for changes instead of merging it:\n\n${changes}\n\nadder was sent back`))
@@ -499,11 +499,29 @@ describe('Agentd', () => {
       expect((await merge('lead', 'adder')).text).toContain("waiting for the user's review")
       await waitUntil('second review', () => waiting('adder') !== undefined)
       const second = waiting('adder')!
-      expect(await client.call({ type: 'review', merge: second.id, approve: true, feedback: '', rejected: [] })).toMatch(new RegExp(`^Merged adder: 2 commits from husshuss/adder-\\w+ into ${session}`))
+      // A new report while the merge waits replaces the old one: the review shows it, and the merge uses it.
+      const resubmitted = await control('adder', 'submit_work', { goal: 'adder goal, take two', approach: 'adder approach', assumptions: [] })
+      expect(resubmitted.text).toContain("Your merge waiting for the user's review now shows this report.")
+      await waitUntil('new report shown', () => waiting('adder')?.report.goal === 'adder goal, take two')
+      const third = waiting('adder')!
+      expect(third.id).toBe(second.id)
+      expect(third.report.id).not.toBe(second.report.id)
+      expect((await merge('lead', 'adder')).text).toBe("adder is already waiting for the user's review, which shows its latest report.")
+      // Deciding on the report you saw before it changed does nothing.
+      await writeFile(join(adder, 'scratch.log'), 'untracked\n') // keeps adder's folder after the merge
+      await expect(client.call({ type: 'review', merge: second.id, report: second.report.id, approve: true, feedback: '', rejected: [] })).rejects.toThrow(
+        "adder handed in a new report after you opened this review. It's shown now: review it again.",
+      )
+      expect(await client.call({ type: 'review', merge: third.id, report: third.report.id, approve: true, feedback: '', rejected: [] })).toMatch(new RegExp(`^Merged adder: 2 commits from husshuss/adder-\\w+ into ${session}`))
+      expect(await git(lead.workingDirectory, ['log', '-1', '--format=%B'])).toContain('Goal: adder goal, take two')
       await waitUntil('lead told of the approval', () => told('The user approved merging adder. Merged adder: 2 commits'))
       expect(await readFile(join(lead.workingDirectory, 'calc.py'), 'utf8')).toContain('Calculator.')
       expect(store.merges(ids.get('adder')!).map((m) => m.status)).toEqual(['rejected', 'merged'])
-      await expect(client.call({ type: 'review', merge: second.id, approve: true, feedback: '', rejected: [] })).rejects.toThrow('no longer waiting for review')
+      await expect(client.call({ type: 'review', merge: second.id, report: third.report.id, approve: true, feedback: '', rejected: [] })).rejects.toThrow('no longer waiting for review')
+      // Asking again for a branch that's already merged opens no new review.
+      expect((await merge('lead', 'adder')).text).toContain(`${session} already has everything on husshuss/adder-`)
+      expect(waiting('adder')).toBeUndefined()
+      expect(store.merges(ids.get('adder')!).map((m) => m.status)).toEqual(['rejected', 'merged'])
 
       // An agent's own setting covers the agents under it; with the project's off, the others merge at once.
       await client.call({ type: 'setProjectSettings', agent: lead.id, script: '', review: false })
@@ -583,8 +601,8 @@ describe('Agentd', () => {
       await writers('lead', ['r1', 'r2'])
       for (const name of ['r1', 'r2']) expect((await merge('lead', name)).text).toContain("is waiting for the user's review")
       await waitUntil('both waiting', () => listed().filter((a) => a.pendingMerge).length === 2)
-      const pending = listed().flatMap((a) => (a.pendingMerge ? [a.pendingMerge.id] : []))
-      const approved = await Promise.all(pending.map((id) => client.call({ type: 'review', merge: id, approve: true, feedback: '', rejected: [] })))
+      const pending = listed().flatMap((a) => (a.pendingMerge ? [a.pendingMerge] : []))
+      const approved = await Promise.all(pending.map(({ id, report }) => client.call({ type: 'review', merge: id, report: report.id, approve: true, feedback: '', rejected: [] })))
       expect(approved).toEqual([expect.stringMatching(/^Merged r\d: 1 commit/), expect.stringMatching(/^Merged r\d: 1 commit/)])
       expect(await files(lead.workingDirectory)).toEqual(['a.py', 'b.py', 'c.py', 'calc.py', 'mid.py', 'r1.py', 'r2.py', 'x.py', 'y.py'])
       for (const name of ['r1', 'r2']) expect(await gone(name)).toBe(true)
