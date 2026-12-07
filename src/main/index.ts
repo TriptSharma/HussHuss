@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import { BrowserWindow, app, shell } from 'electron'
 import { APP_NAME } from '../core/identity'
 import { serveAgents } from './agents'
+import { setAppMenu } from './menu'
 
 function createWindow(): BrowserWindow {
   const window = new BrowserWindow({
@@ -33,6 +34,7 @@ function createWindow(): BrowserWindow {
 }
 
 void app.whenReady().then(() => {
+  setAppMenu()
   serveAgents(() => BrowserWindow.getAllWindows()[0] ?? createWindow())
   createWindow()
 })

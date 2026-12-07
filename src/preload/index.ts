@@ -18,6 +18,8 @@ const api: HussHussAPI = {
     ipcRenderer.send('app:subscribeOpen')
     return off
   },
+  onCommand: (listener) => on('app:command', listener),
+  menu: (items) => ipcRenderer.invoke('menu:popup', items),
   kinds: () => ipcRenderer.invoke('agents:kinds'),
   newChat: (kind) => ipcRenderer.invoke('agents:new', kind),
   watch(agent, listener) {

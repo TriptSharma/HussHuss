@@ -10,11 +10,25 @@ export type Update = { backlog: Entry[] } | { entry: Entry }
 /** Where a click on a notification takes you (T39): an agent's chat, or the review queue. */
 export type OpenTarget = { agent: string } | { review: true }
 
+/** What the app menu's shortcuts ask the window to do (T41). */
+export type Command = 'newChat' | 'newCodexChat' | 'switcher' | 'search' | 'stop' | 'fork' | 'tree' | 'terminal'
+
+/** An item of a native pop-up menu; `checked` makes it a checkbox. */
+export interface MenuChoice {
+  id: string
+  label: string
+  checked?: boolean
+}
+
 export interface HussHussAPI {
   /** The agent list now and on every change; returns the unsubscribe. */
   onAgents(listener: (agents: AgentInfo[]) => void): () => void
   /** A notification was clicked: open its chat or the review queue. One clicked before the window loaded comes on subscribing. */
   onOpen(listener: (target: OpenTarget) => void): () => void
+  /** A shortcut from the app menu (T41). */
+  onCommand(listener: (command: Command) => void): () => void
+  /** Shows a native pop-up menu at the pointer, `null` for a separator; resolves with the chosen item's id, or undefined. */
+  menu(items: (MenuChoice | null)[]): Promise<string | undefined>
   /** The agent kinds "New chat" offers. */
   kinds(): Promise<AgentKind[]>
   /** Asks for a folder and starts an agent there; undefined when cancelled. */

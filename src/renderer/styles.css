@@ -11,6 +11,12 @@
   --added: #30d158;
 }
 html, body, #root { height: 100%; margin: 0; }
+/* One quiet button style (T41): system font, no fill colour, a hairline border. Status keeps the colour. */
+button { padding: 3px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--subtle); color: inherit; font: inherit; }
+button:hover:not(:disabled) { background: color-mix(in srgb, currentColor 10%, transparent); }
+button:disabled { opacity: 0.5; }
+button[aria-pressed='true'] { background: color-mix(in srgb, currentColor 18%, transparent); }
+button:focus-visible { outline: 2px solid color-mix(in srgb, currentColor 45%, transparent); outline-offset: 1px; }
 .app { display: flex; flex-direction: column; height: 100%; }
 .panes { flex: 1; min-height: 0; display: flex; }
 /* The status bar (T38): thin, and empty when nothing is at work or waiting. */
@@ -23,6 +29,7 @@ html, body, #root { height: 100%; margin: 0; }
 .sidebar { width: 220px; flex: none; padding: 52px 16px 16px; box-sizing: border-box; border-right: 1px solid var(--border); -webkit-app-region: drag; }
 .sidebar { display: flex; flex-direction: column; gap: 8px; }
 .sidebar button { -webkit-app-region: no-drag; }
+.new-chat { padding: 6px 10px; text-align: left; }
 .chats { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
 .chat-link { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: none; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; }
 .chat-link .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -121,8 +128,8 @@ pre.error { color: var(--failed); }
 
 .titlebar .actions { margin-left: auto; display: flex; gap: 6px; }
 .titlebar button { -webkit-app-region: no-drag; }
-.titlebar button[aria-pressed='true'] { background: var(--subtle); }
-.terminal { flex: 1; min-height: 0; padding: 8px 12px; overflow: hidden; }
+.terminal { flex: 1; min-height: 0; padding: 8px 12px; overflow: hidden; background: Canvas; }
+.terminal .xterm-viewport { background-color: transparent !important; }
 .report p:not(.label), .report ul { margin: 0 10px; line-height: 1.5; }
 .report ul { padding-left: 18px; }
 .setup { padding-top: 12px; }
@@ -130,7 +137,6 @@ pre.error { color: var(--failed); }
 .setup textarea { min-height: 60px; }
 .review { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 24px; display: flex; flex-direction: column; gap: 12px; }
 .review-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
-.review-tabs button[aria-pressed='true'], .assumptions button[aria-pressed='true'] { background: var(--subtle); }
 .review-body { display: grid; grid-template-columns: minmax(280px, 2fr) 3fr; gap: 16px; align-items: start; }
 .review-body .card { border-color: var(--border); }
 .review-body .label { margin: 4px 0 0; font-size: 11px; opacity: 0.55; }
@@ -146,8 +152,8 @@ pre.error { color: var(--failed); }
 .search-hit:hover { background: var(--subtle); }
 .search-hit-from { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .search-hit-text { font-size: 12px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-mark { background: color-mix(in srgb, var(--waiting) 35%, transparent); color: inherit; border-radius: 2px; }
-.user-message.found, .agent-message.found { outline: 2px solid var(--waiting); outline-offset: 4px; border-radius: 6px; }
+mark { background: color-mix(in srgb, currentColor 22%, transparent); color: inherit; font-weight: 600; border-radius: 2px; }
+.user-message.found, .agent-message.found { outline: 2px solid color-mix(in srgb, currentColor 40%, transparent); outline-offset: 4px; border-radius: 6px; }
 .switcher-backdrop { position: fixed; inset: 0; display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh; background: rgba(0, 0, 0, 0.3); z-index: 10; }
 .switcher { width: min(560px, 90vw); max-height: 60vh; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 10px; background: Canvas; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35); overflow: hidden; }
 .switcher input { padding: 12px 14px; border: none; border-bottom: 1px solid var(--border); background: none; color: inherit; font: inherit; font-size: 15px; outline: none; }

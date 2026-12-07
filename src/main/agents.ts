@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { mkdirSync, openSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { BrowserWindow, Notification, app, dialog, ipcMain } from 'electron'
+import { BrowserWindow, Menu, Notification, app, dialog, ipcMain } from 'electron'
 import type { AgentKind, Answer } from '../core/agent/interface'
 import { UiClient, UiError } from '../core/ui-client'
 import { supportDir, uiSocketPath } from '../core/paths'
@@ -133,6 +133,18 @@ export function serveAgents(window: () => BrowserWindow): void {
   void agentd().catch((error: unknown) => console.error('agentd:', error))
 
   ipcMain.on('agents:subscribe', ({ sender }) => sender.send('agents:list', agents))
+  ipcMain.handle('menu:popup', ({ sender }, items: unknown) => {
+    const list = (Array.isArray(items) ? items : []) as ({ id: unknown; label: unknown; checked?: unknown } | null)[]
+    return new Promise<string | undefined>((resolve) => {
+      const menu = Menu.buildFromTemplate(
+        list.map((item) =>
+          item ? { label: String(item.label), type: item.checked === undefined ? 'normal' : 'checkbox', checked: item.checked === true, click: () => resolve(String(item.id)) } : { type: 'separator' },
+        ),
+      )
+      // The callback can come before the click: let the click win.
+      menu.popup({ window: BrowserWindow.fromWebContents(sender) ?? undefined, callback: () => setTimeout(() => resolve(undefined), 50) })
+    })
+  })
   ipcMain.on('app:subscribeOpen', ({ sender }) => {
     if (opening) sender.send('app:open', opening)
     opening = undefined

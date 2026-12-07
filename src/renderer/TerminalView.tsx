@@ -8,12 +8,13 @@ export function TerminalView({ agent }: { agent: string }) {
   const host = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const element = host.current!
-    const { color } = getComputedStyle(element)
+    // xterm draws its own background and ignores a transparent one, so it takes the window's (T41).
+    // shortcut: read once, so switching between light and dark mode keeps the old colours until the view reopens.
+    const { color, backgroundColor } = getComputedStyle(element)
     const term = new Terminal({
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
       fontSize: 12,
-      allowTransparency: true,
-      theme: { background: '#00000000', foreground: color, cursor: color },
+      theme: { background: backgroundColor, foreground: color, cursor: color },
     })
     const fit = new FitAddon()
     term.loadAddon(fit)

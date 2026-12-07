@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import type { AgentKind, AgentStatus } from '../core/agent/interface'
-import type { AgentInfo, DiscardInfo, ProjectSettings, SearchHit, TaskInfo } from '../preload/api'
+import type { AgentInfo, Command, DiscardInfo, ProjectSettings, SearchHit, TaskInfo } from '../preload/api'
 import { conversations, rootOf, sessionTree } from './agent-tree'
 import { ChatItem } from './ChatItem'
+import { chatMenu, lastReply } from './commands'
 import { RequestCard } from './RequestCard'
 import { ReviewQueue } from './ReviewQueue'
 import { SearchResults, Switcher } from './Search'
@@ -18,7 +19,6 @@ const STATUS_LABEL: Record<AgentStatus, string> = {
   failed: 'Failed',
 }
 
-const NEW_CHAT: Record<AgentKind, string> = { 'claude-code': 'New chat', codex: 'New Codex chat', fake: 'New fake chat' }
 const KIND_LABEL: Record<AgentKind, string> = { 'claude-code': 'Claude Code', codex: 'Codex', fake: 'Fake' }
 
 export function App() {
@@ -35,6 +35,8 @@ export function App() {
     localStorage.setItem(TREE_OPEN, open ? '1' : '0')
     setTreeOpen(open)
   }
+  const treeRef = useRef(treeOpen)
+  treeRef.current = treeOpen
   useEffect(() => window.husshuss.onAgents(setAgents), [])
   // A clicked notification (T39).
   useEffect(() => window.husshuss.onOpen((target) => ('agent' in target ? (setSelected(target.agent), setView('chat')) : setView('review'))), [])
@@ -55,17 +57,21 @@ export function App() {
     const timer = setTimeout(() => void window.husshuss.search(query.trim()).then((found) => current && setHits(found), (e: unknown) => current && (setHits([]), setError(e instanceof Error ? e.message : String(e)))), 200)
     return () => ((current = false), clearTimeout(timer))
   }, [query, searching])
-  // The quick switcher, on ⌘K.
+  // The quick switcher (⌘K), and the app menu's other shortcuts (T41). Stop, fork and the terminal are the open chat's.
   const [switching, setSwitching] = useState(false)
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'k') return
-      e.preventDefault()
-      setSwitching((on) => !on)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  const searchBox = useRef<HTMLInputElement>(null)
+  const commands = useRef<(command: Command) => void>(undefined)
+  commands.current = (command) => {
+    if (command === 'switcher') setSwitching((on) => !on)
+    if (command === 'search') searchBox.current?.select()
+    if (command === 'newChat' && kinds.includes('claude-code')) newChat('claude-code')
+    if (command === 'newCodexChat' && kinds.includes('codex')) newChat('codex')
+    if (command === 'tree' && agent && view === 'chat') setTree(!treeRef.current)
+  }
+  useEffect(() => window.husshuss.onCommand((command) => commands.current?.(command)), [])
+  // New chat asks which CLI when there's more than one, in a native menu.
+  const pickNewChat = () =>
+    kinds.length === 1 ? newChat(kinds[0]!) : void window.husshuss.menu(kinds.map((kind) => ({ id: kind, label: KIND_LABEL[kind] }))).then((kind) => kind && newChat(kind as AgentKind))
   // The status bar's agent count opens the tree: of the open chat's session, or else of the first session with agents at work.
   const showAgents = () => {
     const busy = agents.filter((a) => a.status === 'running' || a.status === 'waitingInput' || a.status === 'waitingPermission')
@@ -91,7 +97,10 @@ export function App() {
     <div className="app">
       <div className="panes">
         <aside className="sidebar">
-          <input className="search" type="search" placeholder="Search chats" aria-label="Search chats" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && setQuery('')} />
+          <button type="button" className="new-chat" disabled={!!starting || kinds.length === 0} title="⌘N: Claude Code · ⌥⌘N: Codex" onClick={pickNewChat}>
+            {starting ? 'Starting…' : 'New chat'}
+          </button>
+          <input ref={searchBox} className="search" type="search" placeholder="Search chats" aria-label="Search chats" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && setQuery('')} />
           {searching ? (
             <SearchResults hits={hits} query={query} agents={agents} kindLabel={KIND_LABEL} open={(hit) => (open(hit.agent), setJump({ agent: hit.agent, index: hit.index, n: Date.now() }))} />
           ) : (
@@ -110,11 +119,6 @@ export function App() {
               ))}
             </nav>
           )}
-          {kinds.map((kind) => (
-            <button key={kind} type="button" disabled={starting === kind} onClick={() => newChat(kind)}>
-              {starting === kind ? 'Starting…' : NEW_CHAT[kind]}
-            </button>
-          ))}
           {error && <p className="notice error">{error}</p>}
         </aside>
         {view === 'review' ? (
@@ -253,6 +257,30 @@ function AgentChat({ agent, agents, origin, select, treeOpen, toggleTree, jump }
   const fork = useCallback((message?: string, text?: string) => (ownsBranch ? setForkAsk({ message, text }) : startFork(message, text)), [ownsBranch, startFork])
   const requests = items.filter((item): item is Extract<Item, { kind: 'request' }> => item.kind === 'request' && item.open)
 
+  // The title bar's More menu, and the app menu's Stop, Fork and Terminal (T41).
+  const more = async () => {
+    const choice = await window.husshuss.menu(chatMenu(agent))
+    if (choice === 'merge') window.husshuss.mergeSession(agent.id).then((notice) => dispatch({ notice }), fail)
+    if (choice === 'review') window.husshuss.setReview(agent.id, !agent.review).catch(fail)
+    if (choice === 'project') setEditingProject(true)
+    if (choice === 'discard') setDiscarding(true)
+    if (choice === 'copy' && agent.attachCommand)
+      navigator.clipboard.writeText(agent.attachCommand).then(
+        () => dispatch({ notice: `Copied: ${agent.attachCommand}` }),
+        () => fail(new Error("Couldn't copy the attach command")),
+      )
+  }
+  const commands = useRef<(command: Command) => void>(undefined)
+  commands.current = (command) => {
+    if (command === 'stop' && turnRunning) window.husshuss.interrupt(agent.id).catch(fail)
+    if (command === 'terminal' && agent.attachCommand) setRaw(!raw)
+    if (command !== 'fork') return
+    const reply = lastReply(items, (item) => forkBlocked(agent, item))
+    if ('at' in reply) fork(reply.at.key)
+    else dispatch({ notice: reply.why })
+  }
+  useEffect(() => window.husshuss.onCommand((command) => commands.current?.(command)), [])
+
   // Follow new output only while the view is scrolled to the bottom.
   const scroller = useRef<HTMLDivElement>(null)
   const atBottom = useRef(true)
@@ -278,36 +306,17 @@ function AgentChat({ agent, agents, origin, select, treeOpen, toggleTree, jump }
         <span className={`dot ${agent.status}`} aria-hidden />
         {agent.name} <span className="muted">· {KIND_LABEL[agent.kind]} · {STATUS_LABEL[agent.status]}</span>
         <span className="actions">
-          <button type="button" aria-pressed={treeOpen} aria-expanded={treeOpen} title="The agents in this session" onClick={toggleTree}>
+          <button type="button" aria-pressed={treeOpen} aria-expanded={treeOpen} title="The agents in this session (⇧⌘A)" onClick={toggleTree}>
             Agents
           </button>
-          {agent.sessionBranch && <MergeButton agent={agent} done={(notice) => dispatch({ notice })} fail={fail} />}
-          <button
-            type="button"
-            aria-pressed={agent.review === true}
-            title="Merges of this agent and the agents under it wait for your review"
-            onClick={() => window.husshuss.setReview(agent.id, !agent.review).catch(fail)}
-          >
-            Review merges
-          </button>
-          {!agent.parent && (
-            <button type="button" aria-pressed={editingProject} onClick={() => setEditingProject(!editingProject)}>
-              Project settings
-            </button>
-          )}
-          {agent.branch && (
-            <button type="button" aria-pressed={discarding} onClick={() => setDiscarding(!discarding)}>
-              Discard branch
-            </button>
-          )}
           {agent.attachCommand && (
-            <>
-              <button type="button" aria-pressed={raw} onClick={() => setRaw(!raw)}>
-                Terminal
-              </button>
-              <CopyButton text={agent.attachCommand} label="Copy attach command" />
-            </>
+            <button type="button" aria-pressed={raw} title="The agent's terminal (⌃`)" onClick={() => setRaw(!raw)}>
+              Terminal
+            </button>
           )}
+          <button type="button" aria-label="More" title="More" onClick={() => void more()}>
+            ⋯
+          </button>
         </span>
       </header>
       {treeOpen && <AgentTreePane agent={agent} agents={agents} select={select} />}
@@ -483,23 +492,6 @@ function Resume({ agent, fail }: { agent: AgentInfo; fail: (error: unknown) => v
   )
 }
 
-/** Merges the session branch, where the sub-agents' work collects, into your own checkout. */
-function MergeButton({ agent, done, fail }: { agent: AgentInfo; done: (notice: string) => void; fail: (error: unknown) => void }) {
-  const [merging, setMerging] = useState(false)
-  const merge = () => {
-    setMerging(true)
-    window.husshuss
-      .mergeSession(agent.id)
-      .then(done, fail)
-      .finally(() => setMerging(false))
-  }
-  return (
-    <button type="button" disabled={merging} title={`Merge ${agent.sessionBranch} into the branch checked out in your project folder`} onClick={merge}>
-      {merging ? 'Merging…' : 'Merge session branch'}
-    </button>
-  )
-}
-
 /** The project's settings: whether every merge waits for your review, and the setup script each new worktree runs. */
 function ProjectSettingsEditor({ agent, close, fail }: { agent: string; close: () => void; fail: (error: unknown) => void }) {
   const [setup, setSetup] = useState<ProjectSettings>()
@@ -630,20 +622,6 @@ function DiscardCard({ agent, close, done, fail }: { agent: AgentInfo; close: ()
         </div>
       </section>
     </div>
-  )
-}
-
-function CopyButton({ text, label }: { text: string; label: string }) {
-  const [done, setDone] = useState<string>()
-  const copy = () =>
-    navigator.clipboard.writeText(text).then(
-      () => setDone('Copied'),
-      () => setDone('Copy failed'),
-    )
-  return (
-    <button type="button" title={text} onClick={() => void copy()} onBlur={() => setDone(undefined)}>
-      {done ?? label}
-    </button>
   )
 }
 
