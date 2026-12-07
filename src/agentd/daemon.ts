@@ -117,6 +117,19 @@ const reportText = (report: Report) =>
     report.assumptions.length ? `Assumptions:\n${report.assumptions.map((a) => `- ${a.text}`).join('\n')}` : 'Assumptions: none',
   ].join('\n')
 
+/** Keeps `info.requests`, the agent's open requests, in step with its events (T38). Says whether they changed. */
+function trackRequests(info: AgentInfo, event: AgentEvent): boolean {
+  const open = info.requests ?? []
+  let next = open
+  if (event.type === 'request') next = [...open, { request: event.request, since: Date.now() }]
+  if (event.type === 'requestResolved') next = open.filter(({ request }) => request.id !== event.id)
+  if (event.type === 'turnFinished' || event.type === 'ended') next = []
+  if (next.length === open.length && event.type !== 'request') return false
+  if (next.length) info.requests = next
+  else delete info.requests
+  return true
+}
+
 /** The id prefix of ask_user's question cards, which agentd answers itself. */
 const ASK = 'ask-'
 /** How long ask_user waits for the user, within the CLIs' 31-minute MCP tool timeout. */
@@ -241,6 +254,8 @@ export class Agentd {
       const adapter = this.adapters[stored.kind]
       if (window && !window.isDead && adapter && this.tmux && this.hub) {
         agent.info.status = tracker.status
+        // shortcut: requests from before a restart sort first, as the store keeps no time per entry; store one if that order matters.
+        if (open.length) agent.info.requests = open.map((request) => ({ request, since: 0 }))
         agent.window = window.id
         agent.info.attachCommand = this.attachCommand(window.id)
         agent.session = reattachRunner(this.hub, this.tmux, stored.id, window.id, stored.sessionRef, adapter.capabilities, open)
@@ -1290,11 +1305,13 @@ export class Agentd {
     }
     this.trackResult(agent, event)
     for (const watcher of agent.watchers) watcher.send({ type: 'entry', agent: agent.info.id, entry })
-    if (agent.info.status !== entry.status) {
+    const requestsChanged = trackRequests(agent.info, event)
+    const statusChanged = agent.info.status !== entry.status
+    if (statusChanged) {
       agent.info.status = entry.status
       this.store.setStatus(agent.info.id, entry.status)
-      this.broadcastAgents()
     }
+    if (statusChanged || requestsChanged) this.broadcastAgents()
   }
 
   /**

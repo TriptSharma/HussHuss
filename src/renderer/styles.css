@@ -11,7 +11,14 @@
   --added: #30d158;
 }
 html, body, #root { height: 100%; margin: 0; }
-.app { display: flex; height: 100%; }
+.app { display: flex; flex-direction: column; height: 100%; }
+.panes { flex: 1; min-height: 0; display: flex; }
+/* The status bar (T38): thin, and empty when nothing is at work or waiting. */
+.statusbar { height: 24px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 8px; border-top: 1px solid var(--border); font-size: 12px; }
+.status-item { display: inline-flex; align-items: center; gap: 6px; padding: 1px 8px; border: none; border-radius: 4px; background: none; color: inherit; font: inherit; }
+.status-item:hover, .status-item[aria-pressed='true'] { background: var(--subtle); }
+.inbox { display: flex; flex-direction: column; gap: 16px; }
+.inbox-from { margin: 0 0 6px; }
 /* The title bar is hidden: the top strips drag the window, and the sidebar clears the traffic lights. */
 .sidebar { width: 220px; flex: none; padding: 52px 16px 16px; box-sizing: border-box; border-right: 1px solid var(--border); -webkit-app-region: drag; }
 .sidebar { display: flex; flex-direction: column; gap: 8px; }

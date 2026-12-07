@@ -26,12 +26,27 @@ export function App() {
   const [selected, setSelected] = useState<string>()
   const [error, setError] = useState<string>()
   const [starting, setStarting] = useState<AgentKind>()
-  const [reviewing, setReviewing] = useState(false)
+  // The chat, or a view opened from the status bar (T38).
+  const [view, setView] = useState<'chat' | 'review' | 'inbox'>('chat')
+  // The agent tree pane stays as you left it, across chats and launches.
+  const [treeOpen, setTreeOpen] = useState(() => localStorage.getItem(TREE_OPEN) === '1')
+  const setTree = (open: boolean) => {
+    localStorage.setItem(TREE_OPEN, open ? '1' : '0')
+    setTreeOpen(open)
+  }
   useEffect(() => window.husshuss.onAgents(setAgents), [])
   useEffect(() => void window.husshuss.kinds().then(setKinds), [])
   const agent = agents.find((a) => a.id === selected)
-  const session = agent && rootOf(agent, new Map(agents.map((a) => [a.id, a])))
-  const waiting = agents.filter((a) => a.pendingMerge).length
+  const byID = new Map(agents.map((a) => [a.id, a]))
+  const session = agent && rootOf(agent, byID)
+  const open = (id: string) => (setSelected(id), setView('chat'))
+  // The status bar's agent count opens the tree: of the open chat's session, or else of the first session with agents at work.
+  const showAgents = () => {
+    const busy = agents.filter((a) => a.status === 'running' || a.status === 'waitingInput' || a.status === 'waitingPermission')
+    if (busy.length && !busy.some((a) => rootOf(a, byID) === session)) setSelected(rootOf(busy[0]!, byID).id)
+    setView('chat')
+    setTree(true)
+  }
 
   // The project's setup script can take minutes, so the button says it's starting.
   const newChat = (kind: AgentKind) => {
@@ -48,44 +63,118 @@ export function App() {
 
   return (
     <div className="app">
-      <aside className="sidebar">
-        <nav className="chats">
-          {conversations(agents).map(({ agent: a, depth }) => (
-            <button
-              key={a.id}
-              type="button"
-              className={a.id === session?.id && !reviewing ? 'chat-link selected' : 'chat-link'}
-              style={{ paddingLeft: 8 + depth * 16 }}
-              onClick={() => (setSelected(a.id), setReviewing(false))}
-            >
-              <span className={`dot ${a.status}`} role="img" aria-label={STATUS_LABEL[a.status]} />
-              <span className="name">{a.name}</span>
+      <div className="panes">
+        <aside className="sidebar">
+          <nav className="chats">
+            {conversations(agents).map(({ agent: a, depth }) => (
+              <button
+                key={a.id}
+                type="button"
+                className={a.id === session?.id && view === 'chat' ? 'chat-link selected' : 'chat-link'}
+                style={{ paddingLeft: 8 + depth * 16 }}
+                onClick={() => open(a.id)}
+              >
+                <span className={`dot ${a.status}`} role="img" aria-label={STATUS_LABEL[a.status]} />
+                <span className="name">{a.name}</span>
+              </button>
+            ))}
+          </nav>
+          {kinds.map((kind) => (
+            <button key={kind} type="button" disabled={starting === kind} onClick={() => newChat(kind)}>
+              {starting === kind ? 'Starting…' : NEW_CHAT[kind]}
             </button>
           ))}
-        </nav>
-        {(waiting > 0 || reviewing) && (
-          <button type="button" aria-pressed={reviewing} onClick={() => setReviewing(!reviewing)}>
-            Review ({waiting})
-          </button>
+          {error && <p className="notice error">{error}</p>}
+        </aside>
+        {view === 'review' ? (
+          <ReviewQueue agents={agents} />
+        ) : view === 'inbox' ? (
+          <Inbox agents={agents} open={open} />
+        ) : agent ? (
+          <AgentChat
+            key={agent.id}
+            agent={agent}
+            agents={agents}
+            origin={agents.find((a) => a.id === agent.forkedFrom)}
+            select={setSelected}
+            treeOpen={treeOpen}
+            toggleTree={() => setTree(!treeOpen)}
+          />
+        ) : (
+          <main className="chat">
+            <header className="titlebar" />
+            <p className="empty muted">{agents.length === 0 ? 'No chats yet. Start one with New chat.' : 'Pick a chat.'}</p>
+          </main>
         )}
-        {kinds.map((kind) => (
-          <button key={kind} type="button" disabled={starting === kind} onClick={() => newChat(kind)}>
-            {starting === kind ? 'Starting…' : NEW_CHAT[kind]}
-          </button>
-        ))}
-        {error && <p className="notice error">{error}</p>}
-      </aside>
-      {reviewing ? (
-        <ReviewQueue agents={agents} />
-      ) : agent ? (
-        <AgentChat key={agent.id} agent={agent} agents={agents} origin={agents.find((a) => a.id === agent.forkedFrom)} select={setSelected} />
-      ) : (
-        <main className="chat">
-          <header className="titlebar" />
-          <p className="empty muted">{agents.length === 0 ? 'No chats yet. Start one with New chat.' : 'Pick a chat.'}</p>
-        </main>
-      )}
+      </div>
+      <StatusBar agents={agents} view={view} toggle={(v) => setView(view === v ? 'chat' : v)} showAgents={showAgents} />
     </div>
+  )
+}
+
+/** The status bar (T38): agents at work, open requests and merges waiting for review. Each item hides at zero, unless its view is open. */
+function StatusBar({ agents, view, toggle, showAgents }: { agents: AgentInfo[]; view: string; toggle: (view: 'review' | 'inbox') => void; showAgents: () => void }) {
+  const running = agents.filter((a) => a.status === 'running').length
+  const waiting = agents.filter((a) => a.status === 'waitingInput' || a.status === 'waitingPermission').length
+  const requests = agents.reduce((n, a) => n + (a.requests?.length ?? 0), 0)
+  const reviews = agents.filter((a) => a.pendingMerge).length
+  const counts = [running && `${running} running`, waiting && `${waiting} waiting`].filter(Boolean).join(' · ')
+  return (
+    <footer className="statusbar">
+      {counts && (
+        <button type="button" className="status-item" title="Show the agent tree" onClick={showAgents}>
+          {counts}
+        </button>
+      )}
+      {(requests > 0 || view === 'inbox') && (
+        <button type="button" className="status-item" aria-pressed={view === 'inbox'} onClick={() => toggle('inbox')}>
+          <span className="dot waitingInput" aria-hidden /> Needs you {requests}
+        </button>
+      )}
+      {(reviews > 0 || view === 'review') && (
+        <button type="button" className="status-item" aria-pressed={view === 'review'} onClick={() => toggle('review')}>
+          Review {reviews}
+        </button>
+      )}
+    </footer>
+  )
+}
+
+/** The Needs you inbox (T38): every agent's open questions and permission requests, oldest first, answered in place. */
+function Inbox({ agents, open }: { agents: AgentInfo[]; open: (agent: string) => void }) {
+  const [error, setError] = useState<string>()
+  const byID = new Map(agents.map((a) => [a.id, a]))
+  const requests = agents.flatMap((agent) => (agent.requests ?? []).map((r) => ({ agent, ...r }))).sort((a, b) => a.since - b.since)
+  return (
+    <main className="chat">
+      <header className="titlebar">
+        Needs you <span className="muted">· {requests.length ? `${requests.length} waiting` : 'nothing waiting'}</span>
+      </header>
+      <div className="transcript">
+        <div className="column inbox">
+          {error && <p className="notice error">{error}</p>}
+          {requests.length === 0 && <p className="muted">Nothing needs you now.</p>}
+          {requests.map(({ agent, request }) => {
+            const root = rootOf(agent, byID)
+            return (
+              <section key={`${agent.id}:${request.id}`}>
+                <p className="inbox-from">
+                  <button type="button" className="link" onClick={() => open(agent.id)}>
+                    {agent.name}
+                  </button>
+                  <span className="muted">
+                    {' '}
+                    · {KIND_LABEL[agent.kind]}
+                    {root !== agent && ` · in ${root.name}`}
+                  </span>
+                </p>
+                <RequestCard request={request} respond={(answer) => window.husshuss.respond(agent.id, request.id, answer).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))} />
+              </section>
+            )
+          })}
+        </div>
+      </div>
+    </main>
   )
 }
 
@@ -100,7 +189,7 @@ function forkBlocked(agent: AgentInfo, item: TextItem): string | undefined {
 }
 
 /** `origin`: the chat this one was forked from. */
-function AgentChat({ agent, agents, origin, select }: { agent: AgentInfo; agents: AgentInfo[]; origin?: AgentInfo; select: (agent: string) => void }) {
+function AgentChat({ agent, agents, origin, select, treeOpen, toggleTree }: { agent: AgentInfo; agents: AgentInfo[]; origin?: AgentInfo; select: (agent: string) => void; treeOpen: boolean; toggleTree: () => void }) {
   const [transcript, dispatch] = useReducer(reduce, emptyTranscript)
   useEffect(() => window.husshuss.watch(agent.id, dispatch), [agent.id])
   const { items, status } = transcript
@@ -109,12 +198,6 @@ function AgentChat({ agent, agents, origin, select }: { agent: AgentInfo; agents
   const fail = (error: unknown) => dispatch({ error: error instanceof Error ? error.message : String(error) })
   const [raw, setRaw] = useState(false)
   const [editingProject, setEditingProject] = useState(false)
-  // The agent tree pane stays as you left it, across chats and launches.
-  const [treeOpen, setTreeOpen] = useState(() => localStorage.getItem(TREE_OPEN) === '1')
-  const toggleTree = () => {
-    localStorage.setItem(TREE_OPEN, treeOpen ? '0' : '1')
-    setTreeOpen(!treeOpen)
-  }
   const [discarding, setDiscarding] = useState(false)
   const forking = useRef(false)
   const startFork = useCallback(

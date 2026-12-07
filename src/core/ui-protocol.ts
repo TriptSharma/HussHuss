@@ -1,4 +1,4 @@
-import type { AgentEvent, AgentKind, AgentStatus, Answer, Capability, RequestID } from './agent/interface'
+import type { AgentEvent, AgentKind, AgentStatus, Answer, Capability, RequestID, UserRequest } from './agent/interface'
 
 // The UI protocol between the app window and agentd (DESIGN.md §3.1): one JSON object per line over
 // a Unix socket. The window sends requests; agentd replies to each and pushes agent changes.
@@ -42,6 +42,8 @@ export interface AgentInfo {
   removed?: boolean
   /** The agent this chat was forked from (T32). */
   forkedFrom?: string
+  /** Its open questions and permission requests (T38), oldest first, with when each was asked (ms since 1970). */
+  requests?: { request: UserRequest; since: number }[]
 }
 
 /** What discarding an agent's branch would lose. */

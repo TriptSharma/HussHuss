@@ -38,11 +38,14 @@ describe('Agentd', () => {
     expect(lists.at(-1)?.[0]).toMatchObject({ id: agent, name: 'worker', status: 'waitingPermission' })
 
     const { request } = entries.find((e) => e.event.type === 'request')!.event as { request: UserRequest }
+    // The agent list carries the open request, for the status bar and the Needs you inbox (T38).
+    expect(lists.at(-1)?.[0]?.requests).toEqual([{ request, since: expect.any(Number) }])
     await client.call({ type: 'respond', agent, request: request.id, answer: { type: 'allow' } })
     await expect(client.call({ type: 'respond', agent, request: request.id, answer: { type: 'allow' } })).rejects.toMatchObject({ code: 'unknownRequest' })
     await waitUntil('turn finished', () => entries.some((e) => e.event.type === 'turnFinished'))
     expect(entries.find((e) => e.event.type === 'requestResolved')?.answer).toEqual({ type: 'allow' })
     await waitUntil('idle broadcast', () => lists.at(-1)?.[0]?.status === 'idle')
+    expect(lists.at(-1)?.[0]?.requests).toBeUndefined()
 
     // A second client sees the whole history on watch.
     let backlog: Entry[] = []
