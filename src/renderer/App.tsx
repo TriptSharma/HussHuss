@@ -225,6 +225,10 @@ function SetupScriptEditor({ agent, close, fail }: { agent: string; close: () =>
           Runs in each new worktree of this project before its agent starts, in your login shell. Use it to install dependencies and copy files git doesn't track.{' '}
           <span className="mono">$HUSSHUSS_PROJECT</span> is this folder, for example <span className="mono">cp "$HUSSHUSS_PROJECT/.env" .</span>
         </p>
+        <p className="muted">
+          Saving doesn't run it. Chats and writers that already exist, this one included, keep the setup they started with: only new ones get your changes. To keep a
+          file like <span className="mono">.env</span> in step everywhere, link it instead: <span className="mono">ln -s "$HUSSHUSS_PROJECT/.env" .</span>
+        </p>
         <textarea aria-label="Setup script" className="mono" spellCheck={false} placeholder="npm install" value={script} onChange={(e) => setScript(e.target.value)} />
         <div className="actions">
           <button type="button" onClick={close}>
