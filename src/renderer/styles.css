@@ -20,6 +20,9 @@ html, body, #root { height: 100%; margin: 0; }
 .chat-link { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: none; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; }
 .chat-link .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-link.selected { background: var(--subtle); }
+/* The top pane (T37): the session's agent tree, under the title bar. */
+.tree-pane { flex: none; max-height: 35vh; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.tree-pane .muted { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .empty { margin: auto; }
 .chat { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .titlebar { height: 38px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 16px; border-bottom: 1px solid var(--border); -webkit-app-region: drag; }

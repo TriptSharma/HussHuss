@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import type { AgentKind, AgentStatus } from '../core/agent/interface'
 import type { AgentInfo, DiscardInfo, ProjectSettings, TaskInfo } from '../preload/api'
-import { agentTree } from './agent-tree'
+import { conversations, rootOf, sessionTree } from './agent-tree'
 import { ChatItem } from './ChatItem'
 import { RequestCard } from './RequestCard'
 import { ReviewQueue } from './ReviewQueue'
@@ -30,6 +30,7 @@ export function App() {
   useEffect(() => window.husshuss.onAgents(setAgents), [])
   useEffect(() => void window.husshuss.kinds().then(setKinds), [])
   const agent = agents.find((a) => a.id === selected)
+  const session = agent && rootOf(agent, new Map(agents.map((a) => [a.id, a])))
   const waiting = agents.filter((a) => a.pendingMerge).length
 
   // The project's setup script can take minutes, so the button says it's starting.
@@ -49,11 +50,11 @@ export function App() {
     <div className="app">
       <aside className="sidebar">
         <nav className="chats">
-          {agentTree(agents).map(({ agent: a, depth }) => (
+          {conversations(agents).map(({ agent: a, depth }) => (
             <button
               key={a.id}
               type="button"
-              className={a.id === selected && !reviewing ? 'chat-link selected' : 'chat-link'}
+              className={a.id === session?.id && !reviewing ? 'chat-link selected' : 'chat-link'}
               style={{ paddingLeft: 8 + depth * 16 }}
               onClick={() => (setSelected(a.id), setReviewing(false))}
             >
@@ -108,6 +109,12 @@ function AgentChat({ agent, agents, origin, select }: { agent: AgentInfo; agents
   const fail = (error: unknown) => dispatch({ error: error instanceof Error ? error.message : String(error) })
   const [raw, setRaw] = useState(false)
   const [editingProject, setEditingProject] = useState(false)
+  // The agent tree pane stays as you left it, across chats and launches.
+  const [treeOpen, setTreeOpen] = useState(() => localStorage.getItem(TREE_OPEN) === '1')
+  const toggleTree = () => {
+    localStorage.setItem(TREE_OPEN, treeOpen ? '0' : '1')
+    setTreeOpen(!treeOpen)
+  }
   const [discarding, setDiscarding] = useState(false)
   const forking = useRef(false)
   const startFork = useCallback(
@@ -143,6 +150,9 @@ function AgentChat({ agent, agents, origin, select }: { agent: AgentInfo; agents
         <span className={`dot ${agent.status}`} aria-hidden />
         {agent.name} <span className="muted">· {KIND_LABEL[agent.kind]} · {STATUS_LABEL[agent.status]}</span>
         <span className="actions">
+          <button type="button" aria-pressed={treeOpen} aria-expanded={treeOpen} title="The agents in this session" onClick={toggleTree}>
+            Agents
+          </button>
           {agent.sessionBranch && <MergeButton agent={agent} done={(notice) => dispatch({ notice })} fail={fail} />}
           <button
             type="button"
@@ -172,6 +182,7 @@ function AgentChat({ agent, agents, origin, select }: { agent: AgentInfo; agents
           )}
         </span>
       </header>
+      {treeOpen && <AgentTreePane agent={agent} agents={agents} select={select} />}
       {editingProject && <ProjectSettingsEditor agent={agent.id} close={() => setEditingProject(false)} fail={fail} />}
       {forkAsk && ownsBranch && <ForkCard agent={agent} close={() => setForkAsk(undefined)} fork={(worktree) => (setForkAsk(undefined), startFork(forkAsk.message, forkAsk.text, worktree))} />}
       {discarding && agent.branch && <DiscardCard agent={agent} close={() => setDiscarding(false)} done={(notice) => dispatch({ notice })} fail={fail} />}
@@ -207,7 +218,7 @@ function AgentChat({ agent, agents, origin, select }: { agent: AgentInfo; agents
         </div>
       )}
       <WaitingForYou agent={agent} agents={agents} select={select} />
-      <TaskList agent={agent} agents={agents} select={select} />
+      <TaskList agent={agent} agents={agents} select={select} collapsed={requests.length > 0} />
       <div className="requests column" aria-live="polite">
         {requests.map(({ key, request }) => (
           <RequestCard key={key} request={request} respond={(answer) => window.husshuss.respond(agent.id, request.id, answer).catch(fail)} />
@@ -230,14 +241,34 @@ function AgentChat({ agent, agents, origin, select }: { agent: AgentInfo; agents
   )
 }
 
-const TASK_STATUS: Record<TaskInfo['status'], string> = { todo: 'To do', inProgress: 'In progress', done: 'Done', failed: 'Failed' }
+const TREE_OPEN = 'agentTreeOpen'
 
-/** The main agent of the session `agent` is in. */
-function rootOf(agent: AgentInfo, byID: Map<string, AgentInfo>): AgentInfo {
-  let root = agent
-  while (root.parent && byID.has(root.parent)) root = byID.get(root.parent)!
-  return root
+/** The top pane (T37): the session's agent tree, each with its status and branch. Clicking one opens its chat. */
+function AgentTreePane({ agent, agents, select }: { agent: AgentInfo; agents: AgentInfo[]; select: (agent: string) => void }) {
+  return (
+    <nav className="tree-pane" aria-label="Agents in this session">
+      {sessionTree(agents, agent).map(({ agent: a, depth }) => (
+        <button
+          key={a.id}
+          type="button"
+          className={a.id === agent.id ? 'chat-link selected' : 'chat-link'}
+          aria-current={a.id === agent.id || undefined}
+          style={{ paddingLeft: 8 + depth * 16 }}
+          onClick={() => select(a.id)}
+        >
+          <span className={`dot ${a.status}`} aria-hidden />
+          <span className="name">{a.name}</span>
+          <span className="muted">
+            {STATUS_LABEL[a.status]}
+            {a.branch && ` · ${a.branch}`}
+          </span>
+        </button>
+      ))}
+    </nav>
+  )
 }
+
+const TASK_STATUS: Record<TaskInfo['status'], string> = { todo: 'To do', inProgress: 'In progress', done: 'Done', failed: 'Failed' }
 
 /** The session's other chats waiting for your answer (T36): their questions and permission prompts come to you, not their parent. */
 function WaitingForYou({ agent, agents, select }: { agent: AgentInfo; agents: AgentInfo[]; select: (agent: string) => void }) {
@@ -261,8 +292,9 @@ function WaitingForYou({ agent, agents, select }: { agent: AgentInfo; agents: Ag
   )
 }
 
-/** The session's task list (T34), in every chat of the session: the main agent keeps it, through its task tools. */
-function TaskList({ agent, agents, select }: { agent: AgentInfo; agents: AgentInfo[]; select: (agent: string) => void }) {
+/** The session's task list (T34), in every chat of the session: the main agent keeps it, through its task tools.
+ *  It folds to its summary line while a card waits for your answer, so the card sits by the composer (T37). */
+function TaskList({ agent, agents, select, collapsed }: { agent: AgentInfo; agents: AgentInfo[]; select: (agent: string) => void; collapsed: boolean }) {
   const byID = new Map(agents.map((a) => [a.id, a]))
   const root = rootOf(agent, byID)
   const tasks = root.tasks ?? []
@@ -270,7 +302,7 @@ function TaskList({ agent, agents, select }: { agent: AgentInfo; agents: AgentIn
   const done = tasks.filter((t) => t.status === 'done').length
   const titles = new Map(tasks.map((t) => [t.id, t]))
   return (
-    <details className="tasks column" open>
+    <details className="tasks column" open={!collapsed}>
       <summary>
         Tasks · {done} of {tasks.length} done
       </summary>
@@ -287,6 +319,7 @@ function TaskList({ agent, agents, select }: { agent: AgentInfo; agents: AgentIn
                   {assignee.name}
                 </button>
               )}
+              {assignee?.branch && <span className="muted">{assignee.branch}</span>}
               {waiting.length > 0 && <span className="muted">waits for {waiting.join(', ')}</span>}
             </li>
           )
