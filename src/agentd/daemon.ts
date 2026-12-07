@@ -9,6 +9,7 @@ import {
   type AgentEvent,
   type AgentKind,
   type AgentSession,
+  type AgentStatus,
   type Answer,
   type SessionEnd,
   type SessionRef,
@@ -23,7 +24,7 @@ import { APP_NAME } from '../core/identity'
 import { PaneView } from '../core/tmux/pane-view'
 import { TmuxServer } from '../core/tmux/server'
 import type { AgentInfo, DiscardInfo, Entry, ProjectSettings, UiPush, UiRequest } from '../core/ui-protocol'
-import type { MergeStatus, NewAgent, PendingMerge, Report, SessionBranchRow, Store, StoredAgent, WorktreeRow } from './store'
+import { type MergeStatus, type NewAgent, type PendingMerge, type Report, type SessionBranchRow, type Store, type StoredAgent, TASK_STATUSES, type Task, type TaskStatus, type WorktreeRow } from './store'
 import { type Worktree, type WorktreeManager, git, mainCheckout, runSetup } from './worktrees'
 
 interface Agent {
@@ -56,6 +57,14 @@ interface Agent {
   /** The running turn's submit_work call, and whether it succeeded: the turn's result then carries the report. */
   reportCall?: string
   reported?: boolean
+  /** Its status, from its events so far. */
+  tracker: AgentStatusTracker
+  /** Its open ask_user questions, by request id: call with the user's answer, or with none to withdraw it. */
+  asks: Map<string, (answer?: Answer) => void>
+  /** Who gets the result of its next turn, when send_to_agent started it: the sender, not its parent. */
+  replyTo?: Agent
+  /** stop_agent is stopping it: it can't start sub-agents meanwhile. */
+  stopping?: boolean
 }
 
 /**
@@ -86,6 +95,24 @@ const reportText = (report: Report) =>
     `Approach: ${report.approach}`,
     report.assumptions.length ? `Assumptions:\n${report.assumptions.map((a) => `- ${a.text}`).join('\n')}` : 'Assumptions: none',
   ].join('\n')
+
+/** The id prefix of ask_user's question cards, which agentd answers itself. */
+const ASK = 'ask-'
+/** How long ask_user waits for the user, within the CLIs' 31-minute MCP tool timeout. */
+const ASK_SECONDS = 1800
+
+/** For get_agent_status: what each status means to the agent asking. */
+const STATUS_MEANING: Record<AgentStatus, string> = {
+  idle: 'Not working: waiting for a message.',
+  running: 'Working on its turn.',
+  waitingInput: 'Waiting for the user to answer a question.',
+  waitingPermission: 'Waiting for the user to allow a tool call.',
+  done: 'Ended or stopped. send_to_agent resumes it, unless its folder was removed.',
+  failed: 'Crashed. send_to_agent resumes it, unless its folder was removed.',
+}
+
+const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '')
+const depth = (agent: Agent): number => (agent.parent ? depth(agent.parent) + 1 : 0)
 
 const MESSAGE_EVENTS = new Set(['messageStarted', 'textDelta', 'messageFinished'])
 
@@ -184,7 +211,7 @@ export class Agentd {
         agent.info.attachCommand = this.attachCommand(window.id)
         agent.session = reattachRunner(this.hub, this.tmux, stored.id, window.id, stored.sessionRef, adapter.capabilities, open)
         this.byToken.set(stored.tokenHash, agent)
-        void this.pump(agent, tracker)
+        void this.pump(agent)
         continue
       }
       const end: SessionEnd =
@@ -223,6 +250,8 @@ export class Agentd {
       project: stored.project,
       sessionBranch: stored.sessionBranch,
       worktree: stored.worktree,
+      tracker,
+      asks: new Map(),
     }
     for (const { event } of this.store.entries(stored.id)) {
       tracker.apply(event)
@@ -230,6 +259,13 @@ export class Agentd {
       if (event.type === 'request') open.set(event.request.id, event.request)
       if (event.type === 'requestResolved') open.delete(event.id)
       if (event.type === 'turnFinished') open.clear()
+    }
+    // An ask_user question died with the agentd that asked it: its tool call failed then.
+    for (const id of [...open.keys()].filter((id) => id.startsWith(ASK))) {
+      const event = { type: 'requestResolved', id } as const
+      tracker.apply(event)
+      this.store.append(stored.id, { event, status: tracker.status })
+      open.delete(id)
     }
     this.agents.set(stored.id, agent)
     return { agent, tracker, open: [...open.values()] }
@@ -252,7 +288,7 @@ export class Agentd {
       this.store.resumed(info.id, { tmuxWindow: window, sessionRef: session.ref, token })
       for (const [key, holder] of this.byToken) if (holder === agent) this.byToken.delete(key)
       this.byToken.set(hash(token), agent)
-      Object.assign(agent, { session, window, turnText: new Map() })
+      Object.assign(agent, { session, window, turnText: new Map(), tracker: new AgentStatusTracker(), stopping: false })
       info.attachCommand = window && this.attachCommand(window)
       info.status = 'idle'
       this.broadcastAgents()
@@ -374,8 +410,14 @@ export class Agentd {
         const writing = sharing && [...this.agents.values()].find((a) => a.parent && !a.readOnly && !a.worktree && a.info.workingDirectory === folder && isRunning(a) && (a.info.status !== 'idle' || a.lastResult === undefined))
         if (writing)
           throw new Error(`${writing.info.name} is writing in ${folder}. This folder has no git branches to keep writers apart, so only one works there at a time: wait for it with wait_for_agent, then start the next.`)
+        if (caller.stopping) throw new Error('You are being stopped, so you can start no sub-agents.')
         const child = await this.launch(kind, name, folder, !writes, caller)
         const agent = this.agent(child.id)
+        // Stopped while it started: it would outlive the agent it reports to.
+        if (caller.stopping || !isRunning(caller)) {
+          await agent.session.stop().catch(() => undefined)
+          throw new Error('You were stopped while it started, so it was stopped too.')
+        }
         await agent.session.send({ text: task, author: 'parent' })
         const left = agent.origin?.uncommitted ?? 0
         const where = agent.worktree
@@ -410,12 +452,11 @@ export class Agentd {
       case 'merge_agent':
         return this.mergeAgent(caller, String(args.agent_id))
       case 'wait_for_agent': {
-        const target = this.agents.get(String(args.agent_id))
-        if (!target || !isDescendant(target, caller)) throw new Error(`no sub-agent ${String(args.agent_id)} of yours`)
+        const target = this.reach(caller, args.agent_id)
         const seconds = Math.min(Math.max(Number(args.timeout_seconds) || 600, 1), 1800)
         const finished = target.info.status === 'done' || target.info.status === 'failed' || (target.info.status === 'idle' && target.lastResult !== undefined)
         if (finished) {
-          if (target.parent === caller && caller.unread.delete(target.info.id)) this.saveUnread(caller)
+          if (caller.unread.delete(target.info.id)) this.saveUnread(caller)
           return target.lastResult ?? `${target.info.name} has ended.`
         }
         return new Promise((resolve) => {
@@ -444,8 +485,170 @@ export class Agentd {
           2,
         )
       }
+      case 'send_to_agent':
+        return this.sendToAgent(caller, this.reach(caller, args.agent_id), text(args.message))
+      case 'get_agent_status':
+        return JSON.stringify(this.status(this.reach(caller, args.agent_id)), null, 2)
+      case 'stop_agent':
+        return this.stopTree(this.reach(caller, args.agent_id))
+      case 'ask_user':
+        return this.askUser(caller, text(args.question), Array.isArray(args.options) ? args.options.map(text).filter(Boolean) : [])
+      case 'create_task': {
+        const title = text(args.title)
+        if (!title) throw new Error('create_task needs a title')
+        const task = this.store.addTask(caller.info.id, { title, ...this.taskFields(caller, args) })
+        return JSON.stringify(this.taskView(caller, task), null, 2)
+      }
+      case 'update_task': {
+        const id = text(args.task_id)
+        const changes: Partial<Omit<Task, 'id'>> = this.taskFields(caller, args, id)
+        if (args.title !== undefined) changes.title = text(args.title) || this.fail('A task needs a title')
+        if (args.status !== undefined) {
+          if (!TASK_STATUSES.includes(args.status as TaskStatus)) throw new Error(`status must be one of: ${TASK_STATUSES.join(', ')}`)
+          changes.status = args.status as TaskStatus
+        }
+        const task = this.store.updateTask(caller.info.id, id, changes)
+        if (!task) throw new Error(`no task ${id} in this session's list`)
+        return JSON.stringify(this.taskView(caller, task), null, 2)
+      }
+      case 'list_tasks': {
+        const tasks = this.store.tasks(caller.info.id)
+        return tasks.length ? JSON.stringify(tasks.map((t) => this.taskView(caller, t, tasks)), null, 2) : "This session's task list is empty."
+      }
       default:
         throw new Error(`unknown tool ${tool}`)
+    }
+  }
+
+  /** A sub-agent of the caller's, at any depth: the only agents its tools reach (DESIGN §7). The main agent's are every agent in its session. */
+  private reach(caller: Agent, id: unknown): Agent {
+    const target = this.agents.get(String(id))
+    if (!target || !isDescendant(target, caller)) throw new Error(`no sub-agent ${String(id)} of yours`)
+    return target
+  }
+
+  private fail(message: string): never {
+    throw new Error(message)
+  }
+
+  /** send_to_agent: a message to a sub-agent, resumed first if it has ended. Its reply comes back to the sender. */
+  private async sendToAgent(caller: Agent, target: Agent, message: string): Promise<string> {
+    const { name } = target.info
+    if (!message) throw new Error('send_to_agent needs a message')
+    if (!isRunning(target)) {
+      if (target.info.removed) throw new Error(`${name}'s branch was merged or discarded and its folder removed, so it takes no more messages. Start a new sub-agent instead.`)
+      await this.resume(target)
+    }
+    const busy = target.info.status !== 'idle'
+    target.lastResult = undefined
+    target.replyTo = caller
+    await target.session.send({ text: target.parent === caller ? message : `From ${caller.info.name}:\n\n${message}`, author: 'parent' })
+    return (
+      `Sent to ${name}. ` +
+      (busy ? 'It is in the middle of a turn: it reads your message when that turn ends. ' : '') +
+      'Its reply comes back to you like a result: call wait_for_agent, or it is sent to you as a message.'
+    )
+  }
+
+  /** What get_agent_status says about an agent. */
+  private status(agent: Agent) {
+    const { info, parent, readOnly, worktree, lastResult } = agent
+    const report = this.store.report(info.id)
+    const merge = this.store.merges(info.id).at(-1)
+    const finished = info.status === 'idle' && lastResult !== undefined
+    return {
+      agent_id: info.id,
+      name: info.name,
+      kind: info.kind,
+      status: info.status,
+      meaning: STATUS_MEANING[info.status] + (finished ? ' Its last turn finished: last_result has its result.' : ''),
+      parent_id: parent?.info.id,
+      writes: !readOnly,
+      folder: info.workingDirectory,
+      ...(worktree ? { branch: worktree.branch } : {}),
+      sub_agents: [...this.agents.values()].filter((a) => a.parent === agent).map((a) => ({ agent_id: a.info.id, name: a.info.name, status: a.info.status })),
+      ...(report ? { report: { goal: report.goal, approach: report.approach, assumptions: report.assumptions.map((a) => a.text) } } : {}),
+      ...(merge ? { last_merge: { status: merge.status, into: merge.targetBranch, ...(merge.commit ? { commit: merge.commit } : {}) } } : {}),
+      ...(info.pendingMerge ? { waiting_for_review: true } : {}),
+      ...(info.removed ? { folder_removed: true } : {}),
+      ...(lastResult ? { last_result: lastResult.length > 4000 ? `${lastResult.slice(0, 4000)}…` : lastResult } : {}),
+    }
+  }
+
+  /** stop_agent: stops the agent and every agent under it, deepest first, so none is left without the agent it reports to. */
+  private async stopTree(target: Agent): Promise<string> {
+    const tree: Agent[] = []
+    const running = () => [target, ...[...this.agents.values()].filter((a) => isDescendant(a, target))].filter((a) => isRunning(a) && !tree.includes(a))
+    for (const agent of running()) agent.stopping = true
+    // Again until none is left: a sub-agent that was starting meanwhile shows up once it has.
+    for (let left = running(); left.length; left = running()) {
+      for (const agent of left.sort((a, b) => depth(b) - depth(a))) {
+        agent.stopping = true
+        tree.push(agent)
+        await agent.session.stop().catch(() => undefined)
+      }
+    }
+    tree.sort((a, b) => depth(a) - depth(b))
+    const others = tree.filter((a) => a !== target).map((a) => a.info.name)
+    if (tree.length === 0) return `${target.info.name} and its sub-agents had already ended.`
+    return (
+      `Stopped ${tree.includes(target) ? target.info.name : `${target.info.name}'s sub-agents`}` +
+      (others.length && tree.includes(target) ? `, and its sub-agents ${others.join(', ')}` : others.length ? ` ${others.join(', ')}` : '') +
+      '. Their branches and folders are kept: you can still merge or discard them, and send_to_agent resumes one.'
+    )
+  }
+
+  /** ask_user: a question card in the agent's chat. Waits for the answer, up to ASK_SECONDS or the end of the agent's turn. */
+  private askUser(agent: Agent, question: string, options: string[]): Promise<string> {
+    if (!question) throw new Error('ask_user needs a question')
+    const id = `${ASK}${randomUUID()}`
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => finish(), ASK_SECONDS * 1000)
+      const finish = (answer?: Answer) => {
+        clearTimeout(timer)
+        if (!agent.asks.delete(id)) return
+        if (answer) agent.answers.set(id, answer)
+        this.emit(agent, { type: 'requestResolved', id })
+        resolve(
+          answer?.type === 'answers'
+            ? `The user answered: ${answer.answers[0]}`
+            : 'The user has not answered, and the question was withdrawn. Carry on with your best judgement and say what you assumed, or ask again later.',
+        )
+      }
+      agent.asks.set(id, finish)
+      this.emit(agent, { type: 'request', request: { id, kind: { type: 'question', questions: [{ text: question, options: options.map((label) => ({ label })), multiSelect: false }] } } })
+    })
+  }
+
+  /** The assignee and blocked_by of create_task and update_task, checked: an agent the caller reaches, and tasks in its list. */
+  private taskFields(caller: Agent, args: Record<string, unknown>, self?: string): Partial<Pick<Task, 'notes' | 'assignee' | 'blockedBy'>> {
+    const fields: Partial<Pick<Task, 'notes' | 'assignee' | 'blockedBy'>> = {}
+    if (args.notes !== undefined) fields.notes = text(args.notes) || undefined
+    if (args.assignee !== undefined) fields.assignee = text(args.assignee) ? (text(args.assignee) === caller.info.id ? caller : this.reach(caller, args.assignee)).info.id : undefined
+    if (args.blocked_by !== undefined) {
+      if (!Array.isArray(args.blocked_by)) throw new Error('blocked_by must be a list of task ids')
+      const tasks = new Map(this.store.tasks(caller.info.id).map((t) => [t.id, t]))
+      const ids = [...new Set(args.blocked_by.map(text))]
+      for (const id of ids) if (!tasks.has(id)) throw new Error(`no task ${id} in this session's list`)
+      // A task waiting on itself, directly or through others, would never start.
+      const waitsOn = (id: string, seen = new Set<string>()): boolean => id === self || (!seen.has(id) && (seen.add(id), (tasks.get(id)?.blockedBy ?? []).some((b) => waitsOn(b, seen))))
+      if (self && ids.some((id) => waitsOn(id))) throw new Error('blocked_by would make the task wait for itself')
+      fields.blockedBy = ids
+    }
+    return fields
+  }
+
+  /** A task as the task tools show it: the assignee's name, and which of the tasks it's blocked by aren't done yet. */
+  private taskView(caller: Agent, task: Task, tasks = this.store.tasks(caller.info.id)) {
+    const assignee = task.assignee ? this.agents.get(task.assignee) : undefined
+    const open = task.blockedBy.filter((id) => tasks.find((t) => t.id === id)?.status !== 'done')
+    return {
+      task_id: task.id,
+      title: task.title,
+      status: task.status,
+      ...(task.notes ? { notes: task.notes } : {}),
+      ...(task.assignee ? { assignee: { agent_id: task.assignee, name: assignee?.info.name } } : {}),
+      ...(task.blockedBy.length ? { blocked_by: task.blockedBy, waiting_for: open } : {}),
     }
   }
 
@@ -459,6 +662,11 @@ export class Agentd {
         return this.agent(request.agent).session.send({ text: request.text, author: 'user' })
       case 'respond': {
         const agent = this.agent(request.agent)
+        const ask = agent.asks.get(request.request)
+        if (ask) {
+          if (request.answer.type !== 'answers' || request.answer.answers.length !== 1) throw new AgentError('answerDoesNotMatchRequest', 'Answer the question with one answer.')
+          return ask(request.answer)
+        }
         // Recorded first: the session may emit requestResolved before respond returns.
         const first = !agent.answers.has(request.request)
         if (first) agent.answers.set(request.request, request.answer)
@@ -648,7 +856,10 @@ export class Agentd {
     if (worktree) info.branch = worktree.branch
     if (row.fork) info.forkedFrom = row.fork.agent
     this.store.addAgent({ ...row, tmuxWindow: window, sessionRef: session.ref })
-    const agent: Agent = { info, session, readOnly, watchers: new Set(), answers: new Map(), window, parent, turnText: new Map(), waiters: new Set(), unread: new Map(), project, sessionBranch, worktree, origin }
+    const agent: Agent = {
+      ...{ info, session, readOnly, window, parent, project, sessionBranch, worktree, origin },
+      ...{ watchers: new Set(), answers: new Map(), turnText: new Map(), waiters: new Set(), unread: new Map(), tracker: new AgentStatusTracker(), asks: new Map() },
+    }
     this.agents.set(id, agent)
     this.byToken.set(hash(token), agent)
     this.broadcastAgents()
@@ -663,8 +874,7 @@ export class Agentd {
    * owns none. With review on (T28) the merge waits for the user instead, and the caller hears their decision.
    */
   private async mergeAgent(caller: Agent, id: string): Promise<string> {
-    const child = this.agents.get(id)
-    if (!child || !isDescendant(child, caller)) throw new Error(`no sub-agent ${id} of yours`)
+    const child = this.reach(caller, id)
     const name = child.info.name
     const own = ownBranch(caller)
     if (!own || !this.worktrees)
@@ -852,22 +1062,27 @@ export class Agentd {
     return `${name} was sent back with your changes.`
   }
 
-  private async pump(agent: Agent, tracker = new AgentStatusTracker()): Promise<void> {
-    for await (const event of agent.session.events) {
-      tracker.apply(event)
-      const entry: Entry = { event, status: tracker.status }
-      if (event.type === 'requestResolved' && agent.answers.has(event.id)) {
-        entry.answer = agent.answers.get(event.id)
-        agent.answers.delete(event.id)
-      }
-      this.store.append(agent.info.id, entry)
-      this.trackResult(agent, event)
-      for (const watcher of agent.watchers) watcher.send({ type: 'entry', agent: agent.info.id, entry })
-      if (agent.info.status !== entry.status) {
-        agent.info.status = entry.status
-        this.store.setStatus(agent.info.id, entry.status)
-        this.broadcastAgents()
-      }
+  private async pump(agent: Agent): Promise<void> {
+    for await (const event of agent.session.events) this.emit(agent, event)
+  }
+
+  /** Records one of the agent's events, from its session or from agentd itself (ask_user), and passes it on. */
+  private emit(agent: Agent, event: AgentEvent): void {
+    // An ask_user question can't outlive the turn that asked it.
+    if (event.type === 'turnFinished' || event.type === 'ended') for (const withdraw of [...agent.asks.values()]) withdraw()
+    agent.tracker.apply(event)
+    const entry: Entry = { event, status: agent.tracker.status }
+    if (event.type === 'requestResolved' && agent.answers.has(event.id)) {
+      entry.answer = agent.answers.get(event.id)
+      agent.answers.delete(event.id)
+    }
+    this.store.append(agent.info.id, entry)
+    this.trackResult(agent, event)
+    for (const watcher of agent.watchers) watcher.send({ type: 'entry', agent: agent.info.id, entry })
+    if (agent.info.status !== entry.status) {
+      agent.info.status = entry.status
+      this.store.setStatus(agent.info.id, entry.status)
+      this.broadcastAgents()
     }
   }
 
@@ -914,12 +1129,14 @@ export class Agentd {
 
   private deliver(agent: Agent, result: string): void {
     agent.lastResult = result
+    const to = agent.replyTo ?? agent.parent
+    agent.replyTo = undefined
     if (agent.waiters.size > 0) {
       for (const waiter of agent.waiters) waiter(result)
       return agent.waiters.clear()
     }
-    // Mid-turn the parent may still call wait_for_agent for it, which picks it up by the sub-agent's id.
-    if (agent.parent) this.tell(agent.parent, agent.info.id, `Sub-agent "${agent.info.name}" (agent_id ${agent.info.id}) finished:\n\n${result}`)
+    // Mid-turn the recipient may still call wait_for_agent for it, which picks it up by the sub-agent's id.
+    if (to) this.tell(to, agent.info.id, `Sub-agent "${agent.info.name}" (agent_id ${agent.info.id}) finished:\n\n${result}`)
   }
 
   /** A message from the app to a running agent: now if it's idle, otherwise held under `key` until its turn ends. */

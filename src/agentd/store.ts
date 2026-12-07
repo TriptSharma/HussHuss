@@ -122,6 +122,12 @@ const MIGRATIONS = [
   ALTER TABLE merge ADD COLUMN report_id TEXT REFERENCES report(id);
   ALTER TABLE merge ADD COLUMN feedback TEXT;
   `,
+  // The task tools (T33): a task's notes, the tasks it waits for, and when it last changed. Statuses are todo, inProgress, done and failed.
+  `
+  ALTER TABLE task ADD COLUMN notes TEXT;
+  ALTER TABLE task ADD COLUMN blocked_by_json TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE task ADD COLUMN updated_at INTEGER;
+  `,
 ]
 
 export interface NewAgent {
@@ -168,6 +174,20 @@ export interface Report {
   /** Each decision it made without being told; the reviewer accepts or rejects each one (T28). */
   assumptions: { text: string; verdict?: 'accepted' | 'rejected' }[]
   submittedAt: number
+}
+
+export const TASK_STATUSES = ['todo', 'inProgress', 'done', 'failed'] as const
+export type TaskStatus = (typeof TASK_STATUSES)[number]
+
+/** A task in a session's list (T33): any agent in the session can read and change it. */
+export interface Task {
+  id: string
+  title: string
+  notes?: string
+  assignee?: string
+  status: TaskStatus
+  /** Tasks that must be done first. */
+  blockedBy: string[]
 }
 
 export type MergeStatus = 'merged' | 'conflict' | 'pendingReview' | 'rejected'
@@ -399,6 +419,44 @@ export class Store {
     if (!found) return
     const assumptions = found.assumptions.map((a, i) => ({ text: a.text, verdict: verdicts[i] ?? 'accepted' }))
     this.db.prepare('UPDATE report SET assumptions_json = ? WHERE id = ?').run(JSON.stringify(assumptions), report)
+  }
+
+  /** Adds a task to the list of `agent`'s session. */
+  addTask(agent: string, { title, notes, assignee, blockedBy = [] }: Pick<Task, 'title'> & Partial<Pick<Task, 'notes' | 'assignee' | 'blockedBy'>>): Task {
+    const id = randomUUID()
+    const now = Date.now()
+    this.db
+      .prepare(
+        "INSERT INTO task (id, session_id, title, notes, assignee_agent_id, status, blocked_by_json, created_at, updated_at) SELECT ?, session_id, ?, ?, ?, 'todo', ?, ?, ? FROM agent WHERE id = ?",
+      )
+      .run(id, title, notes ?? null, assignee ?? null, JSON.stringify(blockedBy), now, now, agent)
+    return this.tasks(agent).find((t) => t.id === id)!
+  }
+
+  /** Changes a task in `agent`'s session; undefined if there's no such task there. */
+  updateTask(agent: string, id: string, changes: Partial<Omit<Task, 'id'>>): Task | undefined {
+    const task = this.tasks(agent).find((t) => t.id === id)
+    if (!task) return undefined
+    const next = { ...task, ...changes }
+    this.db
+      .prepare('UPDATE task SET title = ?, notes = ?, assignee_agent_id = ?, status = ?, blocked_by_json = ?, updated_at = ? WHERE id = ?')
+      .run(next.title, next.notes ?? null, next.assignee ?? null, next.status, JSON.stringify(next.blockedBy), Date.now(), id)
+    return next
+  }
+
+  /** The task list of `agent`'s session, oldest first. */
+  tasks(agent: string): Task[] {
+    const rows = this.db
+      .prepare('SELECT id, title, notes, assignee_agent_id, status, blocked_by_json FROM task WHERE session_id = (SELECT session_id FROM agent WHERE id = ?) ORDER BY rowid')
+      .all(agent) as { id: string; title: string; notes: string | null; assignee_agent_id: string | null; status: TaskStatus; blocked_by_json: string }[]
+    return rows.map((r) => ({
+      id: r.id,
+      title: r.title,
+      ...(r.notes === null ? {} : { notes: r.notes }),
+      ...(r.assignee_agent_id === null ? {} : { assignee: r.assignee_agent_id }),
+      status: r.status,
+      blockedBy: JSON.parse(r.blocked_by_json) as string[],
+    }))
   }
 
   /** Records a merge attempt; one waiting for review names the agent that asked and the report it was asked with. Returns its id. */

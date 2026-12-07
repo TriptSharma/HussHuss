@@ -234,6 +234,10 @@ The store is the source of truth. tmux holds only running processes, so everythi
 - Each agent gets a random token in its environment when it launches. The MCP shim sends that token with every call, and agentd stores only its hash.
 - Scope rules: an agent can reach only its own descendants. The main agent can reach every agent in its session. `merge_agent` merges into the branch the caller owns: a writer merges only its direct sub-agents, the main agent any agent under it, and a reader nothing.
 - Tools: `spawn_agent`, `send_to_agent`, `list_agents`, `get_agent_status`, `wait_for_agent`, `stop_agent` (which also stops descendants), `submit_work`, `merge_agent`, `create_task` / `update_task` / `list_tasks`, `ask_user`.
+  - `send_to_agent` resumes an ended agent first; a busy one reads the message when its turn ends. The reply goes to the sender, like a result, not to the agent's parent.
+  - `stop_agent` stops the agent and everything under it, deepest first. Branches and folders are kept. An agent being stopped can't start sub-agents, and one that finishes starting meanwhile is stopped too.
+  - `ask_user` puts a question card in the asking agent's chat and waits for the answer. agentd answers that card itself. The question is withdrawn when the agent's turn ends, or after 30 minutes, inside the CLIs' 31-minute tool timeout.
+  - The task list belongs to the session: every agent in it can read and change it. A task is `todo`, `inProgress`, `done` or `failed`, may have an assignee the caller reaches, and may wait for other tasks (`blocked_by`, which can't loop).
 - Socket: `~/Library/Application Support/<app-name>/control.sock`, mode 0600.
 - Results: a sub-agent's result is the last message of its turn, or its completion report if it submitted one in that turn. It goes to the parent's `wait_for_agent` call if one is waiting. Otherwise it arrives as a message: at once if the parent is idle, or at the end of the parent's current turn, unless the parent picks it up with `wait_for_agent` before then.
 

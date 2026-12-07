@@ -348,19 +348,29 @@ describe('Agentd', () => {
       await git(repo, ['add', 'calc.py'])
       await git(repo, ['commit', '-q', '-m', 'first'])
       const tokens = new Map<string, string>()
+      /** Launches held until their promise settles, by agent name; `starting` names those that have reached it. */
+      const gates = new Map<string, Promise<void>>()
+      const starting = new Set<string>()
       class TokenFake extends FakeAgentAdapter {
-        override launch(config: LaunchConfig): Promise<AgentSession> {
+        override async launch(config: LaunchConfig): Promise<AgentSession> {
           tokens.set(config.name, config.agentToken)
+          starting.add(config.name)
+          await gates.get(config.name)
           return super.launch(config)
         }
         override fork(session: SessionRef, message: string, config: LaunchConfig): Promise<AgentSession> {
           tokens.set(config.name, config.agentToken)
           return super.fork(session, message, config)
         }
+        override resume(session: SessionRef, config: LaunchConfig): Promise<AgentSession> {
+          tokens.set(config.name, config.agentToken)
+          return super.resume(session, config)
+        }
       }
       const store = Store.open(join(base, 'husshuss.db'))
       const worktrees = new WorktreeManager(join(base, 'trees'))
-      const agentd = new Agentd({ adapters: { fake: new TokenFake() }, stamp: 's', onQuit: () => undefined, store, worktrees })
+      const viaShim = (token: string, tool: string, args: Record<string, unknown>) => callControl(join(base, 'control.sock'), { token, tool, args })
+      const agentd = new Agentd({ adapters: { fake: new TokenFake(undefined, viaShim) }, stamp: 's', onQuit: () => undefined, store, worktrees })
       await agentd.listen(join(base, 'ui.sock'), join(base, 'control.sock'))
       let agents: AgentInfo[] = []
       const client = await UiClient.connect(join(base, 'ui.sock'), { agents: (list) => (agents = list), backlog: () => undefined, entry: () => undefined, closed: () => undefined })
@@ -387,7 +397,7 @@ describe('Agentd', () => {
         store.close()
         await dir.remove()
       }
-      return { base, repo, lead, store, worktrees, client, listed: () => agents, control, ids, spawn, commit, submit, merge, done }
+      return { base, repo, lead, store, worktrees, client, listed: () => agents, control, ids, spawn, commit, submit, merge, done, gates, starting }
     }
 
     it("merges a writer into the session branch with its report, and sends a conflict back to the writer", async () => {
@@ -550,6 +560,100 @@ describe('Agentd', () => {
       expect(after.find((a) => a.name === 'writer')!.review).toBe(true)
       again.close()
       await restarted.close()
+      await done()
+    })
+
+    it('lets an agent message, check on and stop the agents under it, ask the user, and keep a task list (T33)', async () => {
+      const { lead, store, client, listed, control, ids, spawn, done, gates, starting } = await setup()
+      const id = (name: string) => ids.get(name)!
+      const info = (name: string) => listed().find((a) => a.name === name)!
+      const told = (who: string, text: string) => store.entries(who).some((e) => e.event.type === 'userMessage' && e.event.message.text.includes(text))
+      await spawn('lead', 'w')
+      await spawn('w', 'ws')
+      await spawn('lead', 'r', false)
+
+      // An agent reaches only the agents under it; the main agent reaches all of them.
+      for (const tool of ['send_to_agent', 'get_agent_status', 'stop_agent', 'wait_for_agent', 'merge_agent'])
+        expect(await control('r', tool, { agent_id: id('w'), message: 'hi' })).toEqual({ text: `no sub-agent ${id('w')} of yours`, isError: true })
+      expect((await control('ws', 'get_agent_status', { agent_id: id('w') })).isError).toBe(true)
+      expect((await control('w', 'get_agent_status', { agent_id: id('ws') })).isError).toBeFalsy()
+
+      // get_agent_status says what the agent is doing, with its sub-agents and last result.
+      const w = JSON.parse((await control('lead', 'get_agent_status', { agent_id: id('w') })).text)
+      expect(w).toMatchObject({ name: 'w', status: 'idle', parent_id: lead.id, writes: true, sub_agents: [{ agent_id: id('ws'), name: 'ws', status: 'idle' }], last_result: 'ok' })
+      expect(w.meaning).toBe('Not working: waiting for a message. Its last turn finished: last_result has its result.')
+
+      // send_to_agent: the direct parent's message goes as it is, and the reply comes back to the sender.
+      expect((await control('w', 'send_to_agent', { agent_id: id('ws'), message: 'reply pong' })).text).toBe(
+        'Sent to ws. Its reply comes back to you like a result: call wait_for_agent, or it is sent to you as a message.',
+      )
+      expect((await control('w', 'wait_for_agent', { agent_id: id('ws') })).text).toBe('pong')
+      // The main agent can message a grandchild; it's told who it's from, and the reply goes to the main agent, not to ws's parent.
+      await control('lead', 'send_to_agent', { agent_id: id('ws'), message: 'reply hello' })
+      await waitUntil('reply to the lead', () => told(lead.id, `Sub-agent "ws" (agent_id ${id('ws')}) finished:\n\necho: From lead:\n\nreply hello`))
+      expect(told(id('w'), 'Sub-agent "ws"')).toBe(false)
+
+      // stop_agent stops the agent and everything under it, and leaves the rest alone.
+      expect((await control('lead', 'stop_agent', { agent_id: id('w') })).text).toBe(
+        'Stopped w, and its sub-agents ws. Their branches and folders are kept: you can still merge or discard them, and send_to_agent resumes one.',
+      )
+      await waitUntil('both stopped', () => info('w').status === 'done' && info('ws').status === 'done')
+      expect(info('r').status).toBe('idle')
+      expect((await control('lead', 'stop_agent', { agent_id: id('w') })).text).toBe('w and its sub-agents had already ended.')
+      // send_to_agent resumes an ended agent.
+      await control('lead', 'send_to_agent', { agent_id: id('w'), message: 'reply back' })
+      expect((await control('lead', 'wait_for_agent', { agent_id: id('w') })).text).toBe('back')
+      expect(info('ws').status).toBe('done')
+      // A sub-agent that finishes starting while its parent is being stopped is stopped too.
+      let open = () => {}
+      gates.set('late', new Promise<void>((resolve) => (open = resolve)))
+      const late = control('w', 'spawn_agent', { task: 'reply ok', name: 'late' })
+      await waitUntil('late starting', () => starting.has('late'))
+      const stopping = control('lead', 'stop_agent', { agent_id: id('w') })
+      await waitUntil('w stopped', () => info('w').status === 'done')
+      open()
+      expect(await late).toEqual({ text: 'You were stopped while it started, so it was stopped too.', isError: true })
+      await waitUntil('late stopped', () => info('late')?.status === 'done')
+      expect((await stopping).text).toMatch(/^Stopped w\./)
+      expect((await control('w', 'spawn_agent', { task: 'reply ok', name: 'later' })).text).toBe('You are being stopped, so you can start no sub-agents.')
+
+      // ask_user shows a question card in the asking agent's chat and returns the user's answer.
+      const card = () => store.entries(id('r')).findLast((e) => e.event.type === 'request')?.event
+      const ask = (question: string) => client.call({ type: 'send', agent: id('r'), text: `call ask_user ${JSON.stringify({ question, options: ['red', 'blue'] })}` })
+      await ask('Which colour?')
+      await waitUntil('question card', () => info('r').status === 'waitingInput')
+      const asked = card()!
+      expect(asked).toMatchObject({ request: { kind: { type: 'question', questions: [{ text: 'Which colour?', options: [{ label: 'red' }, { label: 'blue' }], multiSelect: false }] } } })
+      const request = asked.type === 'request' ? asked.request.id : ''
+      await expect(client.call({ type: 'respond', agent: id('r'), request, answer: { type: 'allow' } })).rejects.toThrow('Answer the question with one answer.')
+      await client.call({ type: 'respond', agent: id('r'), request, answer: { type: 'answers', answers: ['blue'] } })
+      await waitUntil('answered', () => info('r').status === 'idle')
+      const results = store.entries(id('r')).flatMap((e) => (e.event.type === 'toolCallFinished' ? [e.event.result.output] : []))
+      expect(results.at(-1)).toBe('The user answered: blue')
+      expect(store.entries(id('r')).find((e) => e.event.type === 'requestResolved' && e.event.id === request)?.answer).toEqual({ type: 'answers', answers: ['blue'] })
+      // A question still open when the turn ends is withdrawn.
+      await ask('Which shape?')
+      await waitUntil('second card', () => info('r').status === 'waitingInput')
+      const second = card()!
+      await client.call({ type: 'interrupt', agent: id('r') })
+      await waitUntil('withdrawn', () => info('r').status === 'idle')
+      expect(store.entries(id('r')).some((e) => e.event.type === 'requestResolved' && second.type === 'request' && e.event.id === second.request.id)).toBe(true)
+
+      // The task list is shared by the session: blocked_by must name its tasks and can't loop, and the assignee must be reachable.
+      const create = async (who: string, args: Record<string, unknown>) => JSON.parse((await control(who, 'create_task', args)).text) as { task_id: string }
+      const build = await create('lead', { title: 'Build mul', assignee: id('w') })
+      const docs = await create('lead', { title: 'Document mul', blocked_by: [build.task_id], notes: 'README' })
+      expect((await control('lead', 'create_task', { title: 'x', blocked_by: ['nope'] })).text).toBe("no task nope in this session's list")
+      expect((await control('r', 'create_task', { title: 'x', assignee: id('w') })).text).toBe(`no sub-agent ${id('w')} of yours`)
+      expect((await control('lead', 'update_task', { task_id: build.task_id, blocked_by: [docs.task_id] })).text).toBe('blocked_by would make the task wait for itself')
+      expect((await control('lead', 'update_task', { task_id: build.task_id, status: 'finished' })).text).toBe('status must be one of: todo, inProgress, done, failed')
+      expect(JSON.parse((await control('ws', 'list_tasks', {})).text)).toEqual([
+        { task_id: build.task_id, title: 'Build mul', status: 'todo', assignee: { agent_id: id('w'), name: 'w' } },
+        { task_id: docs.task_id, title: 'Document mul', status: 'todo', notes: 'README', blocked_by: [build.task_id], waiting_for: [build.task_id] },
+      ])
+      await control('w', 'update_task', { task_id: build.task_id, status: 'done' })
+      expect(JSON.parse((await control('lead', 'list_tasks', {})).text)[1]).toMatchObject({ blocked_by: [build.task_id], waiting_for: [] })
+      expect(store.tasks(lead.id).map((t) => t.status)).toEqual(['done', 'todo'])
       await done()
     })
 

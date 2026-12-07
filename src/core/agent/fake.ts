@@ -235,8 +235,9 @@ class FakeSession implements AgentSession {
         const [tool = '', ...json] = rest
         const call = { id: randomUUID(), name: `mcp__${MCP_SERVER}__${tool}`, summary: tool, inputJSON: json.join(' ') || '{}' }
         this.emit({ type: 'toolCallStarted', call })
-        const reply = await this.callTool(this.config.agentToken, tool, JSON.parse(call.inputJSON) as Record<string, unknown>)
-        signal.throwIfAborted()
+        // An interrupt cancels the call, as the CLIs do: its answer, if it comes, is dropped.
+        const aborted = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(new Error('interrupted')), { once: true }))
+        const reply = await Promise.race([this.callTool(this.config.agentToken, tool, JSON.parse(call.inputJSON) as Record<string, unknown>), aborted])
         return this.emit({ type: 'toolCallFinished', id: call.id, result: { isError: reply.isError ?? false, output: reply.text } })
       }
       case 'recall': {

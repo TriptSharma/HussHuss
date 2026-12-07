@@ -16,7 +16,10 @@ describe('MCP shim', () => {
     expect(init).toMatchObject({ id: 1, result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'husshuss' } } })
     expect(await answer({ jsonrpc: '2.0', method: 'notifications/initialized' }, ok)).toBeUndefined()
     const list = (await answer({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, ok)) as { result: { tools: { name: string }[] } }
-    expect(list.result.tools.map((t) => t.name)).toEqual(['spawn_agent', 'wait_for_agent', 'list_agents', 'submit_work', 'merge_agent'])
+    expect(list.result.tools.map((t) => t.name)).toEqual([
+      ...['spawn_agent', 'wait_for_agent', 'list_agents', 'submit_work', 'merge_agent'],
+      ...['send_to_agent', 'get_agent_status', 'stop_agent', 'ask_user', 'create_task', 'update_task', 'list_tasks'],
+    ])
     expect(await answer({ jsonrpc: '2.0', id: 3, method: 'ping' }, ok)).toEqual({ jsonrpc: '2.0', id: 3, result: {} })
   })
 

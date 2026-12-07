@@ -90,6 +90,80 @@ export const TOOLS = [
       required: ['agent_id'],
     },
   },
+  {
+    name: 'send_to_agent',
+    description:
+      'Send a message to one of your sub-agents, or theirs: a follow-up, a correction, or more work. If it has ended, it is resumed first. ' +
+      'If it is mid-turn, it reads the message when that turn ends. Its reply comes back to you like a result: from wait_for_agent, or as a message.',
+    inputSchema: {
+      type: 'object',
+      properties: { agent_id: { type: 'string' }, message: { type: 'string', description: 'What to tell it: it sees nothing of your conversation.' } },
+      required: ['agent_id', 'message'],
+    },
+  },
+  {
+    name: 'get_agent_status',
+    description:
+      "Check on one of your sub-agents, or theirs, without waiting: its status and what it means, its branch, its own sub-agents, its completion report, its last merge, and its last turn's result.",
+    inputSchema: { type: 'object', properties: { agent_id: { type: 'string' } }, required: ['agent_id'] },
+  },
+  {
+    name: 'stop_agent',
+    description:
+      'Stop one of your sub-agents, or theirs, and every agent under it. Use it for work that is no longer needed or has gone wrong. ' +
+      'Their branches and folders are kept, so you can still merge or discard them, and send_to_agent resumes one.',
+    inputSchema: { type: 'object', properties: { agent_id: { type: 'string' } }, required: ['agent_id'] },
+  },
+  {
+    name: 'ask_user',
+    description:
+      'Ask the user a question and wait for the answer. Use it only for a decision you cannot make yourself; otherwise decide and say what you assumed. ' +
+      'Give options when there are a few likely answers: the user can still write their own. If there is no answer within 30 minutes, or your turn ends, the question is withdrawn.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        question: { type: 'string', description: 'One question, with the context the user needs to answer it.' },
+        options: { type: 'array', items: { type: 'string' }, description: 'Likely answers, each short.' },
+      },
+      required: ['question'],
+    },
+  },
+  {
+    name: 'create_task',
+    description:
+      "Add a task to this session's task list, which you and your sub-agents share. Returns its task_id. A new task is todo.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'What the task is, in a line.' },
+        notes: { type: 'string', description: 'Details, if any.' },
+        assignee: { type: 'string', description: 'The agent_id of the agent doing it: you or one of your sub-agents.' },
+        blocked_by: { type: 'array', items: { type: 'string' }, description: 'The task_ids that must be done before this one can start.' },
+      },
+      required: ['title'],
+    },
+  },
+  {
+    name: 'update_task',
+    description: "Change a task in this session's task list: its status as work goes on, its assignee, or what it waits for. Give only what changes.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task_id: { type: 'string' },
+        status: { type: 'string', enum: ['todo', 'inProgress', 'done', 'failed'] },
+        title: { type: 'string' },
+        notes: { type: 'string' },
+        assignee: { type: 'string', description: 'An agent_id: you or one of your sub-agents. Empty to unassign.' },
+        blocked_by: { type: 'array', items: { type: 'string' }, description: 'Replaces the task_ids it waits for.' },
+      },
+      required: ['task_id'],
+    },
+  },
+  {
+    name: 'list_tasks',
+    description: "This session's task list: each task's status and assignee, and for a blocked task, which of the tasks it waits for aren't done yet.",
+    inputSchema: { type: 'object', properties: {} },
+  },
 ] as const
 
 /** Whether a CLI's tool name is the app's `tool`: Claude Code names it `mcp__husshuss__<tool>`, Codex `husshuss.<tool>`. */
