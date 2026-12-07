@@ -18,7 +18,7 @@ A Mac app (Electron, React and TypeScript) for running Claude Code and Codex age
 | Process host | Each agent runs in its own window on a dedicated tmux server (`tmux -L <app-name>`, own config via `-f`). Agents keep running when the app quits. |
 | Background helper | `agentd` (the final name follows the app name) owns tmux, the store, the worktrees and the control socket. The app window is only a client, so agents keep full function while it's closed. |
 | Main agent | Coordinator only. Read-only, never edits files. Keeps the task list. |
-| Hierarchy | Any agent can start sub-agents. Max depth 3, max 8 running at once. You can message any sub-agent directly. |
+| Hierarchy | Any agent can start sub-agents. Max depth 3 below the main agent, and max 8 sub-agents working at once across the app (mid-turn, or not yet through their first turn). You can message any sub-agent directly. |
 | Worktrees | Every writing agent gets its own worktree and branch. A session branch collects merged work. Your checkout doesn't change until you merge the session branch. |
 | Merging | The parent reviews the report and diff, then merges. An optional review setting makes merges wait for you. |
 | Requests | Permission, multiple-choice, free-text and plan cards. Pinned above the composer, collected in the Needs you inbox, and sent as notifications. They come straight to you, never time out, and are never answered automatically. |
@@ -217,7 +217,7 @@ The store is the source of truth. tmux holds only running processes, so everythi
 
 **Start a session.** Pick a project. agentd creates the session branch from your current branch, plus a worktree for it. It starts the main agent read-only in that worktree, in tmux window `main`.
 
-**Spawn a sub-agent.** The main agent calls `spawn_agent(task, agent_type, writes)`. ControlServer checks the token, the depth limit (3) and the concurrency limit (8). If `writes` is set, WorktreeManager creates a branch and worktree from the last commit on the parent's branch, and runs the setup script. Nothing is committed for it: the parent commits what the worker needs first, and the spawn result says if uncommitted changes were left out. The adapter then launches the agent in a new tmux window, and a task row links the agent to the task.
+**Spawn a sub-agent.** The main agent calls `spawn_agent(task, agent_type, writes)`. ControlServer checks the token, the depth limit (an agent 3 levels below the main agent starts none) and the concurrency limit (8 sub-agents working at once across the app; finished ones waiting to be merged don't count, and a launch held with `after` is checked when it's asked for, not when it starts). If `writes` is set, WorktreeManager creates a branch and worktree from the last commit on the parent's branch, and runs the setup script. Nothing is committed for it: the parent commits what the worker needs first, and the spawn result says if uncommitted changes were left out. The adapter then launches the agent in a new tmux window, and a task row links the agent to the task.
 
 **Question or permission.** The adapter emits `.request`. The Orchestrator stores it, marks the agent as waiting, pins a card in that agent's chat, raises the Needs you count and sends a notification. Your answer goes through `respond`, and the card stays in the chat in its answered state.
 

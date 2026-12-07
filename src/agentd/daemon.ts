@@ -132,6 +132,12 @@ const STATUS_MEANING: Record<AgentStatus, string> = {
 
 const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '')
 const depth = (agent: Agent): number => (agent.parent ? depth(agent.parent) + 1 : 0)
+/** How far below the main agent a sub-agent may be (T35): one at this depth starts none. */
+const MAX_DEPTH = 3
+/** How many sub-agents may work at once across the app (T35). */
+const MAX_WORKING = 8
+/** A sub-agent mid-turn, or not yet through its first: what MAX_WORKING counts. Main agents are yours, so they don't count. */
+const working = (agent: Agent) => !!agent.parent && isRunning(agent) && (agent.info.status !== 'idle' || agent.lastResult === undefined)
 
 const MESSAGE_EVENTS = new Set(['messageStarted', 'textDelta', 'messageFinished'])
 
@@ -437,6 +443,10 @@ export class Agentd {
         if (writing)
           throw new Error(`${writing.info.name} is writing in ${folder}. This folder has no git branches to keep writers apart, so only one works there at a time: wait for it with wait_for_agent, then start the next.`)
         if (caller.stopping) throw new Error('You are being stopped, so you can start no sub-agents.')
+        if (depth(caller) >= MAX_DEPTH)
+          throw new Error(`You are ${MAX_DEPTH} levels below the main agent, the deepest HussHuss allows, so you can't start sub-agents. Do the work yourself, or say in your result what's left.`)
+        if ([...this.agents.values()].filter(working).length >= MAX_WORKING)
+          throw new Error(`${MAX_WORKING} sub-agents are already working, the most HussHuss runs at once. Wait for one of yours with wait_for_agent, merge or stop ones you're done with, then start this one.`)
         const taskID = text(args.task_id)
         const todo = taskID ? this.store.tasks(caller.info.id).find((t) => t.id === taskID) : undefined
         if (taskID && !todo) throw new Error(`no task ${taskID} in this session's list`)

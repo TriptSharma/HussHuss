@@ -698,6 +698,34 @@ describe('Agentd', () => {
       await done()
     })
 
+    it('stops at depth 3, and at 8 sub-agents working at once (T35)', async () => {
+      const { store, client, control, ids, spawn, done } = await setup()
+      // lead → one → two → three: the third level starts no one.
+      await spawn('lead', 'one', false)
+      await spawn('one', 'two', false)
+      await spawn('two', 'three', false)
+      expect((await control('three', 'spawn_agent', { task: 'reply ok' })).text).toBe(
+        "You are 3 levels below the main agent, the deepest HussHuss allows, so you can't start sub-agents. Do the work yourself, or say in your result what's left.",
+      )
+
+      // Eight asking a question are working; those that have finished their turn aren't.
+      const askers: string[] = []
+      for (let i = 0; i < 8; i++) {
+        const started = await control('lead', 'spawn_agent', { task: 'question', name: `q${i}`, writes: false })
+        askers.push(/agent_id ([\w-]+)/.exec(started.text)![1]!)
+      }
+      const full = await control('lead', 'spawn_agent', { task: 'reply ok', writes: false })
+      expect(full.text).toBe("8 sub-agents are already working, the most HussHuss runs at once. Wait for one of yours with wait_for_agent, merge or stop ones you're done with, then start this one.")
+      // One answered and finished frees a place.
+      const asked = () => store.entries(askers[0]!).flatMap((e) => (e.event.type === 'request' ? [e.event.request.id] : []))[0]
+      await waitUntil('question', () => !!asked())
+      await client.call({ type: 'respond', agent: askers[0]!, request: asked()!, answer: { type: 'answers', answers: ['red'] } })
+      expect((await control('lead', 'wait_for_agent', { agent_id: askers[0] })).text).toContain('red')
+      expect((await control('lead', 'spawn_agent', { task: 'reply ok', writes: false })).text).toMatch(/^Started sub-agent/)
+      expect(ids.size).toBe(3)
+      await done()
+    })
+
     it("refuses a report whose branch conflicts with its parent's (T56)", async () => {
       const { lead, spawn, commit, submit, merge, done } = await setup()
       const session = lead.sessionBranch!

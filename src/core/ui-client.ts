@@ -29,7 +29,15 @@ export class UiClient {
     },
   ) {
     createInterface({ input: socket })
-      .on('line', (line) => this.receive(JSON.parse(line) as UiPush))
+      .on('line', (line) => {
+        let push: UiPush
+        try {
+          push = JSON.parse(line) as UiPush
+        } catch {
+          return // a line cut off when agentd went away mid-write: 'close' follows
+        }
+        this.receive(push)
+      })
       .on('error', () => undefined) // readline repeats the socket's errors, and throws if nobody listens
     socket.on('error', () => undefined) // 'close' follows
     socket.on('close', () => {

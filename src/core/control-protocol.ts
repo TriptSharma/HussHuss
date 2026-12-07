@@ -24,7 +24,8 @@ export const TOOLS = [
     name: 'spawn_agent',
     description:
       'Start a sub-agent on a task, in its own terminal window, running at the same time as you. Returns its agent id at once. ' +
-      'Its result comes back when it finishes: from wait_for_agent, or as a message to you if you are not waiting.',
+      'Its result comes back when it finishes: from wait_for_agent, or as a message to you if you are not waiting. ' +
+      'Limits: sub-agents go at most 3 levels below the main agent, and at most 8 work at once across the app.',
     inputSchema: {
       type: 'object',
       properties: {
