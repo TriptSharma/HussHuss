@@ -3,7 +3,7 @@ import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { tempDir } from '../test/helpers'
-import { GitError, WorktreeManager, branchSlug, git, runSetup } from './worktrees'
+import { GitError, WorktreeManager, branchSlug, git, runSetup, snapshot } from './worktrees'
 
 const cleanups: (() => Promise<void>)[] = []
 afterEach(async () => {
@@ -59,6 +59,33 @@ describe('WorktreeManager', () => {
     expect(await readFile(join(tree.path, 'a.txt'), 'utf8')).toBe('one\n')
     expect(existsSync(join(tree.path, 'new'))).toBe(false)
     expect(await git(tree.path, ['branch', '--show-current'])).toBe(tree.branch)
+  })
+
+  it('snapshots every file in a folder without touching it, and starts a worktree from the snapshot', async () => {
+    const { repo, worktrees } = await fixture()
+    const keep = 'refs/husshuss/snapshots/test'
+    const clean = await snapshot(repo, keep)
+    expect(clean.files).toBe(clean.head) // nothing uncommitted: no snapshot commit
+    await writeFile(join(repo, 'a.txt'), 'changed\n')
+    await writeFile(join(repo, 'new.txt'), 'new\n')
+    await writeFile(join(repo, 'b.txt'), 'b\n')
+    await git(repo, ['add', 'b.txt'])
+    await git(repo, ['commit', '-qm', 'b'])
+    await rm(join(repo, 'b.txt'))
+    const status = await git(repo, ['status', '--porcelain'])
+    const at = await snapshot(repo, keep)
+    expect(await git(repo, ['status', '--porcelain'])).toBe(status) // the folder and its index are as they were
+    expect(await git(repo, ['rev-parse', keep])).toBe(at.files)
+    await writeFile(join(repo, 'a.txt'), 'later\n')
+    const tree = await worktrees.create(repo, 'fork', ID, at)
+    expect(await git(tree.path, ['rev-parse', 'HEAD'])).toBe(at.head)
+    expect(await readFile(join(tree.path, 'a.txt'), 'utf8')).toBe('changed\n')
+    expect(await readFile(join(tree.path, 'new.txt'), 'utf8')).toBe('new\n')
+    expect(existsSync(join(tree.path, 'b.txt'))).toBe(false)
+    expect(await git(tree.path, ['status', '--porcelain'])).toBe(status)
+    // The next snapshot keeps this one from git's garbage collection.
+    await writeFile(join(repo, 'a.txt'), 'last\n')
+    expect(await git(repo, ['merge-base', '--is-ancestor', at.files, (await snapshot(repo, keep)).files]).then(() => true)).toBe(true)
   })
 
   it('counts nothing uncommitted when the parent has committed everything', async () => {

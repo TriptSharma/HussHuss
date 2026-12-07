@@ -1,10 +1,11 @@
 import { execFile, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir } from 'node:fs/promises'
+import { copyFile, mkdir } from 'node:fs/promises'
 import { userInfo } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
 import { APP_NAME } from '../core/identity'
 import { cleanEnvironment } from '../core/tmux/tmux'
+import type { Snapshot } from './store'
 
 // Git worktrees for agents that change files (DESIGN.md §6): each gets its own branch, named
 // `husshuss/<agent-name>-<short-id>`, in a worktree under agentd's folder rather than in the repo.
@@ -37,10 +38,32 @@ export class GitError extends Error {
 }
 
 /** Runs git in `cwd` with agentd's clean environment and resolves with its trimmed stdout. */
-export function git(cwd: string, args: string[]): Promise<string> {
+export function git(cwd: string, args: string[], env: Record<string, string> = {}): Promise<string> {
   return new Promise((resolve, reject) =>
-    execFile('git', args, { cwd, env: cleanEnvironment() }, (error, stdout, stderr) => (error ? reject(new GitError(args, stderr || error.message)) : resolve(stdout.trim()))),
+    execFile('git', args, { cwd, env: { ...cleanEnvironment(), ...env } }, (error, stdout, stderr) => (error ? reject(new GitError(args, stderr || error.message)) : resolve(stdout.trim()))),
   )
+}
+
+/** Who git records for agentd's own commits, so they don't depend on your git config. */
+const AGENTD_AUTHOR = { GIT_AUTHOR_NAME: APP_NAME, GIT_AUTHOR_EMAIL: 'agentd@localhost', GIT_COMMITTER_NAME: APP_NAME, GIT_COMMITTER_EMAIL: 'agentd@localhost' }
+
+/**
+ * Every file in the worktree at `path` as it is now, untracked ones too (not ignored ones), without
+ * changing anything there: `files` is a commit of them on top of `head`, or `head` itself when nothing is
+ * uncommitted. `keep` names a ref, one per agent, that keeps its snapshots from git's garbage collection.
+ */
+export async function snapshot(path: string, keep: string): Promise<Snapshot> {
+  const gitDir = await git(path, ['rev-parse', '--absolute-git-dir'])
+  const index = { GIT_INDEX_FILE: join(gitDir, `${keep.replaceAll('/', '-')}.index`) }
+  await copyFile(join(gitDir, 'index'), index.GIT_INDEX_FILE).catch(() => undefined) // git's own index: only changed files get hashed again
+  await git(path, ['add', '--all'], index)
+  const tree = await git(path, ['write-tree'], index)
+  const head = await git(path, ['rev-parse', 'HEAD'])
+  if (tree === (await git(path, ['rev-parse', 'HEAD^{tree}']))) return { head, files: head }
+  const previous = await git(path, ['rev-parse', '--verify', '--quiet', keep]).catch(() => '')
+  const files = await git(path, ['commit-tree', tree, '-p', head, ...(previous ? ['-p', previous] : []), '-m', `${APP_NAME}: files at a message`], AGENTD_AUTHOR)
+  await git(path, ['update-ref', keep, files])
+  return { head, files }
 }
 
 /** A name git accepts as one branch-name component: lowercase letters, digits, `.`, `_` and `-`. */
@@ -66,10 +89,10 @@ export class WorktreeManager {
    * committed for it, so what the parent hasn't committed stays out of the branch: `uncommitted`
    * counts those files, and `startsFrom` names the commit (short hash and subject).
    */
-  async create(from: string, agentName: string, agentID: string): Promise<Worktree & { startsFrom: string; uncommitted: number }> {
+  async create(from: string, agentName: string, agentID: string, at?: Snapshot): Promise<Worktree & { startsFrom: string; uncommitted: number }> {
     const repo = await mainCheckout(from)
     if (!(await hasCommit(from))) throw new GitError(['worktree', 'add'], `${from} has no commits yet, so there is nothing to start a branch from: commit first`)
-    const worktree = await this.serial(repo, () => this.add(repo, from, agentName, agentID))
+    const worktree = await this.serial(repo, () => this.add(repo, from, agentName, agentID, at))
     const startsFrom = await git(from, ['log', '-1', '--format=%h %s', worktree.base])
     const status = await git(from, ['status', '--porcelain', '--untracked-files=all'])
     return { ...worktree, startsFrom, uncommitted: status ? status.split('\n').length : 0 }
@@ -80,11 +103,11 @@ export class WorktreeManager {
    * the commit checked out there. Nothing is committed in `folder`, since that's your own checkout.
    * Undefined when the folder isn't in a git repository with at least one commit.
    */
-  async startSession(folder: string, agentID: string): Promise<SessionBranch | undefined> {
+  async startSession(folder: string, agentID: string, at?: Snapshot): Promise<SessionBranch | undefined> {
     if (!(await hasCommit(folder))) return undefined // also outside git
     const baseBranch = await git(folder, ['symbolic-ref', '--short', '-q', 'HEAD']).catch(() => 'HEAD') // detached
     const repo = await mainCheckout(folder)
-    const worktree = await this.serial(repo, () => this.add(repo, folder, 'session', agentID))
+    const worktree = await this.serial(repo, () => this.add(repo, folder, 'session', agentID, at))
     return { ...worktree, baseBranch }
   }
 
@@ -142,15 +165,16 @@ export class WorktreeManager {
     })
   }
 
-  /** A new branch and worktree from `from`'s HEAD. */
-  private async add(repo: string, from: string, name: string, agentID: string): Promise<Worktree> {
+  /** A new branch and worktree from `from`'s HEAD, or from a snapshot `at`: its commit, with its uncommitted files as they were. */
+  private async add(repo: string, from: string, name: string, agentID: string, at?: Snapshot): Promise<Worktree> {
     const prefix = await git(from, ['rev-parse', '--show-prefix'])
-    const base = await git(from, ['rev-parse', 'HEAD'])
+    const base = at?.head ?? (await git(from, ['rev-parse', 'HEAD']))
     const leaf = `${branchSlug(name)}-${agentID.replaceAll('-', '').slice(0, 8)}`
     const branch = `${APP_NAME.toLowerCase()}/${leaf}`
     const path = join(this.root, basename(repo), leaf)
     await mkdir(join(this.root, basename(repo)), { recursive: true })
     await git(repo, ['worktree', 'add', '-b', branch, path, base])
+    if (at && at.files !== at.head) await git(path, ['restore', `--source=${at.files}`, '--worktree', '--', ':/']) // uncommitted, as they were
     const directory = resolve(path, prefix) // resolve drops git's trailing slash
     await mkdir(directory, { recursive: true }) // missing when nothing in it is committed
     return { repo, path, branch, base, directory }

@@ -95,7 +95,8 @@ export type UiCall =
    * Starts a new chat holding the agent's conversation up to and including its message `message`, then sends it
    * `text` if given: an edited message of yours (T31). Without `message` the new chat starts empty, for editing your first message. Resolves with its AgentInfo.
    */
-  | { type: 'fork'; agent: string; message?: string; text?: string }
+  /** `worktree`: for a chat with its own branch, share it ('same', files as they are now) or get a new one ('new', the default, files as they were at `message`). */
+  | { type: 'fork'; agent: string; message?: string; text?: string; worktree?: 'same' | 'new' }
   /** Merges a main agent's session branch into what is checked out in its project folder. Resolves with what happened, as a sentence. */
   | { type: 'mergeSession'; agent: string }
   /** The settings of the agent's project. Resolves with its `ProjectSettings`. */

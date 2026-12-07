@@ -24,8 +24,8 @@ import { APP_NAME } from '../core/identity'
 import { PaneView } from '../core/tmux/pane-view'
 import { TmuxServer } from '../core/tmux/server'
 import type { AgentInfo, DiscardInfo, Entry, ProjectSettings, TaskStatus, UiPush, UiRequest } from '../core/ui-protocol'
-import { type MergeStatus, type NewAgent, type PendingMerge, type Report, type SessionBranchRow, type Store, type StoredAgent, TASK_STATUSES, type Task, type WorktreeRow } from './store'
-import { type Worktree, type WorktreeManager, git, mainCheckout, runSetup } from './worktrees'
+import { type MergeStatus, type NewAgent, type PendingMerge, type Report, type SessionBranchRow, type Snapshot, type Store, type StoredAgent, TASK_STATUSES, type Task, type WorktreeRow } from './store'
+import { type Worktree, type WorktreeManager, git, mainCheckout, runSetup, snapshot } from './worktrees'
 
 interface Agent {
   info: AgentInfo
@@ -65,6 +65,8 @@ interface Agent {
   replyTo?: Agent
   /** stop_agent is stopping it: it can't start sub-agents meanwhile. */
   stopping?: boolean
+  /** The latest snapshot of the files in its folder, taken when a turn starts and after each tool call. */
+  files?: Promise<Snapshot | undefined>
 }
 
 /** A spawn_agent call held until the writers it names are merged into its caller's branch (T55). */
@@ -143,6 +145,11 @@ function cut(entries: Entry[], message: string): Entry[] {
 }
 
 /** The branch an agent owns, which merge_agent merges into: a main agent's session branch, or a writer's own. A reader owns none. */
+/** The folder whose files an agent's messages are snapshotted from: its session worktree, or its own while it has one. */
+const snapshotted = (agent: Agent): string | undefined => agent.sessionBranch?.worktree ?? (agent.info.removed ? undefined : agent.worktree?.path)
+/** The ref that keeps an agent's snapshots. */
+const snapshotRef = (id: string) => `refs/${APP_NAME.toLowerCase()}/snapshots/${id}`
+
 const ownBranch = (agent: Agent): { branch: string; path: string } | undefined =>
   agent.sessionBranch ? { branch: agent.sessionBranch.branch, path: agent.sessionBranch.worktree } : agent.readOnly ? undefined : agent.worktree
 
@@ -640,7 +647,7 @@ export class Agentd {
       }
     }
     if (commit) {
-      const working = [...this.agents.values()].filter((a) => a.parent === caller && a !== child && a.worktree && !a.info.removed && isRunning(a) && !this.store.report(a.info.id))
+      const working = [...this.agents.values()].filter((a) => a.parent === caller && a !== child && !a.info.forkedFrom && a.worktree && !a.info.removed && isRunning(a) && !this.store.report(a.info.id))
       const behind: Agent[] = []
       for (const a of working) if (!(await git(a.worktree!.path, ['merge-base', '--is-ancestor', commit, 'HEAD']).then(() => true, () => false))) behind.push(a)
       if (behind.length)
@@ -808,7 +815,7 @@ export class Agentd {
       case 'resume':
         return this.resume(this.agent(request.agent))
       case 'fork':
-        return this.fork(this.agent(request.agent), request.message, request.text)
+        return this.fork(this.agent(request.agent), request.message, request.text, request.worktree)
       case 'mergeSession': {
         const { project, sessionBranch, info } = this.agent(request.agent)
         if (!project || !sessionBranch || !this.worktrees) throw new AgentError('notSupported', `${info.name} has no session branch`)
@@ -938,7 +945,7 @@ export class Agentd {
    * gets a branch of its own, from the original's last commit, or from its parent's folder once the
    * original's branch is gone. A reader shares its folder, as before.
    */
-  private async fork(original: Agent, message?: string, text?: string): Promise<AgentInfo> {
+  private async fork(original: Agent, message?: string, text?: string, place: 'same' | 'new' = 'new'): Promise<AgentInfo> {
     const { kind, name: from } = original.info
     const adapter = this.adapters[kind]
     if (!adapter) throw new AgentError('launchFailed', `${kind} is not available`)
@@ -952,15 +959,19 @@ export class Agentd {
     let { sessionBranch } = original
     let own: (Worktree & { startsFrom: string; uncommitted: number }) | undefined
     let tree: Worktree | undefined
-    if (this.worktrees && sessionBranch) {
-      const branch = await this.worktrees.startSession(sessionBranch.worktree, id)
+    const at = message === undefined ? undefined : await this.filesAt(original, message)
+    if (place === 'same') {
+      // Shares the original's branch and folder, files as they are now.
+      if (original.worktree && original.info.removed) throw new AgentError('notSupported', `${from}'s branch was merged or discarded, so there's no worktree to share. Fork it into a new worktree.`)
+    } else if (this.worktrees && sessionBranch) {
+      const branch = await this.worktrees.startSession(sessionBranch.worktree, id, at)
       tree = branch
       if (branch) sessionBranch = { base: sessionBranch.base, branch: branch.branch, worktree: branch.path }
     } else if (this.worktrees && original.worktree && parent) {
-      tree = own = await this.worktrees.create(original.info.removed ? parent.info.workingDirectory : original.info.workingDirectory, name, id)
+      tree = own = await this.worktrees.create(original.info.removed ? parent.info.workingDirectory : original.info.workingDirectory, name, id, at)
     }
     const workingDirectory = tree?.directory ?? original.info.workingDirectory
-    const worktree = own && { branch: own.branch, path: own.path }
+    const worktree = place === 'same' ? original.worktree : own && { branch: own.branch, path: own.path }
     const config = { agentID: id, name, workingDirectory, readOnly, instructions: instructionsFor(readOnly, parent, worktree), agentToken: token, history: entries.map(({ event }) => event) }
     const session = await this.startIn(tree, tree ? this.projectOf(original) : '', () =>
       message === undefined ? adapter.launch(config) : adapter.fork(original.session.ref, message, config),
@@ -969,6 +980,22 @@ export class Agentd {
     const info = await this.register(row, session, adapter, parent, own && { commit: own.startsFrom, uncommitted: own.uncommitted })
     if (text?.trim()) await session.send({ text, author: 'user' })
     return info
+  }
+
+  /** The files in the original's folder when `message` finished, if they were snapshotted and git still has them. */
+  private async filesAt(original: Agent, message: string): Promise<Snapshot | undefined> {
+    const at = this.store.snapshot(original.info.id, message)
+    if (!at || !this.worktrees) return undefined
+    const has = (sha: string) => git(this.projectOf(original), ['cat-file', '-e', `${sha}^{commit}`]).then(() => true, () => false)
+    if (await has(at.files)) return at
+    return (await has(at.head)) ? { head: at.head, files: at.head } : undefined // its uncommitted files went with its branch
+  }
+
+  /** Snapshots the files in the agent's folder, after any snapshot still being taken. */
+  private snapshot(agent: Agent): Promise<Snapshot | undefined> {
+    const folder = snapshotted(agent)
+    const take = () => (folder && existsSync(folder) ? snapshot(folder, snapshotRef(agent.info.id)) : undefined)
+    return (agent.files = (agent.files ?? Promise.resolve(undefined)).then(take).catch(() => undefined))
   }
 
   /** Records a new agent and follows its session. */
@@ -1030,15 +1057,32 @@ export class Agentd {
    */
   private async removeMerged(child: Agent, own: { branch: string; path: string }): Promise<string> {
     const { name } = child.info
-    if (isRunning(child)) await child.session.stop().catch(() => undefined)
+    const all = [child, ...this.sharers(child)]
+    for (const agent of all) if (isRunning(agent)) await agent.session.stop().catch(() => undefined)
+    const shared = all.length > 1 ? ` ${this.names(all.slice(1).map((a) => a.info.id))} shared its worktree, so stopped too.` : ''
+    const repo = await mainCheckout(own.path)
     try {
-      await this.worktrees!.remove({ repo: await mainCheckout(own.path), ...child.worktree! }, { into: own.branch })
+      await this.worktrees!.remove({ repo, ...child.worktree! }, { into: own.branch })
     } catch {
-      return ` ${name}'s work is done, so it was stopped. Its folder was kept because it holds files git doesn't track, until the user discards it.`
+      return ` ${name}'s work is done, so it was stopped. Its folder was kept because it holds files git doesn't track, until the user discards it.${shared}`
     }
-    Object.assign(child.info, { branch: undefined, removed: true })
+    await this.dropWorktree(repo, all)
+    return ` ${name}'s work is done, so it was stopped, and its branch and folder were removed.${shared}`
+  }
+
+  /** Other agents on the same branch and folder: forks into the same worktree. */
+  private sharers(agent: Agent): Agent[] {
+    const path = agent.worktree?.path
+    return path ? [...this.agents.values()].filter((a) => a !== agent && a.worktree?.path === path && !a.info.removed) : []
+  }
+
+  /** The agents' branch and folder are gone: so are the snapshots of their files. */
+  private async dropWorktree(repo: string, agents: Agent[]): Promise<void> {
+    for (const agent of agents) {
+      Object.assign(agent.info, { branch: undefined, removed: true })
+      await git(repo, ['update-ref', '-d', snapshotRef(agent.info.id)]).catch(() => undefined) // none taken
+    }
     this.broadcastAgents()
-    return ` ${name}'s work is done, so it was stopped, and its branch and folder were removed.`
   }
 
   /** The agent's branch and worktree, to discard. */
@@ -1055,20 +1099,25 @@ export class Agentd {
   /** Discards the agent's branch at the user's word (T29): it stops, and its worktree and branch go, whatever they hold. Its parent is told. */
   private async discard(agent: Agent): Promise<string> {
     const tree = await this.discardable(agent)
-    const { name } = agent.info
-    if (isRunning(agent)) await agent.session.stop().catch(() => undefined)
+    const all = [agent, ...this.sharers(agent)]
+    for (const one of all) if (isRunning(one)) await one.session.stop().catch(() => undefined)
     await this.worktrees!.remove(tree, { discard: true })
-    const pending = agent.info.pendingMerge
-    if (pending) {
-      this.store.setMerge(pending.id, { status: 'rejected', feedback: 'Discarded by the user' })
-      this.reviews.delete(pending.id)
+    for (const one of all) {
+      const { name } = one.info
+      const pending = one.info.pendingMerge
+      if (pending) {
+        this.store.setMerge(pending.id, { status: 'rejected', feedback: 'Discarded by the user' })
+        this.reviews.delete(pending.id)
+      }
+      one.info.pendingMerge = undefined
+      this.settleTasks(one, 'failed')
+      this.failHolds(one, `the user discarded ${name}'s branch`)
+      // A fork is yours: its parent didn't start it, so isn't told.
+      if (one.parent && !one.info.forkedFrom) this.tell(one.parent, `discard:${one.info.id}`, `The user discarded ${name}'s branch, ${tree.branch}: its work is gone and it has ended. Don't wait for it or merge it.`)
     }
-    Object.assign(agent.info, { branch: undefined, removed: true, pendingMerge: undefined })
-    this.settleTasks(agent, 'failed')
-    this.failHolds(agent, `the user discarded ${name}'s branch`)
-    this.broadcastAgents()
-    if (agent.parent) this.tell(agent.parent, `discard:${agent.info.id}`, `The user discarded ${name}'s branch, ${tree.branch}: its work is gone and it has ended. Don't wait for it or merge it.`)
-    return `Discarded ${name}'s branch ${tree.branch} and its folder.`
+    await this.dropWorktree(tree.repo, all)
+    const shared = all.length > 1 ? `, which ${this.names(all.slice(1).map((a) => a.info.id))} shared too` : ''
+    return `Discarded ${agent.info.name}'s branch ${tree.branch} and its folder${shared}.`
   }
 
   /** What merging an agent needs: its own branch, no turn running, a report, and no uncommitted changes to tracked files. Returns the report. */
@@ -1077,6 +1126,8 @@ export class Agentd {
     if (!child.worktree) throw new Error(`${name} has no branch to merge: ${child.readOnly ? 'it is read-only' : 'it works in your folder'}`)
     if (child.info.removed) throw new Error(`${name}'s branch was already merged or discarded, and its folder removed.`)
     if (['running', 'waitingInput', 'waitingPermission'].includes(child.info.status)) throw new Error(`${name} is still working: wait for it first`)
+    const busy = this.sharers(child).find((a) => ['running', 'waitingInput', 'waitingPermission'].includes(a.info.status))
+    if (busy) throw new Error(`${busy.info.name} is still working on ${name}'s branch, in the same folder: wait until it finishes`)
     const report = this.store.report(child.info.id)
     if (!report) throw new Error(`${name} has no completion report, so its branch can't be merged. Ask it to commit its work and call submit_work.`)
     // Changes to tracked files block the merge. Untracked files, often build output like __pycache__/, don't: runMerge names them.
@@ -1205,6 +1256,10 @@ export class Agentd {
       agent.answers.delete(event.id)
     }
     this.store.append(agent.info.id, entry)
+    if (this.worktrees && snapshotted(agent)) {
+      if (event.type === 'turnStarted' || event.type === 'toolCallFinished') void this.snapshot(agent)
+      if (event.type === 'messageFinished') void (agent.files ?? this.snapshot(agent)).then((at) => at && this.store.addSnapshot(agent.info.id, event.id, at)).catch(() => undefined) // the store closed meanwhile
+    }
     this.trackResult(agent, event)
     for (const watcher of agent.watchers) watcher.send({ type: 'entry', agent: agent.info.id, entry })
     if (agent.info.status !== entry.status) {
@@ -1261,7 +1316,8 @@ export class Agentd {
 
   private deliver(agent: Agent, result: string): void {
     agent.lastResult = result
-    const to = agent.replyTo ?? agent.parent
+    // A fork is yours: the original's parent didn't start it, so hears from it only when it sent it a message.
+    const to = agent.replyTo ?? (agent.info.forkedFrom ? undefined : agent.parent)
     agent.replyTo = undefined
     if (agent.waiters.size > 0) {
       for (const waiter of agent.waiters) waiter(result)

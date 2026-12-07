@@ -382,8 +382,13 @@ describe('Agentd', () => {
         const id = /agent_id ([\w-]+)/.exec(started.text)![1]!
         ids.set(name, id)
         await control(who, 'wait_for_agent', { agent_id: id })
+        if (writes) await snapshotted(id)
         return join(base, 'trees', 'repo', `${name}-${id.replaceAll('-', '').slice(0, 8)}`)
       }
+      /** Its finished messages, oldest first. */
+      const messages = (agent: string) => store.entries(agent).flatMap((e) => (e.event.type === 'messageFinished' ? [e.event.id] : []))
+      /** Waits until the files at each of its messages are recorded: tests change them right after a turn. */
+      const snapshotted = (agent: string) => waitUntil('snapshots', () => messages(agent).every((m) => store.snapshot(agent, m)))
       const commit = async (folder: string, text: string, message: string) => {
         await writeFile(join(folder, 'calc.py'), text)
         await git(folder, ['commit', '-q', '-am', message])
@@ -397,7 +402,7 @@ describe('Agentd', () => {
         store.close()
         await dir.remove()
       }
-      return { base, repo, lead, store, worktrees, client, listed: () => agents, control, ids, spawn, commit, submit, merge, done, gates, starting }
+      return { base, repo, lead, store, worktrees, client, listed: () => agents, control, ids, spawn, commit, submit, merge, done, gates, starting, messages, snapshotted }
     }
 
     it("merges a writer into the session branch with its report, and sends a conflict back to the writer", async () => {
@@ -805,20 +810,35 @@ describe('Agentd', () => {
       await done()
     })
 
-    it('gives a forked main agent its own session branch, and a forked writer its own branch (T32)', async () => {
-      const { lead, store, client, listed, ids, spawn, commit, submit, merge, control, done } = await setup()
-      const firstMessage = (agent: string) => (store.entries(agent).find((e) => e.event.type === 'messageStarted')!.event as { id: string }).id
+    it('gives a forked main agent its own session branch, and a forked writer its own branch, with the files at the message (T32)', async () => {
+      const { base, lead, store, client, listed, ids, spawn, commit, submit, merge, control, done, messages, snapshotted } = await setup()
+      const firstMessage = (agent: string) => messages(agent)[0]!
       const head = (folder: string) => git(folder, ['rev-parse', 'HEAD'])
+      const first = await head(lead.workingDirectory)
 
-      // A writer with one commit and one uncommitted change; the fork starts from its last commit.
+      // A writer's first message, then a commit and an uncommitted file before its second, then a change after it.
       const writer = await spawn('lead', 'writer')
+      const writerID = ids.get('writer')!
       await commit(writer, 'def add(a, b):\n    return a + b\n\ndef mul(a, b):\n    return a * b\n', 'Add mul')
       await writeFile(join(writer, 'draft.txt'), 'not committed')
-      const forked = (await client.call({ type: 'fork', agent: ids.get('writer')!, message: firstMessage(ids.get('writer')!) })) as AgentInfo
-      expect(forked).toMatchObject({ name: 'writer (fork)', parent: lead.id, forkedFrom: ids.get('writer'), branch: expect.stringMatching(/^husshuss\/writer-fork-/) })
+      await control('lead', 'send_to_agent', { agent_id: writerID, message: 'reply again' })
+      await control('lead', 'wait_for_agent', { agent_id: writerID })
+      await snapshotted(writerID)
+      await writeFile(join(writer, 'calc.py'), 'later\n')
+
+      // Forked at its first message: the commit it started from, and nothing that came after.
+      const early = (await client.call({ type: 'fork', agent: writerID, message: firstMessage(writerID) })) as AgentInfo
+      expect(await head(early.workingDirectory)).toBe(first)
+      expect(existsSync(join(early.workingDirectory, 'draft.txt'))).toBe(false)
+      expect(await readFile(join(early.workingDirectory, 'calc.py'), 'utf8')).not.toContain('mul')
+      // Forked at its second: its commit, with the file it hadn't committed then, still uncommitted.
+      const forked = (await client.call({ type: 'fork', agent: writerID, message: messages(writerID).at(-1) })) as AgentInfo
+      expect(forked).toMatchObject({ name: 'writer (fork)', parent: lead.id, forkedFrom: writerID, branch: expect.stringMatching(/^husshuss\/writer-fork-/) })
       expect(forked.workingDirectory).not.toBe(writer)
-      expect(await head(forked.workingDirectory)).toBe(await head(writer))
-      expect(existsSync(join(forked.workingDirectory, 'draft.txt'))).toBe(false)
+      expect(await git(forked.workingDirectory, ['log', '-1', '--format=%s'])).toBe('Add mul')
+      expect(await git(forked.workingDirectory, ['status', '--porcelain'])).toBe('?? draft.txt')
+      expect(await readFile(join(forked.workingDirectory, 'calc.py'), 'utf8')).toContain('a * b')
+      await git(writer, ['checkout', 'calc.py'])
       // Its parent merges it like any writer of its own, and the original is untouched.
       ids.set('writer (fork)', forked.id)
       await commit(forked.workingDirectory, 'def add(a, b):\n    return a + b\n\ndef mul(a, b):\n    return b * a\n', 'Swap')
@@ -827,10 +847,11 @@ describe('Agentd', () => {
       expect(await readFile(join(lead.workingDirectory, 'calc.py'), 'utf8')).toContain('b * a')
       expect(await readFile(join(writer, 'calc.py'), 'utf8')).toContain('a * b')
 
-      // A forked main agent gets its own session branch, from the original's, with what was merged into it.
+      // A forked main agent gets its own session branch, from the original's as it was at the message: here, with what was merged into it.
       await client.call({ type: 'send', agent: lead.id, text: 'reply hi' })
       await waitUntil('lead reply', () => store.entries(lead.id).some((e) => e.event.type === 'turnFinished'))
-      const leadFork = (await client.call({ type: 'fork', agent: lead.id, message: firstMessage(lead.id) })) as AgentInfo
+      await snapshotted(lead.id)
+      const leadFork = (await client.call({ type: 'fork', agent: lead.id, message: messages(lead.id).at(-1) })) as AgentInfo
       expect(leadFork).toMatchObject({ forkedFrom: lead.id, sessionBranch: expect.stringMatching(/^husshuss\/session-/) })
       expect(leadFork.parent).toBeUndefined()
       expect(leadFork.sessionBranch).not.toBe(lead.sessionBranch)
@@ -855,14 +876,53 @@ describe('Agentd', () => {
       await submit('writer')
       await merge('lead', 'writer')
       expect(existsSync(writer)).toBe(false)
-      const late = (await client.call({ type: 'fork', agent: ids.get('writer')!, message: firstMessage(ids.get('writer')!) })) as AgentInfo
+      // Its files at the message are still in git: the commit it started from.
+      const merged = (await client.call({ type: 'fork', agent: writerID, message: firstMessage(writerID) })) as AgentInfo
+      expect(await head(merged.workingDirectory)).toBe(first)
+      // Without them (a message from before snapshots), a writer whose branch is gone forks from its parent's folder.
+      const db = new DatabaseSync(join(base, 'husshuss.db'))
+      db.prepare('DELETE FROM snapshot WHERE agent_id = ?').run(writerID)
+      db.close()
+      const late = (await client.call({ type: 'fork', agent: writerID, message: firstMessage(writerID) })) as AgentInfo
       expect(await head(late.workingDirectory)).toBe(await head(lead.workingDirectory))
       // Lineage comes back from the store.
       expect(store.agents().filter((a) => a.forkedFrom).map((a) => [a.name, a.forkedFrom])).toEqual([
-        ['writer (fork)', ids.get('writer')],
+        ['writer (fork)', writerID],
+        ['writer (fork)', writerID],
         ['lead (fork)', lead.id],
-        ['writer (fork)', ids.get('writer')],
+        ['writer (fork)', writerID],
+        ['writer (fork)', writerID],
       ])
+      await done()
+    })
+
+    it("forks into the same worktree when asked, and keeps a fork's turns from the lead", async () => {
+      const { lead, store, client, listed, ids, spawn, submit, merge, control, done, messages } = await setup()
+      const writer = await spawn('lead', 'writer')
+      const writerID = ids.get('writer')!
+      await writeFile(join(writer, 'draft.txt'), 'draft\n')
+      const same = (await client.call({ type: 'fork', agent: writerID, message: messages(writerID)[0], worktree: 'same' })) as AgentInfo
+      expect(same).toMatchObject({ workingDirectory: writer, branch: listed().find((a) => a.id === writerID)!.branch, parent: lead.id, forkedFrom: writerID })
+      expect(await readFile(join(writer, 'draft.txt'), 'utf8')).toBe('draft\n')
+
+      // Its turns don't reach the lead, which didn't start it; a reply to the lead's own message does.
+      const heard = () => store.entries(lead.id).some((e) => e.event.type === 'userMessage' && e.event.message.text.includes('writer (fork)'))
+      const turns = () => store.entries(same.id).filter((e) => e.event.type === 'turnFinished').length // its history has the original's
+      const copied = turns()
+      await client.call({ type: 'send', agent: same.id, text: 'reply forked' })
+      await waitUntil('fork turn', () => turns() > copied)
+      await control('lead', 'send_to_agent', { agent_id: same.id, message: 'reply asked' })
+      expect((await control('lead', 'wait_for_agent', { agent_id: same.id })).text).toBe('asked')
+      expect(heard()).toBe(false)
+
+      // One branch, so merging it ends both; then there's no worktree left to share.
+      await git(writer, ['add', 'draft.txt'])
+      await git(writer, ['commit', '-q', '-m', 'Draft'])
+      await submit('writer')
+      expect((await merge('lead', 'writer')).text).toMatch(/^Merged writer: 1 commit .* and its branch and folder were removed\. writer \(fork\) shared its worktree, so stopped too\.$/)
+      await waitUntil('both ended', () => listed().filter((a) => a.removed && a.status === 'done').length === 2)
+      await expect(client.call({ type: 'fork', agent: writerID, message: messages(writerID)[0], worktree: 'same' })).rejects.toThrow("writer's branch was merged or discarded, so there's no worktree to share")
+      expect(heard()).toBe(false)
       await done()
     })
 

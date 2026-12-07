@@ -128,7 +128,23 @@ const MIGRATIONS = [
   ALTER TABLE task ADD COLUMN blocked_by_json TEXT NOT NULL DEFAULT '[]';
   ALTER TABLE task ADD COLUMN updated_at INTEGER;
   `,
+  // The files in a worktree agent's folder as each of its messages finished, so a fork in a new worktree starts from them.
+  `
+  CREATE TABLE snapshot (
+    agent_id TEXT NOT NULL REFERENCES agent(id),
+    message_id TEXT NOT NULL,
+    head TEXT NOT NULL, -- the commit checked out
+    files TEXT NOT NULL, -- a commit of every file, uncommitted ones too; head when there were none
+    PRIMARY KEY (agent_id, message_id)
+  );
+  `,
 ]
+
+/** The files in an agent's folder at one of its messages: the commit checked out, and a commit of every file then. */
+export interface Snapshot {
+  head: string
+  files: string
+}
 
 export interface NewAgent {
   id: string
@@ -432,6 +448,14 @@ export class Store {
       .prepare('UPDATE task SET title = ?, notes = ?, assignee_agent_id = ?, status = ?, blocked_by_json = ?, updated_at = ? WHERE id = ?')
       .run(next.title, next.notes ?? null, next.assignee ?? null, next.status, JSON.stringify(next.blockedBy), Date.now(), id)
     return next
+  }
+
+  addSnapshot(agent: string, message: string, { head, files }: Snapshot): void {
+    this.db.prepare('INSERT OR REPLACE INTO snapshot (agent_id, message_id, head, files) VALUES (?, ?, ?, ?)').run(agent, message, head, files)
+  }
+
+  snapshot(agent: string, message: string): Snapshot | undefined {
+    return this.db.prepare('SELECT head, files FROM snapshot WHERE agent_id = ? AND message_id = ?').get(agent, message) as Snapshot | undefined
   }
 
   /** The task list of `agent`'s session, oldest first. */

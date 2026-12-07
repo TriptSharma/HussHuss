@@ -110,12 +110,12 @@ function AgentChat({ agent, agents, origin, select }: { agent: AgentInfo; agents
   const [editingProject, setEditingProject] = useState(false)
   const [discarding, setDiscarding] = useState(false)
   const forking = useRef(false)
-  const fork = useCallback(
-    (message?: string, text?: string) => {
+  const startFork = useCallback(
+    (message?: string, text?: string, worktree?: 'same' | 'new') => {
       if (forking.current) return
       forking.current = true
       window.husshuss
-        .fork(agent.id, message, text)
+        .fork(agent.id, message, text, worktree)
         .then(
           (info) => select(info.id),
           (error: unknown) => dispatch({ error: error instanceof Error ? error.message : String(error) }),
@@ -124,6 +124,10 @@ function AgentChat({ agent, agents, origin, select }: { agent: AgentInfo; agents
     },
     [agent.id, select],
   )
+  // A chat with a branch of its own asks which worktree its fork works in.
+  const [forkAsk, setForkAsk] = useState<{ message?: string; text?: string }>()
+  const ownsBranch = !!(agent.branch ?? agent.sessionBranch)
+  const fork = useCallback((message?: string, text?: string) => (ownsBranch ? setForkAsk({ message, text }) : startFork(message, text)), [ownsBranch, startFork])
   const requests = items.filter((item): item is Extract<Item, { kind: 'request' }> => item.kind === 'request' && item.open)
 
   // Follow new output only while the view is scrolled to the bottom.
@@ -169,6 +173,7 @@ function AgentChat({ agent, agents, origin, select }: { agent: AgentInfo; agents
         </span>
       </header>
       {editingProject && <ProjectSettingsEditor agent={agent.id} close={() => setEditingProject(false)} fail={fail} />}
+      {forkAsk && ownsBranch && <ForkCard agent={agent} close={() => setForkAsk(undefined)} fork={(worktree) => (setForkAsk(undefined), startFork(forkAsk.message, forkAsk.text, worktree))} />}
       {discarding && agent.branch && <DiscardCard agent={agent} close={() => setDiscarding(false)} done={(notice) => dispatch({ notice })} fail={fail} />}
       {raw ? (
         <TerminalView agent={agent.id} />
@@ -358,6 +363,38 @@ function ProjectSettingsEditor({ agent, close, fail }: { agent: string; close: (
           </button>
           <button type="button" disabled={saving} onClick={save}>
             {saving ? 'Saving…' : 'Save'}
+          </button>
+        </div>
+      </section>
+    </div>
+  )
+}
+
+/** Asks which worktree a fork of a chat with its own branch works in: that branch's, or a new one from the files at the message. */
+function ForkCard({ agent, close, fork }: { agent: AgentInfo; close: () => void; fork: (worktree: 'same' | 'new') => void }) {
+  const branch = agent.branch ?? agent.sessionBranch
+  return (
+    <div className="column setup">
+      <section className="card" aria-label="Fork">
+        <p>
+          <strong>Which worktree should the fork of {agent.name} use?</strong> <span className="muted mono">{branch}</span>
+        </p>
+        <p>
+          <strong>Same worktree:</strong> the fork works on {branch} in {agent.name}'s folder, with the files as they are now. Both chats change the same files
+          {agent.branch ? ', and merging or discarding the branch ends both.' : '.'}
+        </p>
+        <p>
+          <strong>New worktree:</strong> the fork gets a branch and folder of its own, with the files as they were at that message, uncommitted changes included.
+        </p>
+        <div className="actions">
+          <button type="button" onClick={close}>
+            Cancel
+          </button>
+          <button type="button" onClick={() => fork('same')}>
+            Same worktree
+          </button>
+          <button type="button" onClick={() => fork('new')}>
+            New worktree
           </button>
         </div>
       </section>
