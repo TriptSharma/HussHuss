@@ -139,3 +139,18 @@ pre.error { color: var(--failed); }
 .assumptions { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
 .assumptions li span { margin-right: 8px; }
 .assumptions li.rejected span { text-decoration: line-through; opacity: 0.6; }
+
+/* Search and the quick switcher (T40). */
+.sidebar .search { -webkit-app-region: no-drag; width: 100%; box-sizing: border-box; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--subtle); color: inherit; font: inherit; }
+.search-hit { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border: none; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; }
+.search-hit:hover { background: var(--subtle); }
+.search-hit-from { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-hit-text { font-size: 12px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+mark { background: color-mix(in srgb, var(--waiting) 35%, transparent); color: inherit; border-radius: 2px; }
+.user-message.found, .agent-message.found { outline: 2px solid var(--waiting); outline-offset: 4px; border-radius: 6px; }
+.switcher-backdrop { position: fixed; inset: 0; display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh; background: rgba(0, 0, 0, 0.3); z-index: 10; }
+.switcher { width: min(560px, 90vw); max-height: 60vh; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 10px; background: Canvas; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35); overflow: hidden; }
+.switcher input { padding: 12px 14px; border: none; border-bottom: 1px solid var(--border); background: none; color: inherit; font: inherit; font-size: 15px; outline: none; }
+.switcher ul { list-style: none; margin: 0; padding: 6px; overflow-y: auto; }
+.switcher li { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; cursor: default; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.switcher li[aria-selected='true'] { background: var(--subtle); }

@@ -196,6 +196,7 @@ export function serveAgents(window: () => BrowserWindow): void {
   ipcMain.handle('agent:discardInfo', (_event, agent: unknown) => call({ type: 'discardInfo', agent: String(agent) }))
   ipcMain.handle('agent:discard', (_event, agent: unknown) => call({ type: 'discard', agent: String(agent) }))
   ipcMain.handle('review:diff', (_event, merge: unknown) => call({ type: 'reviewDiff', merge: String(merge) }))
+  ipcMain.handle('agents:search', (_event, query: unknown) => call({ type: 'search', query: String(query) }))
   ipcMain.handle('review:decide', (_event, merge: unknown, report: unknown, approve: unknown, feedback: unknown, rejected: unknown) =>
     call({ type: 'review', merge: String(merge), report: String(report), approve: approve === true, feedback: String(feedback ?? ''), rejected: Array.isArray(rejected) ? rejected.map(Number) : [] }),
   )

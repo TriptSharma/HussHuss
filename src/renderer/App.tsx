@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import type { AgentKind, AgentStatus } from '../core/agent/interface'
-import type { AgentInfo, DiscardInfo, ProjectSettings, TaskInfo } from '../preload/api'
+import type { AgentInfo, DiscardInfo, ProjectSettings, SearchHit, TaskInfo } from '../preload/api'
 import { conversations, rootOf, sessionTree } from './agent-tree'
 import { ChatItem } from './ChatItem'
 import { RequestCard } from './RequestCard'
 import { ReviewQueue } from './ReviewQueue'
+import { SearchResults, Switcher } from './Search'
 import { TerminalView } from './TerminalView'
 import { type Item, emptyTranscript, reduce } from './transcript'
 
@@ -42,6 +43,29 @@ export function App() {
   const byID = new Map(agents.map((a) => [a.id, a]))
   const session = agent && rootOf(agent, byID)
   const open = (id: string) => (setSelected(id), setView('chat'))
+  // Search across chats (T40): results replace the chat list, and opening one scrolls its chat to the message.
+  const [query, setQuery] = useState('')
+  const [hits, setHits] = useState<SearchHit[]>()
+  const [jump, setJump] = useState<{ agent: string; index: number; n: number }>()
+  const searching = query.trim().length >= 2
+  useEffect(() => {
+    setHits(undefined)
+    if (!searching) return
+    let current = true
+    const timer = setTimeout(() => void window.husshuss.search(query.trim()).then((found) => current && setHits(found), (e: unknown) => current && (setHits([]), setError(e instanceof Error ? e.message : String(e)))), 200)
+    return () => ((current = false), clearTimeout(timer))
+  }, [query, searching])
+  // The quick switcher, on ⌘K.
+  const [switching, setSwitching] = useState(false)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'k') return
+      e.preventDefault()
+      setSwitching((on) => !on)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
   // The status bar's agent count opens the tree: of the open chat's session, or else of the first session with agents at work.
   const showAgents = () => {
     const busy = agents.filter((a) => a.status === 'running' || a.status === 'waitingInput' || a.status === 'waitingPermission')
@@ -67,20 +91,25 @@ export function App() {
     <div className="app">
       <div className="panes">
         <aside className="sidebar">
-          <nav className="chats">
-            {conversations(agents).map(({ agent: a, depth }) => (
-              <button
-                key={a.id}
-                type="button"
-                className={a.id === session?.id && view === 'chat' ? 'chat-link selected' : 'chat-link'}
-                style={{ paddingLeft: 8 + depth * 16 }}
-                onClick={() => open(a.id)}
-              >
-                <span className={`dot ${a.status}`} role="img" aria-label={STATUS_LABEL[a.status]} />
-                <span className="name">{a.name}</span>
-              </button>
-            ))}
-          </nav>
+          <input className="search" type="search" placeholder="Search chats" aria-label="Search chats" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && setQuery('')} />
+          {searching ? (
+            <SearchResults hits={hits} query={query} agents={agents} kindLabel={KIND_LABEL} open={(hit) => (open(hit.agent), setJump({ agent: hit.agent, index: hit.index, n: Date.now() }))} />
+          ) : (
+            <nav className="chats">
+              {conversations(agents).map(({ agent: a, depth }) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  className={a.id === session?.id && view === 'chat' ? 'chat-link selected' : 'chat-link'}
+                  style={{ paddingLeft: 8 + depth * 16 }}
+                  onClick={() => open(a.id)}
+                >
+                  <span className={`dot ${a.status}`} role="img" aria-label={STATUS_LABEL[a.status]} />
+                  <span className="name">{a.name}</span>
+                </button>
+              ))}
+            </nav>
+          )}
           {kinds.map((kind) => (
             <button key={kind} type="button" disabled={starting === kind} onClick={() => newChat(kind)}>
               {starting === kind ? 'Starting…' : NEW_CHAT[kind]}
@@ -101,6 +130,7 @@ export function App() {
             select={setSelected}
             treeOpen={treeOpen}
             toggleTree={() => setTree(!treeOpen)}
+            jump={jump?.agent === agent.id ? jump : undefined}
           />
         ) : (
           <main className="chat">
@@ -110,6 +140,7 @@ export function App() {
         )}
       </div>
       <StatusBar agents={agents} view={view} toggle={(v) => setView(view === v ? 'chat' : v)} showAgents={showAgents} />
+      {switching && <Switcher agents={agents} labels={{ kind: KIND_LABEL, status: STATUS_LABEL }} open={open} close={() => setSwitching(false)} />}
     </div>
   )
 }
@@ -191,7 +222,7 @@ function forkBlocked(agent: AgentInfo, item: TextItem): string | undefined {
 }
 
 /** `origin`: the chat this one was forked from. */
-function AgentChat({ agent, agents, origin, select, treeOpen, toggleTree }: { agent: AgentInfo; agents: AgentInfo[]; origin?: AgentInfo; select: (agent: string) => void; treeOpen: boolean; toggleTree: () => void }) {
+function AgentChat({ agent, agents, origin, select, treeOpen, toggleTree, jump }: { agent: AgentInfo; agents: AgentInfo[]; origin?: AgentInfo; select: (agent: string) => void; treeOpen: boolean; toggleTree: () => void; jump?: { index: number; n: number } }) {
   const [transcript, dispatch] = useReducer(reduce, emptyTranscript)
   useEffect(() => window.husshuss.watch(agent.id, dispatch), [agent.id])
   const { items, status } = transcript
@@ -228,6 +259,18 @@ function AgentChat({ agent, agents, origin, select, treeOpen, toggleTree }: { ag
   useLayoutEffect(() => {
     if (atBottom.current) scroller.current?.scrollTo({ top: scroller.current.scrollHeight })
   }, [items, raw])
+  // A search hit (T40): scroll to its message, counting yours and the agent's, once the chat has loaded.
+  const jumped = useRef<number>(undefined)
+  useLayoutEffect(() => {
+    if (!jump || jumped.current === jump.n) return
+    const found = scroller.current?.querySelectorAll('.user-message, .agent-message')[jump.index]
+    if (!found) return
+    jumped.current = jump.n
+    atBottom.current = false
+    found.scrollIntoView({ block: 'center' })
+    found.classList.add('found')
+    setTimeout(() => found.classList.remove('found'), 2000)
+  }, [items, raw, jump])
 
   return (
     <main className="chat">

@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { AgentKind, AgentStatus, SessionRef } from '../core/agent/interface'
-import type { Entry, TaskInfo, TaskStatus } from '../core/ui-protocol'
+import type { Entry, SearchHit, TaskInfo, TaskStatus } from '../core/ui-protocol'
 
 // agentd's store (DESIGN.md §5): SQLite through Node's built-in node:sqlite, so the app ships no
 // native modules. The store is the source of truth; tmux only holds running processes.
@@ -195,6 +195,13 @@ export interface Report {
 export const TASK_STATUSES: readonly TaskStatus[] = ['todo', 'inProgress', 'done', 'failed']
 /** A task in a session's list (T33): any agent in the session can read and change it. */
 export type Task = TaskInfo
+
+/** About 120 characters of `text` around the first match of `query`, on one line. */
+function snippet(text: string, query: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  const start = Math.max(0, flat.toLowerCase().indexOf(query.toLowerCase()) - 40)
+  return (start > 0 ? '…' : '') + flat.slice(start, start + 120) + (start + 120 < flat.length ? '…' : '')
+}
 
 export type MergeStatus = 'merged' | 'conflict' | 'pendingReview' | 'rejected'
 
@@ -520,6 +527,40 @@ export class Store {
       )
       .all(agent) as { content_json: string; status: AgentStatus }[]
     return rows.map((row) => ({ ...(JSON.parse(row.content_json) as Omit<Entry, 'status'>), status: row.status }))
+  }
+
+  /**
+   * The messages of every chat whose text contains `query`, ignoring case, newest first (T40). `index` counts the chat's
+   * messages, yours and the agent's, from 0, so the app can scroll to the hit.
+   * shortcut: scans every stored message's JSON on each search; T49 folds the deltas and T50 measures, then add an index if slow.
+   */
+  search(query: string, limit = 50): SearchHit[] {
+    const like = `%${query.replace(/[\\%_]/g, (c) => `\\${c}`)}%`
+    const rows = this.db
+      .prepare(
+        `WITH latest AS (SELECT agent_id, max(rowid) AS conversation FROM conversation GROUP BY agent_id),
+         events AS (
+           SELECT latest.agent_id AS agent, m.conversation_id AS cid, m.rowid AS rid, m.seq, m.author, m.created_at AS at,
+                  json_extract(m.content_json, '$.event.type') AS type, m.content_json
+           FROM message m JOIN conversation c ON c.id = m.conversation_id JOIN latest ON latest.conversation = c.rowid
+         ),
+         messages AS (
+           SELECT agent, cid, rid, seq, author, at, type, row_number() OVER (PARTITION BY cid ORDER BY seq) - 1 AS idx,
+                  CASE type WHEN 'userMessage' THEN json_extract(content_json, '$.event.message.text') ELSE json_extract(content_json, '$.event.id') END AS body
+           FROM events WHERE type IN ('userMessage', 'messageStarted')
+         ),
+         deltas AS (
+           SELECT cid, json_extract(content_json, '$.event.id') AS id, group_concat(json_extract(content_json, '$.event.text'), '' ORDER BY seq) AS text
+           FROM events WHERE type = 'textDelta' GROUP BY cid, id
+         )
+         SELECT messages.agent, messages.author, messages.at, messages.idx AS "index",
+                CASE messages.type WHEN 'userMessage' THEN messages.body ELSE deltas.text END AS content
+         FROM messages LEFT JOIN deltas ON messages.type = 'messageStarted' AND deltas.cid = messages.cid AND deltas.id = messages.body
+         WHERE content LIKE ? ESCAPE '\\'
+         ORDER BY messages.rid DESC LIMIT ?`,
+      )
+      .all(like, limit) as { agent: string; author: string; at: number; index: number; content: string }[]
+    return rows.map(({ content, ...hit }) => ({ ...hit, author: hit.author as SearchHit['author'], snippet: snippet(content, query) }))
   }
 
   private transaction(work: () => void): void {

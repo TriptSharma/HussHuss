@@ -55,6 +55,18 @@ export interface DiscardInfo {
   files: string[]
 }
 
+/** A message that matches a search (T40). */
+export interface SearchHit {
+  agent: string
+  /** Who wrote it: you, the agent, its parent, or HussHuss. */
+  author: 'me' | 'agent' | 'parent' | 'system'
+  at: number
+  /** The message's place in its chat, counting yours and the agent's from 0. */
+  index: number
+  /** The text around the first match, on one line. */
+  snippet: string
+}
+
 /** A merge waiting for your review: its branch, the branch it goes into, the agent that asked, and the report it was asked with. */
 export interface PendingReview {
   id: string
@@ -108,6 +120,8 @@ export type UiCall =
   | { type: 'setReview'; agent: string; on: boolean }
   /** The changes a merge waiting for review would bring, as a unified diff. */
   | { type: 'reviewDiff'; merge: string }
+  /** The messages of every chat that contain `query`, newest first, as `SearchHit`s (T40). */
+  | { type: 'search'; query: string }
   /**
    * Approves a merge waiting for review, or sends the sub-agent back with the changes to make: `feedback`, and the assumptions
    * rejected, by index. `report` is the report you saw; if the sub-agent has handed in a newer one, nothing happens. Resolves with what happened.

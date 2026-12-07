@@ -136,6 +136,40 @@ describe('Store', () => {
     await dir.remove()
   })
 
+  it("searches every chat's messages, yours and the agents', across streamed pieces (T40)", async () => {
+    const dir = await tempDir('store test')
+    const store = Store.open(join(dir.path, 'husshuss.db'))
+    store.addAgent(agent('a1', dir.path))
+    store.addAgent({ ...agent('a2', dir.path), parentID: 'a1' })
+    const say = (id: string, ...pieces: string[]) => [
+      entry({ type: 'messageStarted', id }),
+      ...pieces.map((text) => entry({ type: 'textDelta', id, text })),
+      entry({ type: 'messageFinished', id }),
+    ]
+    for (const e of [
+      entry({ type: 'userMessage', message: { text: 'Find the Needle', author: 'user' } }, 'idle'),
+      entry({ type: 'toolCallStarted', call: { id: 't1', name: 'Bash', summary: 'grep needle', inputJSON: '{}' } }),
+      ...say('m1', 'nothing here'),
+      ...say('m2', 'Found it: the nee', 'dle is in hay.\nDone, 100% sure.'),
+    ])
+      store.append('a1', e)
+    for (const e of [entry({ type: 'userMessage', message: { text: 'needle from your parent', author: 'parent' } }, 'idle'), ...say('m1', 'ok')]) store.append('a2', e)
+
+    // Newest first; `index` counts the chat's messages, so a1's reply with the needle is its third.
+    expect(store.search('NEEDLE').map(({ agent, author, index, snippet }) => [agent, author, index, snippet])).toEqual([
+      ['a2', 'parent', 0, 'needle from your parent'],
+      ['a1', 'agent', 2, 'Found it: the needle is in hay. Done, 100% sure.'],
+      ['a1', 'me', 0, 'Find the Needle'],
+    ])
+    // % and _ match themselves, and a long message is cut around the match.
+    expect(store.search('100%').map((hit) => hit.index)).toEqual([2])
+    expect(store.search('_')).toEqual([])
+    store.append('a2', entry({ type: 'userMessage', message: { text: `${'x '.repeat(100)}needle${' y'.repeat(100)}`, author: 'user' } }, 'idle'))
+    expect(store.search('needle', 1)[0]!.snippet).toBe(`…${' x'.repeat(20).slice(1)} needle${' y'.repeat(37)}…`)
+    store.close()
+    await dir.remove()
+  })
+
   it('refuses a database from a newer build', async () => {
     const dir = await tempDir('store test')
     const path = join(dir.path, 'husshuss.db')

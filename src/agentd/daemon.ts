@@ -941,6 +941,10 @@ export class Agentd {
         return this.discard(this.agent(request.agent))
       case 'reviewDiff':
         return this.reviewDiff(String(request.merge))
+      case 'search': {
+        const query = String(request.query ?? '').trim()
+        return query ? this.store.search(query) : []
+      }
       case 'review':
         return this.review(String(request.merge), String(request.report), request.approve === true, String(request.feedback ?? ''), Array.isArray(request.rejected) ? request.rejected.map(Number) : [])
       case 'watch': {
