@@ -195,7 +195,7 @@ const midTurn = (status: AgentStatus) => status === 'running' || status === 'wai
 /** Whether an end cuts an agent off (T52): only a stop that finds it mid-turn. A deliberate stop finishes the turn first, and a crash is reported as one. */
 const cutsOff = (end: SessionEnd, before: AgentStatus) => end.type === 'stopped' && midTurn(before)
 /** For list_agents and get_agent_status: how an ended agent ended (T52). */
-const ending = (agent: Agent) => (isRunning(agent) ? {} : { ended: agent.cutOff ? 'cut off' : 'finished' })
+const ending = (agent: Agent) => (agent.info.status === 'done' ? { ended: agent.cutOff ? 'cut off' : 'finished' } : {}) // a failed agent's status says it
 /** What a sub-agent brought back after a restart is told first (T52). */
 const CONTINUE = 'HussHuss restarted and stopped you before you finished your turn. Continue your task from where you left off: your conversation so far is above.'
 
