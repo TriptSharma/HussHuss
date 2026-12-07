@@ -153,6 +153,92 @@ describe('Agentd', () => {
     await dir.remove()
   })
 
+  it('resuming a chat after a restart brings back the sub-agents it cut off, and tells it (T52)', async () => {
+    const dir = await tempDir('agentd t52')
+    const store = Store.open(join(dir.path, 'husshuss.db'))
+    const tokens = new Map<string, string>()
+    let socket = join(dir.path, 'c1.sock')
+    const control = (who: string, tool: string, args: Record<string, unknown>) => callControl(socket, { token: tokens.get(who)!, tool, args })
+    class TokenFake extends FakeAgentAdapter {
+      override launch(config: LaunchConfig): Promise<AgentSession> {
+        tokens.set(config.name, config.agentToken)
+        return super.launch(config)
+      }
+      override resume(session: SessionRef, config: LaunchConfig): Promise<AgentSession> {
+        if (config.name === 'broken') throw new Error('its session is gone')
+        tokens.set(config.name, config.agentToken)
+        return super.resume(session, config)
+      }
+    }
+    // Shared, so the second agentd can resume the first one's sessions. A call cut off by the restart never returns, as from a process that died with it.
+    const adapter = new TokenFake(undefined, (token, tool, args) => callControl(socket, { token, tool, args }).catch(() => new Promise<never>(() => undefined)))
+    const first = new Agentd({ adapters: { fake: adapter }, stamp: 's', onQuit: () => undefined, store })
+    await first.listen(join(dir.path, 'one.sock'), socket)
+    let agents: AgentInfo[] = []
+    const client = await UiClient.connect(join(dir.path, 'one.sock'), { agents: (a) => (agents = a), backlog: () => undefined, entry: () => undefined, closed: () => undefined })
+    const { id: lead } = (await client.call({ type: 'launch', kind: 'fake', name: 'lead', workingDirectory: dir.path, readOnly: true })) as AgentInfo
+    const spawn = async (who: string, name: string, task: string) => /agent_id ([\w-]+)/.exec((await control(who, 'spawn_agent', { task, name, writes: false })).text)![1]!
+    const status = (id: string) => agents.find((a) => a.id === id)?.status
+    // finished: done its turn. busy: mid-turn, waiting for its own sub-agent deep, which waits on a question. asker: waits on a permission card.
+    // broken: waits on a question, and won't resume.
+    const finished = await spawn('lead', 'finished', 'reply ok')
+    expect((await control('lead', 'wait_for_agent', { agent_id: finished })).text).toBe('ok')
+    const busy = await spawn('lead', 'busy', 'reply ready')
+    await control('lead', 'wait_for_agent', { agent_id: busy })
+    const deep = await spawn('busy', 'deep', 'question')
+    await control('lead', 'send_to_agent', { agent_id: busy, message: `call wait_for_agent {"agent_id":"${deep}"}` })
+    const asker = await spawn('lead', 'asker', 'permission')
+    const broken = await spawn('lead', 'broken', 'question')
+    await waitUntil('mid-turn', () => status(busy) === 'running' && status(deep) === 'waitingInput' && status(asker) === 'waitingPermission' && status(broken) === 'waitingInput')
+    // The lead is mid-turn, waiting for asker, when late finishes: late's result is held for it.
+    await client.call({ type: 'send', agent: lead, text: `call wait_for_agent {"agent_id":"${asker}"}` })
+    await waitUntil('lead mid-turn', () => store.entries(lead).at(-1)?.event.type === 'toolCallStarted')
+    const late = await spawn('lead', 'late', 'reply late')
+    await waitUntil('late held for the lead', () => store.agents().find((a) => a.id === lead)!.unread.length > 0)
+    client.close()
+    await first.close() // with no tmux to find them in, the next agentd counts them all as gone
+
+    socket = join(dir.path, 'c2.sock')
+    const second = new Agentd({ adapters: { fake: adapter }, stamp: 's', onQuit: () => undefined, store })
+    await second.listen(join(dir.path, 'two.sock'), socket)
+    await second.reattach()
+    agents = []
+    const again = await UiClient.connect(join(dir.path, 'two.sock'), { agents: (a) => (agents = a), backlog: () => undefined, entry: () => undefined, closed: () => undefined })
+    await waitUntil('agents', () => agents.length === 7)
+    expect(agents.map((a) => `${a.name} ${a.status}`)).toEqual(['lead done', 'finished done', 'busy done', 'deep done', 'asker done', 'broken done', 'late done'])
+
+    const told = (id: string) => store.entries(id).flatMap((e) => (e.event.type === 'userMessage' && e.event.message.author === 'system' ? [e.event.message.text] : []))
+    const before = told(lead).length // a sub-agent that finished before the lead waited for it was also sent to it as a message
+    await again.call({ type: 'resume', agent: lead })
+    await waitUntil('brought back', () => [busy, deep, asker].every((id) => status(id) !== 'done'))
+    expect([status(finished), status(broken), status(late)]).toEqual(['done', 'done', 'done'])
+    const continueText = 'HussHuss restarted and stopped you before you finished your turn. Continue your task from where you left off: your conversation so far is above.'
+    await waitUntil('lead told', () => told(lead).length > before)
+    // Then the results held for it: late's from before, and any that came in while the others were brought back.
+    const note = told(lead)[before]!
+    const fixed =
+      `A restart stopped these sub-agents of yours before they finished, so HussHuss resumed them and told them to continue: busy (agent_id ${busy}), asker (agent_id ${asker}). Their results come to you as before: wait for them with wait_for_agent.\n\n` +
+        `These were cut off too, but couldn't be resumed: broken (agent_id ${broken}): its session is gone.\n\n` +
+        `These had finished before the restart: finished (agent_id ${finished}), late (agent_id ${late}). Their results reached you then, or are below.\n\n` +
+        `Sub-agent "late" (agent_id ${late}) finished:\n\nlate`
+    expect(note.slice(0, fixed.length)).toBe(fixed)
+    expect(told(busy).at(-1)).toBe(
+      `${continueText}\n\nA restart stopped these sub-agents of yours before they finished, so HussHuss resumed them and told them to continue: deep (agent_id ${deep}). Their results come to you as before: wait for them with wait_for_agent.`,
+    )
+    expect(told(deep).at(-1)).toBe(continueText)
+    expect(told(asker).at(-1)).toBe(continueText)
+    // The lead sees how each ended one ended.
+    const listed = JSON.parse((await control('lead', 'list_agents', {})).text) as { name: string; ended?: string }[]
+    expect(listed.map((a) => `${a.name} ${a.ended ?? '-'}`)).toEqual(['finished finished', 'busy -', 'deep -', 'asker -', 'broken cut off', 'late finished'])
+    expect(JSON.parse((await control('lead', 'get_agent_status', { agent_id: broken })).text)).toMatchObject({ status: 'done', ended: 'cut off' })
+
+    await second.stopAll()
+    await second.close()
+    again.close()
+    store.close()
+    await dir.remove()
+  })
+
   it('forks a chat at one of its messages, or before one of yours with it edited (T30, T31)', async () => {
     const dir = await tempDir('agentd fork')
     const store = Store.open(join(dir.path, 'husshuss.db'))

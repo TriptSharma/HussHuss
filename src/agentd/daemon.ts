@@ -65,6 +65,10 @@ interface Agent {
   replyTo?: Agent
   /** stop_agent is stopping it: it can't start sub-agents meanwhile. */
   stopping?: boolean
+  /** A restart ended it mid-turn (T52): resuming its parent brings it back. A stop or a finished turn leaves it unset. */
+  cutOff?: boolean
+  /** Its sub-agents are being brought back (T52): results for it are held, to go out with its note. */
+  restoring?: boolean
   /** What you wrote, when you started its running turn by messaging it directly: its parent is told so with the result (T36). */
   fromUser?: string
   /** The latest snapshot of the files in its folder, taken when a turn starts and after each tool call. */
@@ -141,7 +145,7 @@ const STATUS_MEANING: Record<AgentStatus, string> = {
   running: 'Working on its turn.',
   waitingInput: 'Waiting for the user to answer a question.',
   waitingPermission: 'Waiting for the user to allow a tool call.',
-  done: 'Ended or stopped. send_to_agent resumes it, unless its folder was removed.',
+  done: 'Ended or stopped: `ended` says whether it had finished, or a restart cut it off mid-turn. send_to_agent resumes it, unless its folder was removed.',
   failed: 'Crashed. send_to_agent resumes it, unless its folder was removed.',
 }
 
@@ -187,6 +191,13 @@ interface Connection {
 }
 
 const isRunning = (agent: Agent) => agent.info.status !== 'done' && agent.info.status !== 'failed'
+const midTurn = (status: AgentStatus) => status === 'running' || status === 'waitingInput' || status === 'waitingPermission'
+/** Whether an end cuts an agent off (T52): only a stop that finds it mid-turn. A deliberate stop finishes the turn first, and a crash is reported as one. */
+const cutsOff = (end: SessionEnd, before: AgentStatus) => end.type === 'stopped' && midTurn(before)
+/** For list_agents and get_agent_status: how an ended agent ended (T52). */
+const ending = (agent: Agent) => (isRunning(agent) ? {} : { ended: agent.cutOff ? 'cut off' : 'finished' })
+/** What a sub-agent brought back after a restart is told first (T52). */
+const CONTINUE = 'HussHuss restarted and stopped you before you finished your turn. Continue your task from where you left off: your conversation so far is above.'
 
 /** An ended agent's session, until `resume` gives it a new one. */
 function endedSession(ref: SessionRef): AgentSession {
@@ -267,6 +278,7 @@ export class Agentd {
         window?.isDead && window.exitStatus
           ? { type: 'crashed', exitStatus: window.exitStatus, message: `it exited with status ${window.exitStatus} while HussHuss was closed` }
           : { type: 'stopped' }
+      agent.cutOff = cutsOff(end, tracker.status)
       agent.info.status = end.type === 'crashed' ? 'failed' : 'done'
       this.store.append(stored.id, { event: { type: 'ended', end }, status: agent.info.status })
       this.store.setStatus(stored.id, agent.info.status)
@@ -303,6 +315,7 @@ export class Agentd {
       asks: new Map(),
     }
     for (const { event } of this.store.entries(stored.id)) {
+      if (event.type === 'ended') agent.cutOff = cutsOff(event.end, tracker.status)
       tracker.apply(event)
       this.trackResult(agent, event, false)
       if (event.type === 'request') open.set(event.request.id, event.request)
@@ -337,7 +350,7 @@ export class Agentd {
       this.store.resumed(info.id, { tmuxWindow: window, sessionRef: session.ref, token })
       for (const [key, holder] of this.byToken) if (holder === agent) this.byToken.delete(key)
       this.byToken.set(hash(token), agent)
-      Object.assign(agent, { session, window, turnText: new Map(), tracker: new AgentStatusTracker(), stopping: false })
+      Object.assign(agent, { session, window, turnText: new Map(), tracker: new AgentStatusTracker(), stopping: false, cutOff: false })
       info.attachCommand = window && this.attachCommand(window)
       info.status = 'idle'
       this.broadcastAgents()
@@ -346,6 +359,55 @@ export class Agentd {
     } finally {
       this.resuming.delete(info.id)
     }
+  }
+
+  /** The app's Resume: starts the agent, then brings back the sub-agents a restart cut off and tells it about them (T52). */
+  private async resumeChat(agent: Agent): Promise<AgentInfo> {
+    const info = await this.resume(agent)
+    await this.bringBack(agent, (note) => note && this.tell(agent, 'restart', note))
+    return info
+  }
+
+  /**
+   * Resumes the sub-agents of a just-resumed `agent` that a restart cut off, all the way down (T52). Each is told
+   * to continue. Then calls `send` with the note for `agent`: who was resumed, who had finished, and results held
+   * for it; undefined when none was cut off and nothing was held. A sub-agent already running is left alone.
+   * Results for `agent` are held until `send`, which runs with no wait before it, so none overtakes the note.
+   */
+  private async bringBack(agent: Agent, send: (note: string | undefined) => void): Promise<void> {
+    const ended = [...this.agents.values()].filter((a) => a.parent === agent && !a.info.forkedFrom && !isRunning(a))
+    const finished = ended.filter((a) => !a.cutOff && !a.info.removed)
+    const resumed: Agent[] = []
+    const failed: string[] = []
+    agent.restoring = true
+    try {
+      for (const child of ended.filter((a) => a.cutOff)) {
+        try {
+          await this.resume(child)
+          resumed.push(child)
+          child.lastResult = undefined // its last result is from before: wait_for_agent waits for this turn's
+          await this.bringBack(child, (note) => this.tell(child, 'restart', [CONTINUE, note].filter(Boolean).join('\n\n')))
+        } catch (error) {
+          failed.push(`${child.info.name} (agent_id ${child.info.id}): ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+    } finally {
+      agent.restoring = false
+    }
+    const held = [...agent.unread.values()]
+    if (resumed.length + failed.length + held.length === 0) return send(undefined)
+    agent.unread.clear()
+    this.saveUnread(agent)
+    const named = (agents: Agent[]) => agents.map((a) => `${a.info.name} (agent_id ${a.info.id})`).join(', ')
+    const note = [
+      resumed.length && `A restart stopped these sub-agents of yours before they finished, so HussHuss resumed them and told them to continue: ${named(resumed)}. Their results come to you as before: wait for them with wait_for_agent.`,
+      failed.length && `These were cut off too, but couldn't be resumed: ${failed.join('; ')}.`,
+      finished.length && `These had finished before the restart: ${named(finished)}. Their results reached you then${held.length ? ', or are below' : ''}.`,
+      ...held,
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+    send(note)
   }
 
   private async windowOf(agentID: string): Promise<string | undefined> {
@@ -376,6 +438,7 @@ export class Agentd {
   async close(): Promise<void> {
     for (const socket of this.sockets) socket.destroy()
     await Promise.all(this.servers.map((server) => new Promise((resolve) => server.close(resolve))))
+    await Promise.all([...this.agents.values()].map((agent) => agent.files)) // a snapshot's git still writing in a worktree
   }
 
   private async serve(path: string, accept: (socket: Socket) => void): Promise<void> {
@@ -528,14 +591,15 @@ export class Agentd {
         if (mine.length + held.length === 0) return 'You have no sub-agents.'
         return JSON.stringify(
           [
-            ...mine.map(({ info, parent, readOnly, worktree }) => ({
-              agent_id: info.id,
-              name: info.name,
-              kind: info.kind,
-              status: info.status,
-              parent_id: parent?.info.id,
-              writes: !readOnly,
-              ...(worktree ? { branch: worktree.branch } : {}),
+            ...mine.map((agent) => ({
+              agent_id: agent.info.id,
+              name: agent.info.name,
+              kind: agent.info.kind,
+              status: agent.info.status,
+              ...ending(agent),
+              parent_id: agent.parent?.info.id,
+              writes: !agent.readOnly,
+              ...(agent.worktree ? { branch: agent.worktree.branch } : {}),
             })),
             ...held.map(([id, h]) => ({ agent_id: id, name: h.name, status: 'held', parent_id: h.caller.info.id, writes: h.writes, starts_after_merging: this.names(h.after) })),
           ],
@@ -695,14 +759,20 @@ export class Agentd {
   private async sendToAgent(caller: Agent, target: Agent, message: string): Promise<string> {
     const { name } = target.info
     if (!message) throw new Error('send_to_agent needs a message')
+    const busy = isRunning(target) && target.info.status !== 'idle'
+    const body = target.parent === caller ? message : `From ${caller.info.name}:\n\n${message}`
+    const send = (note?: string) => {
+      target.lastResult = undefined
+      target.replyTo = caller
+      return target.session.send({ text: note ? `${note}\n\n${body}` : body, author: 'parent' })
+    }
+    let sent: Promise<void> | undefined
     if (!isRunning(target)) {
       if (target.info.removed) throw new Error(`${name}'s branch was merged or discarded and its folder removed, so it takes no more messages. Start a new sub-agent instead.`)
       await this.resume(target)
+      await this.bringBack(target, (note) => void (sent = send(note))) // the note goes with the message, so the reply answers the sender
     }
-    const busy = target.info.status !== 'idle'
-    target.lastResult = undefined
-    target.replyTo = caller
-    await target.session.send({ text: target.parent === caller ? message : `From ${caller.info.name}:\n\n${message}`, author: 'parent' })
+    await (sent ?? send())
     return (
       `Sent to ${name}. ` +
       (busy ? 'It is in the middle of a turn: it reads your message when that turn ends. ' : '') +
@@ -726,6 +796,7 @@ export class Agentd {
       writes: !readOnly,
       folder: info.workingDirectory,
       ...(worktree ? { branch: worktree.branch } : {}),
+      ...ending(agent),
       sub_agents: [...this.agents.values()].filter((a) => a.parent === agent).map((a) => ({ agent_id: a.info.id, name: a.info.name, status: a.info.status })),
       ...(report ? { report: { goal: report.goal, approach: report.approach, assumptions: report.assumptions.map((a) => a.text) } } : {}),
       ...(merge ? { last_merge: { status: merge.status, into: merge.targetBranch, ...(merge.commit ? { commit: merge.commit } : {}) } } : {}),
@@ -841,7 +912,7 @@ export class Agentd {
       case 'stop':
         return this.agent(request.agent).session.stop()
       case 'resume':
-        return this.resume(this.agent(request.agent))
+        return this.resumeChat(this.agent(request.agent))
       case 'fork':
         return this.fork(this.agent(request.agent), request.message, request.text, request.worktree)
       case 'mergeSession': {
@@ -1292,6 +1363,7 @@ export class Agentd {
   private emit(agent: Agent, event: AgentEvent): void {
     // An ask_user question can't outlive the turn that asked it.
     if (event.type === 'turnFinished' || event.type === 'ended') for (const withdraw of [...agent.asks.values()]) withdraw()
+    if (event.type === 'ended') agent.cutOff = cutsOff(event.end, agent.tracker.status)
     agent.tracker.apply(event)
     const entry: Entry = { event, status: agent.tracker.status }
     if (event.type === 'requestResolved' && agent.answers.has(event.id)) {
@@ -1381,7 +1453,7 @@ export class Agentd {
   /** A message from the app to a running agent: now if it's idle, otherwise held under `key` until its turn ends. */
   private tell(agent: Agent, key: string, text: string): void {
     if (!isRunning(agent)) return
-    if (agent.info.status !== 'idle') return void (agent.unread.set(key, text), this.saveUnread(agent))
+    if (agent.info.status !== 'idle' || agent.restoring) return void (agent.unread.set(key, text), this.saveUnread(agent))
     agent.session.send({ text, author: 'system' }).catch(() => undefined) // it ended meanwhile
   }
 
