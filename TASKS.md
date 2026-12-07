@@ -78,7 +78,7 @@ These spikes are throwaway scripts, not app code.
 ## M6: Forking
 
 - [x] **T30** Fork from any message: a new conversation, the context cut through the adapter's `fork`, and its own tmux window. The action is disabled when the agent can't do it. _Needs: T06, T11, T19_ _Done 2026-12-06: Fork from here on an agent message starts "<name> (fork)" with the conversation up to that message, cut by the adapter, in its own tmux window; it keeps the original's role and parent. Codex's button is off except on a finished turn's last message. The store links the fork's conversation to the original's at that message. Until T32 a fork works in the original's folder. Checked with real Claude Code and Codex. Report: `reports/T30.md`. Commit 7649a06._
-- [x] **T31** Edit one of my messages before forking from it. _Needs: T30_ _Done 2026-12-06: Edit and fork on your message opens it in an editor; Fork with this message starts a chat forked at the agent message before it and sends the edited text. Your first message starts an empty chat instead. For Codex it's off unless the message before yours ended a finished turn. Checked with real Claude Code and Codex. Report: `reports/T31.md`._
+- [x] **T31** Edit one of my messages before forking from it. _Needs: T30_ _Done 2026-12-06: Edit and fork on your message opens it in an editor; Fork with this message starts a chat forked at the agent message before it and sends the edited text. Your first message starts an empty chat instead. For Codex it's off unless the message before yours ended a finished turn. Checked with real Claude Code and Codex. Report: `reports/T31.md`. Commit 4fcddd7._
 - [ ] **T32** Forks follow the worktree rules: a forked worker gets a new worktree, and a forked main agent gets a new session branch. Lineage shows in the sidebar, with a "Forked from" link at the top of the fork. _Needs: T23, T30_
 
 ## M7: Sub-agents and coordination
@@ -97,6 +97,17 @@ These spikes are throwaway scripts, not app code.
     - it's cancelled when the agent it waits for is discarded;
     - the merge result names the writers that started before it.
   - **Real-CLI test:** with real Claude Code and Codex leads, rerun the multi-merge request (`mul`, `sub` and a README). It passes when the merged README documents and shows all three functions without me asking again. Also check that independent tasks still start together. _Needs: T33, T34_ _(Open issue from `reports/multi-merge.md`.)_
+- [ ] **T56** Check for conflicts when a writer hands in its work, not only at merge time. Today a writer can submit work that conflicts with what's already been merged into its parent's branch. The conflict only shows when the parent calls `merge_agent`. The writer is then sent back, which costs the parent an extra round: a failed merge, a wait, and a second merge.
+  - **At `submit_work`:** agentd checks whether the writer's branch merges cleanly into its parent's branch, using `git merge-tree --write-tree`. That works without a checkout and touches neither folder.
+  - **On a conflict, the submit is refused.** The reply names the files and says: run `git merge <parent's branch>` in your folder, resolve the conflicts, commit, and call `submit_work` again. The report isn't stored until the branch merges cleanly, so the parent never gets a report for work it can't merge.
+  - **`merge_agent` keeps its own check.** The parent's branch may have moved after the writer handed in, so a merge can still conflict and send the writer back, as today.
+  - **Older git:** `merge-tree --write-tree` needs git 2.38 or later. With an older git the check is skipped, and conflicts show at merge time, as today.
+  - **Test:** `daemon.test.ts`, with two writers changing the same line:
+    - once the first is merged, the second's `submit_work` is refused, naming `calc.py`;
+    - after it merges the parent's branch and resolves the conflict, its submit is accepted and the parent's merge is clean the first time;
+    - a writer that doesn't conflict submits as before;
+    - neither folder changes during the check.
+  - **Real-CLI test:** with real Claude Code and Codex leads, rerun the two-writer case where `mul` and `sub` are both added at the end of `calc.py`. It passes when the second writer resolves the conflict before handing in, and both of the lead's merges succeed the first time. _Needs: T26, T27_ _(Open issue from `reports/T27.md`.)_
 - [ ] **T35** Limits enforced by the app: maximum depth 3 and at most 8 agents at once. _Needs: T33_
 - [ ] **T36** Message any sub-agent directly, with the parent told that I did. A sub-agent's requests come straight to me. _Needs: T13, T33_
 - [ ] **T37** Agent tree in the collapsible top pane with status dots, and the task list above the composer. _Needs: T33, T34_
