@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import type { AgentKind, AgentStatus } from '../core/agent/interface'
-import type { AgentInfo, DiscardInfo, ProjectSettings } from '../preload/api'
+import type { AgentInfo, DiscardInfo, ProjectSettings, TaskInfo } from '../preload/api'
 import { agentTree } from './agent-tree'
 import { ChatItem } from './ChatItem'
 import { RequestCard } from './RequestCard'
@@ -77,7 +77,7 @@ export function App() {
       {reviewing ? (
         <ReviewQueue agents={agents} />
       ) : agent ? (
-        <AgentChat key={agent.id} agent={agent} origin={agents.find((a) => a.id === agent.forkedFrom)} select={setSelected} />
+        <AgentChat key={agent.id} agent={agent} agents={agents} origin={agents.find((a) => a.id === agent.forkedFrom)} select={setSelected} />
       ) : (
         <main className="chat">
           <header className="titlebar" />
@@ -99,7 +99,7 @@ function forkBlocked(agent: AgentInfo, item: TextItem): string | undefined {
 }
 
 /** `origin`: the chat this one was forked from. */
-function AgentChat({ agent, origin, select }: { agent: AgentInfo; origin?: AgentInfo; select: (agent: string) => void }) {
+function AgentChat({ agent, agents, origin, select }: { agent: AgentInfo; agents: AgentInfo[]; origin?: AgentInfo; select: (agent: string) => void }) {
   const [transcript, dispatch] = useReducer(reduce, emptyTranscript)
   useEffect(() => window.husshuss.watch(agent.id, dispatch), [agent.id])
   const { items, status } = transcript
@@ -201,6 +201,7 @@ function AgentChat({ agent, origin, select }: { agent: AgentInfo; origin?: Agent
           </div>
         </div>
       )}
+      <TaskList agent={agent} agents={agents} select={select} />
       <div className="requests column" aria-live="polite">
         {requests.map(({ key, request }) => (
           <RequestCard key={key} request={request} respond={(answer) => window.husshuss.respond(agent.id, request.id, answer).catch(fail)} />
@@ -220,6 +221,44 @@ function AgentChat({ agent, origin, select }: { agent: AgentInfo; origin?: Agent
         />
       )}
     </main>
+  )
+}
+
+const TASK_STATUS: Record<TaskInfo['status'], string> = { todo: 'To do', inProgress: 'In progress', done: 'Done', failed: 'Failed' }
+
+/** The session's task list (T34), in every chat of the session: the main agent keeps it, through its task tools. */
+function TaskList({ agent, agents, select }: { agent: AgentInfo; agents: AgentInfo[]; select: (agent: string) => void }) {
+  const byID = new Map(agents.map((a) => [a.id, a]))
+  let root = agent
+  while (root.parent && byID.has(root.parent)) root = byID.get(root.parent)!
+  const tasks = root.tasks ?? []
+  if (tasks.length === 0) return null
+  const done = tasks.filter((t) => t.status === 'done').length
+  const titles = new Map(tasks.map((t) => [t.id, t]))
+  return (
+    <details className="tasks column" open>
+      <summary>
+        Tasks · {done} of {tasks.length} done
+      </summary>
+      <ul>
+        {tasks.map((task) => {
+          const assignee = task.assignee ? byID.get(task.assignee) : undefined
+          const waiting = task.blockedBy.filter((id) => titles.get(id)?.status !== 'done').map((id) => titles.get(id)?.title ?? id)
+          return (
+            <li key={task.id} className={`task ${task.status}`} title={task.notes}>
+              <span className="task-status">{TASK_STATUS[task.status]}</span>
+              <span className="task-title">{task.title}</span>
+              {assignee && (
+                <button type="button" className="link" onClick={() => select(assignee.id)}>
+                  {assignee.name}
+                </button>
+              )}
+              {waiting.length > 0 && <span className="muted">waits for {waiting.join(', ')}</span>}
+            </li>
+          )
+        })}
+      </ul>
+    </details>
   )
 }
 

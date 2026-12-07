@@ -23,8 +23,8 @@ import { type ControlCall, type ControlReply, isAppTool } from '../core/control-
 import { APP_NAME } from '../core/identity'
 import { PaneView } from '../core/tmux/pane-view'
 import { TmuxServer } from '../core/tmux/server'
-import type { AgentInfo, DiscardInfo, Entry, ProjectSettings, UiPush, UiRequest } from '../core/ui-protocol'
-import { type MergeStatus, type NewAgent, type PendingMerge, type Report, type SessionBranchRow, type Store, type StoredAgent, TASK_STATUSES, type Task, type TaskStatus, type WorktreeRow } from './store'
+import type { AgentInfo, DiscardInfo, Entry, ProjectSettings, TaskStatus, UiPush, UiRequest } from '../core/ui-protocol'
+import { type MergeStatus, type NewAgent, type PendingMerge, type Report, type SessionBranchRow, type Store, type StoredAgent, TASK_STATUSES, type Task, type WorktreeRow } from './store'
 import { type Worktree, type WorktreeManager, git, mainCheckout, runSetup } from './worktrees'
 
 interface Agent {
@@ -68,15 +68,20 @@ interface Agent {
 }
 
 /**
- * The main agent's role. Without it, Codex reads its read-only sandbox as "no changes at all" and
- * won't delegate them. shortcut: the minimum for T23; T34 writes the full coordinator instructions.
+ * The main agent's role (T34): a read-only coordinator that plans with the task list, delegates every
+ * change, and merges the results. Without it, Codex reads its read-only sandbox as "no changes at all".
  */
 const COORDINATOR = [
-  'You are the main agent in HussHuss. You coordinate: you can read this project but not change it, on purpose.',
-  'When files need to change, or a command needs to write, start a sub-agent with the husshuss spawn_agent tool and give it the task. Sub-agents can write.',
-  "Each writing sub-agent gets its own branch and worktree, started from your folder's last commit. Use writes: false for research or review.",
-  "When a writer hands in its report, read it, check its changes, and merge it into this session's branch with merge_agent. The user brings the session's work into their own checkout with Merge session branch.",
-  'Delegating is how changes are meant to be made here, not a way around your sandbox. Use wait_for_agent to get a sub-agent\'s result.',
+  'You are the main agent in HussHuss, a coordinator. You can read this project but not change it, on purpose: sub-agents make the changes, and you plan, check and merge their work.',
+  "Plan before you start anything. Split the request into tasks in the session's task list with create_task. When a task needs another's result, such as docs or tests for new code, or a change that calls a new function, give it blocked_by.",
+  'Start a sub-agent for each task that is ready, with spawn_agent and its task_id. Tasks that wait for nothing can run at the same time. Give each sub-agent everything it needs: it sees nothing of this conversation.',
+  "A writing sub-agent gets its own git branch and worktree, from your folder's last commit. Use writes: false for research or review.",
+  "After starting sub-agents, wait for them with wait_for_agent in the same turn, then reply. If you end your turn instead, each result that comes back while you're idle starts a turn of its own, which costs more. End your turn without waiting only when the work will take long and the user may want you meanwhile.",
+  "When a writer hands in its report, read it and check its changes, then merge it into this session's branch with merge_agent, which marks its task done. If something is wrong, ask it for changes with send_to_agent rather than starting over.",
+  'Start a blocked task only once the tasks it waits for are merged, so that its branch has their work.',
+  "Before you report back, read the merged result as a whole. If the parts don't fit together, start a follow-up task instead of passing the problem on.",
+  'Use ask_user only for a decision you cannot make yourself; otherwise decide, and say what you assumed. Stop work that is no longer needed with stop_agent.',
+  "The user brings the session's work into their own checkout with Merge session branch. Delegating is how changes are made here, not a way around your sandbox.",
 ].join(' ')
 /** A writing sub-agent on its own branch: what finishing means. */
 const WORKER = [
@@ -411,6 +416,9 @@ export class Agentd {
         if (writing)
           throw new Error(`${writing.info.name} is writing in ${folder}. This folder has no git branches to keep writers apart, so only one works there at a time: wait for it with wait_for_agent, then start the next.`)
         if (caller.stopping) throw new Error('You are being stopped, so you can start no sub-agents.')
+        const taskID = text(args.task_id)
+        const todo = taskID ? this.store.tasks(caller.info.id).find((t) => t.id === taskID) : undefined
+        if (taskID && !todo) throw new Error(`no task ${taskID} in this session's list`)
         const child = await this.launch(kind, name, folder, !writes, caller)
         const agent = this.agent(child.id)
         // Stopped while it started: it would outlive the agent it reports to.
@@ -426,7 +434,12 @@ export class Agentd {
           : writes
             ? 'It works in your folder: yours is not in a git worktree, so it has no branch of its own, and no other writer can work there until it finishes.'
             : 'It is read-only.'
-        return `Started sub-agent "${name}" with agent_id ${child.id}. ${where} Its result comes back when it finishes: call wait_for_agent, or it is sent to you as a message.`
+        if (todo) {
+          this.store.updateTask(caller.info.id, todo.id, { assignee: child.id, status: 'inProgress' })
+          this.broadcastAgents()
+        }
+        const assigned = todo ? ` It is assigned "${todo.title}", now inProgress; merging its branch marks it done.` : ''
+        return `Started sub-agent "${name}" with agent_id ${child.id}. ${where}${assigned} Its result comes back when it finishes: call wait_for_agent, or it is sent to you as a message.`
       }
       case 'submit_work': {
         if (!caller.parent) throw new Error('submit_work is for sub-agents: it hands a report to the agent that started you, and you have none.')
@@ -497,6 +510,7 @@ export class Agentd {
         const title = text(args.title)
         if (!title) throw new Error('create_task needs a title')
         const task = this.store.addTask(caller.info.id, { title, ...this.taskFields(caller, args) })
+        this.broadcastAgents()
         return JSON.stringify(this.taskView(caller, task), null, 2)
       }
       case 'update_task': {
@@ -509,6 +523,7 @@ export class Agentd {
         }
         const task = this.store.updateTask(caller.info.id, id, changes)
         if (!task) throw new Error(`no task ${id} in this session's list`)
+        this.broadcastAgents()
         return JSON.stringify(this.taskView(caller, task), null, 2)
       }
       case 'list_tasks': {
@@ -939,6 +954,7 @@ export class Agentd {
       this.reviews.delete(pending.id)
     }
     Object.assign(agent.info, { branch: undefined, removed: true, pendingMerge: undefined })
+    this.settleTasks(agent, 'failed')
     this.broadcastAgents()
     if (agent.parent) this.tell(agent.parent, `discard:${agent.info.id}`, `The user discarded ${name}'s branch, ${tree.branch}: its work is gone and it has ended. Don't wait for it or merge it.`)
     return `Discarded ${name}'s branch ${tree.branch} and its folder.`
@@ -976,6 +992,7 @@ export class Agentd {
     const outcome = await this.worktrees!.mergeBranch(own.path, branch, message, keepConflicts)
     if ('commit' in outcome) {
       if (outcome.count === 0) return { text: `${own.branch} already has everything on ${branch}: there was nothing to merge.` }
+      this.settleTasks(child, 'done')
       const commits = `${outcome.count} commit${outcome.count === 1 ? '' : 's'}`
       return { status: 'merged', commit: outcome.commit, text: `Merged ${name}: ${commits} from ${branch} into ${own.branch}, as ${outcome.commit}.${notMerged}` }
     }
@@ -1121,6 +1138,7 @@ export class Agentd {
       }
       case 'ended':
         if (!live) return
+        if (event.end.type === 'crashed') this.settleTasks(agent, 'failed')
         // A crash always reaches the parent (DESIGN §8); a stop only answers waiters, so stopping everything wakes no one.
         if (agent.waiters.size > 0 || event.end.type === 'crashed') this.deliver(agent, event.end.type === 'stopped' ? `${agent.info.name} was stopped.` : `${agent.info.name} crashed: ${event.end.message}`)
         return
@@ -1152,7 +1170,17 @@ export class Agentd {
   }
 
   private list(): AgentInfo[] {
-    return [...this.agents.values()].map((agent) => agent.info)
+    return [...this.agents.values()].map(({ info, parent }) => {
+      const tasks = parent ? [] : this.store.tasks(info.id)
+      return tasks.length ? { ...info, tasks } : info
+    })
+  }
+
+  /** The agent's open tasks follow its work (T34): done when its branch merges, failed when it crashes or is discarded. */
+  private settleTasks(agent: Agent, status: TaskStatus): void {
+    const open = this.store.tasks(agent.info.id).filter((t) => t.assignee === agent.info.id && (t.status === 'todo' || t.status === 'inProgress'))
+    for (const task of open) this.store.updateTask(agent.info.id, task.id, { status })
+    if (open.length) this.broadcastAgents()
   }
 
   private broadcastAgents(): void {

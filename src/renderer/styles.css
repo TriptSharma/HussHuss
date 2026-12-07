@@ -86,6 +86,14 @@ pre.error { color: var(--failed); }
 .composer button { height: 40px; padding: 0 14px; border-radius: 10px; }
 .composer p { flex: 1; margin: 0; align-self: center; }
 
+.tasks { margin-bottom: 8px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 10px; font-size: 13px; }
+.tasks summary { cursor: pointer; font-weight: 600; }
+.tasks ul { margin: 6px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; max-height: 25vh; overflow-y: auto; }
+.task { display: flex; align-items: baseline; gap: 8px; }
+.task-status { flex: none; min-width: 74px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; opacity: 0.7; }
+.task.done .task-title { text-decoration: line-through; opacity: 0.6; }
+.task.failed .task-status { color: var(--failed, #d33); opacity: 1; }
+.task.inProgress .task-status { opacity: 1; }
 .requests { display: flex; flex-direction: column; gap: 8px; max-height: 50vh; overflow-y: auto; }
 .requests:not(:empty) { padding-bottom: 8px; }
 .card { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--waiting) 55%, transparent); border-radius: 10px; }

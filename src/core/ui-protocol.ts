@@ -3,6 +3,20 @@ import type { AgentEvent, AgentKind, AgentStatus, Answer, Capability, RequestID 
 // The UI protocol between the app window and agentd (DESIGN.md §3.1): one JSON object per line over
 // a Unix socket. The window sends requests; agentd replies to each and pushes agent changes.
 
+export type TaskStatus = 'todo' | 'inProgress' | 'done' | 'failed'
+
+/** A task in a session's list (T33, T34). */
+export interface TaskInfo {
+  id: string
+  title: string
+  notes?: string
+  /** The agent doing it. */
+  assignee?: string
+  status: TaskStatus
+  /** Tasks that must be done first. */
+  blockedBy: string[]
+}
+
 export interface AgentInfo {
   id: string
   name: string
@@ -20,6 +34,8 @@ export interface AgentInfo {
   review?: boolean
   /** Its branch's merge, waiting for your review. */
   pendingMerge?: PendingReview
+  /** A main agent's session task list (T34), when it has one. */
+  tasks?: TaskInfo[]
   /** A writer's own branch, while its worktree is there to discard. */
   branch?: string
   /** Its branch and worktree were removed, after a merge or a discard, so it can't be resumed. */

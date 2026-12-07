@@ -1,8 +1,8 @@
 // The bridge between the window process and the UI. Types only, so both sides can import it.
 import type { AgentKind, Answer, RequestID } from '../core/agent/interface'
-import type { AgentInfo, DiscardInfo, Entry, PendingReview, ProjectSettings } from '../core/ui-protocol'
+import type { AgentInfo, DiscardInfo, Entry, PendingReview, ProjectSettings, TaskInfo } from '../core/ui-protocol'
 
-export type { AgentInfo, DiscardInfo, Entry, PendingReview, ProjectSettings }
+export type { AgentInfo, DiscardInfo, Entry, PendingReview, ProjectSettings, TaskInfo }
 
 /** `backlog` (every entry so far) arrives first on each watch, then one `entry` per event. */
 export type Update = { backlog: Entry[] } | { entry: Entry }

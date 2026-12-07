@@ -285,7 +285,7 @@ describe('Agentd', () => {
     // A sub-agent with writes: false runs read-only in its parent's folder.
     const reader = await control('lead', 'spawn_agent', { task: 'tool', name: 'reader', writes: false })
     // Only a writer on its own branch is told to hand in a report.
-    expect(notes.get('lead')).toContain('You coordinate')
+    expect(notes.get('lead')).toContain('You are the main agent in HussHuss, a coordinator.')
     expect(notes.get('writer')).toContain('submit_work')
     expect(notes.get('reader')).toBeUndefined()
     expect(reader.text).toContain('It is read-only.')
@@ -654,6 +654,42 @@ describe('Agentd', () => {
       await control('w', 'update_task', { task_id: build.task_id, status: 'done' })
       expect(JSON.parse((await control('lead', 'list_tasks', {})).text)[1]).toMatchObject({ blocked_by: [build.task_id], waiting_for: [] })
       expect(store.tasks(lead.id).map((t) => t.status)).toEqual(['done', 'todo'])
+      await done()
+    })
+
+    it('shows the task list on the main agent, and moves each task with its work (T34)', async () => {
+      const { base, lead, client, listed, control, ids, commit, submit, merge, done } = await setup()
+      const tasks = () => listed().find((a) => a.id === lead.id)?.tasks?.map((t) => [t.title, t.status, t.assignee && listed().find((a) => a.id === t.assignee)?.name])
+      const create = async (title: string) => (JSON.parse((await control('lead', 'create_task', { title })).text) as { task_id: string }).task_id
+      const start = async (name: string, task_id: string) => {
+        const started = await control('lead', 'spawn_agent', { task: 'reply ok', name, task_id })
+        const id = /agent_id ([\w-]+)/.exec(started.text)![1]!
+        ids.set(name, id)
+        await control('lead', 'wait_for_agent', { agent_id: id })
+        return { text: started.text, folder: join(base, 'trees', 'repo', `${name}-${id.replaceAll('-', '').slice(0, 8)}`) }
+      }
+      const mul = await create('Add mul')
+      const sub = await create('Add sub')
+      await waitUntil('tasks shown', () => tasks()?.length === 2)
+      expect(tasks()).toEqual([['Add mul', 'todo', undefined], ['Add sub', 'todo', undefined]])
+      expect((await control('lead', 'spawn_agent', { task: 'reply ok', name: 'x', task_id: 'nope' })).text).toBe("no task nope in this session's list")
+
+      // Starting a sub-agent on a task assigns it; merging its branch marks the task done.
+      const adder = await start('adder', mul)
+      expect(adder.text).toContain('It is assigned "Add mul", now inProgress; merging its branch marks it done.')
+      await waitUntil('in progress', () => tasks()?.[0]?.[1] === 'inProgress')
+      expect(tasks()?.[0]).toEqual(['Add mul', 'inProgress', 'adder'])
+      await commit(adder.folder, 'def add(a, b):\n    return a + b\n\ndef mul(a, b):\n    return a * b\n', 'Add mul')
+      await submit('adder')
+      expect((await merge('lead', 'adder')).text).toMatch(/^Merged adder/)
+      await waitUntil('done', () => tasks()?.[0]?.[1] === 'done')
+
+      // Discarding its branch marks it failed.
+      await start('subber', sub)
+      await client.call({ type: 'discard', agent: ids.get('subber')! })
+      await waitUntil('failed', () => tasks()?.[1]?.[1] === 'failed')
+      expect(tasks()).toEqual([['Add mul', 'done', 'adder'], ['Add sub', 'failed', 'subber']])
+      expect(listed().filter((a) => a.tasks).map((a) => a.id)).toEqual([lead.id])
       await done()
     })
 

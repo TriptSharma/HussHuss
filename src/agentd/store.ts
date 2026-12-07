@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { AgentKind, AgentStatus, SessionRef } from '../core/agent/interface'
-import type { Entry } from '../core/ui-protocol'
+import type { Entry, TaskInfo, TaskStatus } from '../core/ui-protocol'
 
 // agentd's store (DESIGN.md §5): SQLite through Node's built-in node:sqlite, so the app ships no
 // native modules. The store is the source of truth; tmux only holds running processes.
@@ -176,19 +176,9 @@ export interface Report {
   submittedAt: number
 }
 
-export const TASK_STATUSES = ['todo', 'inProgress', 'done', 'failed'] as const
-export type TaskStatus = (typeof TASK_STATUSES)[number]
-
+export const TASK_STATUSES: readonly TaskStatus[] = ['todo', 'inProgress', 'done', 'failed']
 /** A task in a session's list (T33): any agent in the session can read and change it. */
-export interface Task {
-  id: string
-  title: string
-  notes?: string
-  assignee?: string
-  status: TaskStatus
-  /** Tasks that must be done first. */
-  blockedBy: string[]
-}
+export type Task = TaskInfo
 
 export type MergeStatus = 'merged' | 'conflict' | 'pendingReview' | 'rejected'
 

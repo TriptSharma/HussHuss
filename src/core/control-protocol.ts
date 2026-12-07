@@ -31,6 +31,7 @@ export const TOOLS = [
         task: { type: 'string', description: 'Everything the sub-agent needs: it sees nothing of this conversation.' },
         name: { type: 'string', description: 'A short name for it, shown in the app.' },
         agent_type: { type: 'string', enum: ['claude-code', 'codex'], description: 'Which CLI runs it: Claude Code or Codex. Default: the same as you.' },
+        task_id: { type: 'string', description: "A task from the task list for it to do: it becomes the task's assignee, and the task inProgress." },
         writes: {
           type: 'boolean',
           description:
