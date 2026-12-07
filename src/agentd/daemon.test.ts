@@ -698,6 +698,45 @@ describe('Agentd', () => {
       await done()
     })
 
+    it("refuses a report whose branch conflicts with its parent's (T56)", async () => {
+      const { lead, spawn, commit, submit, merge, done } = await setup()
+      const session = lead.sessionBranch!
+      const state = async (folder: string) => [await git(folder, ['rev-parse', 'HEAD']), await git(folder, ['status', '--porcelain'])]
+      const first = await spawn('lead', 'first')
+      const second = await spawn('lead', 'second')
+      const third = await spawn('lead', 'third')
+      await commit(first, 'def add(a, b):\n    return a + b\n\ndef mul(a, b):\n    return a * b\n', 'Add mul')
+      await submit('first')
+      await merge('lead', 'first')
+
+      // The same line, changed on a branch from before that merge: refused, and neither folder changes.
+      await commit(second, 'def add(a, b):\n    return a + b\n\ndef sub(a, b):\n    return a - b\n', 'Add sub')
+      const before = [await state(second), await state(lead.workingDirectory)]
+      const refused = await submit('second')
+      expect(refused.isError).toBe(true)
+      expect(refused.text).toBe(
+        `Your report wasn't handed in: your branch conflicts with ${session}, which has changed since you started, in:\ncalc.py\n` +
+          `Run git merge ${session} in your folder, resolve the conflicts, commit, and call submit_work again.`,
+      )
+      expect([await state(second), await state(lead.workingDirectory)]).toEqual(before)
+      expect((await merge('lead', 'second')).text).toBe('second has no completion report, so its branch can\'t be merged. Ask it to commit its work and call submit_work.')
+
+      // Resolved in its own folder, it hands in, and the lead's merge is clean the first time.
+      await git(second, ['merge', session]).catch(() => undefined)
+      await writeFile(join(second, 'calc.py'), 'def add(a, b):\n    return a + b\n\ndef mul(a, b):\n    return a * b\n\ndef sub(a, b):\n    return a - b\n')
+      await git(second, ['commit', '-qam', 'Merge session'])
+      expect((await submit('second')).text).toMatch(/^Report submitted\./)
+      expect((await merge('lead', 'second')).text).toMatch(/^Merged second: 2 commits/)
+
+      // A writer whose change merges cleanly hands in as before.
+      await writeFile(join(third, 'notes.txt'), 'notes\n')
+      await git(third, ['add', 'notes.txt'])
+      await git(third, ['commit', '-qm', 'Notes'])
+      expect((await submit('third')).text).toMatch(/^Report submitted\./)
+      expect((await merge('lead', 'third')).text).toMatch(/^Merged third: 1 commit/)
+      await done()
+    })
+
     it('holds a launch until the writers it waits for are merged (T55)', async () => {
       const { base, lead, store, client, control, ids, spawn, commit, submit, merge, done } = await setup()
       const told = (text: string) => store.entries(lead.id).some((e) => e.event.type === 'userMessage' && e.event.message.text.includes(text))

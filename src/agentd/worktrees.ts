@@ -165,6 +165,24 @@ export class WorktreeManager {
     })
   }
 
+  /**
+   * The files that would conflict if `branch` were merged into `into`, from any folder of the repository,
+   * without touching a worktree: `git merge-tree` works on commits alone. Empty when it merges cleanly;
+   * undefined when this git is older than 2.38 and can't tell.
+   */
+  conflicts(folder: string, into: string, branch: string): Promise<string[] | undefined> {
+    const args = ['merge-tree', '--write-tree', '--name-only', '--no-messages', into, branch]
+    return new Promise((resolve, reject) =>
+      execFile('git', args, { cwd: folder, env: cleanEnvironment() }, (error, stdout, stderr) => {
+        if (!error) return resolve([])
+        // Exit 1: conflicts, listed after the merged tree's id. Anything else from an older git: its usage error.
+        if (error.code === 1 && stdout) return resolve(stdout.trim().split('\n').slice(1).filter(Boolean))
+        if (/usage: git merge-tree|unknown option/.test(stderr)) return resolve(undefined)
+        reject(new GitError(args, stderr || error.message))
+      }),
+    )
+  }
+
   /** A new branch and worktree from `from`'s HEAD, or from a snapshot `at`: its commit, with its uncommitted files as they were. */
   private async add(repo: string, from: string, name: string, agentID: string, at?: Snapshot): Promise<Worktree> {
     const prefix = await git(from, ['rev-parse', '--show-prefix'])

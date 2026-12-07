@@ -459,6 +459,7 @@ export class Agentd {
         const { assumptions } = args
         if (!Array.isArray(assumptions) || assumptions.some((a) => typeof a !== 'string')) throw new Error('assumptions must be a list of strings, one per decision, or [] for none')
         const listed = (assumptions as string[]).map((a) => a.trim()).filter((a) => a && !/^none\.?$/i.test(a))
+        await this.mergesCleanly(caller)
         const report = this.store.addReport(caller.info.id, { goal, approach, assumptions: listed })
         const waiting = caller.info.pendingMerge && this.reviews.get(caller.info.pendingMerge.id)
         if (waiting) {
@@ -1118,6 +1119,21 @@ export class Agentd {
     await this.dropWorktree(tree.repo, all)
     const shared = all.length > 1 ? `, which ${this.names(all.slice(1).map((a) => a.info.id))} shared too` : ''
     return `Discarded ${agent.info.name}'s branch ${tree.branch} and its folder${shared}.`
+  }
+
+  /**
+   * At submit_work (T56): a writer's branch must merge cleanly into its parent's as it is now, so the parent
+   * never gets a report for work it can't merge. merge_agent checks again, since the parent's branch may move.
+   */
+  private async mergesCleanly(writer: Agent): Promise<void> {
+    const into = writer.parent && ownBranch(writer.parent)
+    if (!into || !writer.worktree || writer.info.removed || !this.worktrees) return
+    const conflicts = await this.worktrees.conflicts(writer.worktree.path, into.branch, writer.worktree.branch)
+    if (!conflicts?.length) return // clean, or a git too old to tell: merge_agent finds out
+    throw new Error(
+      `Your report wasn't handed in: your branch conflicts with ${into.branch}, which has changed since you started, in:\n${conflicts.join('\n')}\n` +
+        `Run git merge ${into.branch} in your folder, resolve the conflicts, commit, and call submit_work again.`,
+    )
   }
 
   /** What merging an agent needs: its own branch, no turn running, a report, and no uncommitted changes to tracked files. Returns the report. */
