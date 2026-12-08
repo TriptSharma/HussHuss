@@ -185,7 +185,7 @@ Changes from the v1 sketch, settled while building T10:
 | Permission card | `can_use_tool` control request; answer allow, or deny with a reason | `item/commandExecution/requestApproval`, `item/fileChange/requestApproval`; answer accept or decline |
 | Question card | AskUserQuestion through `can_use_tool`; answer with `answers` | Built-in tool is off by default, so use the app's `ask_user` MCP tool |
 | Plan card | ExitPlanMode through `can_use_tool` with the plan text; deny with a message means "request changes" | Not supported, so `planApproval` is off |
-| `interrupt` | `interrupt` control request | `turn/interrupt` |
+| `interrupt` | `interrupt` control request, sent once the turn's first event arrives: one sent earlier is answered and dropped (T48) | `turn/interrupt` with the turn's id, sent once `turn/started` arrives: Codex refuses it earlier, even after `turn/start`'s reply names the turn (T48) |
 | `turnFinished` | `result` event | `turn/completed` (status completed or interrupted) |
 | Read-only | `--tools Read,Grep,Glob,AskUserQuestion`, plus the app's MCP tools | `sandbox: read-only`, `approvalPolicy: never` |
 | App MCP tools | `--mcp-config <json> --strict-mcp-config` | `mcp_servers` in the thread's `config` (JSON; `-c` splits keys at every dot), with `env_vars = ["AGENT_TOKEN"]` so the token stays off command lines; auto-accept the `mcpServer/elicitation/request` approvals for the app's own server |
