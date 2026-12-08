@@ -58,7 +58,7 @@ button:focus-visible { outline: 2px solid color-mix(in srgb, currentColor 45%, t
 .text th, .text td { border: 1px solid var(--border); padding: 4px 8px; }
 .notice, .request { margin: 0; }
 .notice { opacity: 0.55; font-style: italic; }
-.notice.error { opacity: 1; color: var(--failed); }
+.notice.error { opacity: 1; color: var(--failed); white-space: pre-wrap; overflow-wrap: anywhere; }
 .request.open { color: var(--waiting); }
 
 pre { margin: 0; padding: 10px 12px; border-radius: 6px; background: var(--subtle); overflow-x: auto; font: 12px/1.45 var(--mono); }

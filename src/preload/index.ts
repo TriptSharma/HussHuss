@@ -7,6 +7,14 @@ const on = <A extends unknown[]>(channel: string, listener: (...args: A) => void
   return () => void ipcRenderer.removeListener(channel, handler)
 }
 
+/** Electron puts "Error invoking remote method '<channel>': UiError: <code>: " before a failed call's message: you see only the message. */
+const invoke = (channel: string, ...args: unknown[]) =>
+  ipcRenderer.invoke(channel, ...args).catch((error: unknown) => {
+    throw new Error(cleanMessage(error instanceof Error ? error.message : String(error)))
+  })
+
+const cleanMessage = (message: string): string => message.replace(/^Error invoking remote method '[^']+': (\w+: )?([a-z]+[A-Z]\w*: )?/, '')
+
 const api: HussHussAPI = {
   onAgents(listener) {
     const off = on('agents:list', listener)
@@ -19,9 +27,9 @@ const api: HussHussAPI = {
     return off
   },
   onCommand: (listener) => on('app:command', listener),
-  menu: (items) => ipcRenderer.invoke('menu:popup', items),
-  kinds: () => ipcRenderer.invoke('agents:kinds'),
-  newChat: (kind) => ipcRenderer.invoke('agents:new', kind),
+  menu: (items) => invoke('menu:popup', items),
+  kinds: () => invoke('agents:kinds'),
+  newChat: (kind) => invoke('agents:new', kind),
   watch(agent, listener) {
     // Entries that arrive before the backlog are already in it.
     let ready = false
@@ -31,33 +39,33 @@ const api: HussHussAPI = {
       ready = true
       listener({ backlog })
     })
-    void ipcRenderer.invoke('agent:watch', agent)
+    void invoke('agent:watch', agent)
     return () => (offEntry(), offBacklog())
   },
-  send: (agent, text) => ipcRenderer.invoke('agent:send', agent, text),
-  respond: (agent, request, answer) => ipcRenderer.invoke('agent:respond', agent, request, answer),
-  interrupt: (agent) => ipcRenderer.invoke('agent:interrupt', agent),
-  stop: (agent) => ipcRenderer.invoke('agent:stop', agent),
-  resume: (agent) => ipcRenderer.invoke('agent:resume', agent),
-  fork: (agent, message, text, worktree) => ipcRenderer.invoke('agent:fork', agent, message, text, worktree),
-  mergeSession: (agent) => ipcRenderer.invoke('agent:mergeSession', agent),
-  projectSettings: (agent) => ipcRenderer.invoke('agent:projectSettings', agent),
-  setProjectSettings: (agent, script, review) => ipcRenderer.invoke('agent:setProjectSettings', agent, script, review),
-  setReview: (agent, on) => ipcRenderer.invoke('agent:setReview', agent, on),
-  discardInfo: (agent) => ipcRenderer.invoke('agent:discardInfo', agent),
-  discard: (agent) => ipcRenderer.invoke('agent:discard', agent),
-  reviewDiff: (merge) => ipcRenderer.invoke('review:diff', merge),
-  search: (query) => ipcRenderer.invoke('agents:search', query),
-  decideReview: (merge, report, approve, feedback, rejected) => ipcRenderer.invoke('review:decide', merge, report, approve, feedback, rejected),
+  send: (agent, text) => invoke('agent:send', agent, text),
+  respond: (agent, request, answer) => invoke('agent:respond', agent, request, answer),
+  interrupt: (agent) => invoke('agent:interrupt', agent),
+  stop: (agent) => invoke('agent:stop', agent),
+  resume: (agent) => invoke('agent:resume', agent),
+  fork: (agent, message, text, worktree) => invoke('agent:fork', agent, message, text, worktree),
+  mergeSession: (agent) => invoke('agent:mergeSession', agent),
+  projectSettings: (agent) => invoke('agent:projectSettings', agent),
+  setProjectSettings: (agent, script, review) => invoke('agent:setProjectSettings', agent, script, review),
+  setReview: (agent, on) => invoke('agent:setReview', agent, on),
+  discardInfo: (agent) => invoke('agent:discardInfo', agent),
+  discard: (agent) => invoke('agent:discard', agent),
+  reviewDiff: (merge) => invoke('review:diff', merge),
+  search: (query) => invoke('agents:search', query),
+  decideReview: (merge, report, approve, feedback, rejected) => invoke('review:decide', merge, report, approve, feedback, rejected),
   async openTerminal(agent, cols, rows, listener) {
     const off = on('terminal:data', (id: string, data: Uint8Array) => id === agent && listener(data))
     try {
-      await ipcRenderer.invoke('terminal:open', agent, cols, rows)
+      await invoke('terminal:open', agent, cols, rows)
     } catch (error) {
       off()
       throw error
     }
-    return () => (off(), void ipcRenderer.invoke('terminal:close', agent).catch(() => undefined))
+    return () => (off(), void invoke('terminal:close', agent).catch(() => undefined))
   },
   terminalInput: (agent, data) => ipcRenderer.send('terminal:input', agent, data),
   resizeTerminal: (agent, cols, rows) => ipcRenderer.send('terminal:resize', agent, cols, rows),
