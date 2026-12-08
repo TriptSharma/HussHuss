@@ -703,7 +703,8 @@ describe('Agentd', () => {
       // The main agent can message a grandchild; it's told who it's from, and the reply goes to the main agent, not to ws's parent.
       await control('lead', 'send_to_agent', { agent_id: id('ws'), message: 'reply hello' })
       await waitUntil('reply to the lead', () => told(lead.id, `Sub-agent "ws" (agent_id ${id('ws')}) finished:\n\necho: From lead:\n\nreply hello`))
-      expect(told(id('w'), 'Sub-agent "ws"')).toBe(false)
+      // Not 'Sub-agent "ws"': under load ws's "pong" can finish before w waits, and is then also sent to w as a message.
+      expect(told(id('w'), 'reply hello')).toBe(false)
 
       // stop_agent stops the agent and everything under it, and leaves the rest alone.
       expect((await control('lead', 'stop_agent', { agent_id: id('w') })).text).toBe(
