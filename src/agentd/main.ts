@@ -26,6 +26,9 @@ mkdirSync(dirname(socket), { recursive: true, mode: 0o700 })
 const store = Store.open(join(dirname(socket), 'husshuss.db'))
 const control = join(dirname(socket), 'control.sock')
 const mcp = { script: join(__dirname, 'mcp.js'), socket: control }
+// Codex agents' own CODEX_HOME (T46); Codex refuses one that doesn't exist, `codex login` included.
+const codexHome = join(dirname(socket), 'codex')
+mkdirSync(codexHome, { recursive: true, mode: 0o700 })
 const hub = new RunnerHub(join(dirname(socket), 'runner.sock'))
 // The agents keep running in tmux: the next agentd reattaches them. Not hub.close(): it would wait for
 // the runners' connections, which only this process exiting drops.
@@ -34,7 +37,7 @@ const quit = () => void agentd.close().then(() => (store.close(), process.exit(0
 const agentd = new Agentd({
   adapters: {
     'claude-code': tmux && locateClaude() ? new ClaudeCodeAdapter({ tmux, script: runner, hub, mcp }) : undefined,
-    codex: tmux && locateCodex() ? new CodexAdapter({ tmux, script: runner, hub, mcp }) : undefined,
+    codex: tmux && locateCodex() ? new CodexAdapter({ tmux, script: runner, hub, mcp, home: codexHome }) : undefined,
     fake: new FakeAgentAdapter(),
   },
   stamp: String(statSync(__filename).mtimeMs),

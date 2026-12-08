@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
-import { accessSync, constants } from 'node:fs'
-import { join } from 'node:path'
+import { accessSync, constants, copyFileSync, mkdirSync, readdirSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { CONTROL_SOCKET_ENV, MCP_SERVER } from '../../control-protocol'
 import { SEARCH_PATH } from '../../tmux/tmux'
@@ -37,6 +38,12 @@ export interface CodexOptions extends RunnerOptions {
   effort?: string
   /** The app's MCP shim and agentd's control socket (DESIGN.md §7); without it agents get no app tools. */
   mcp?: { script: string; socket: string }
+  /**
+   * The app's own Codex folder (CODEX_HOME), with its own login (T46): your `~/.codex` holds your
+   * AGENTS.md, config and MCP servers, and would collect the agents' chats and trust entries. Codex's
+   * own folder, with all of that, when missing (the opt-in real-agent tests).
+   */
+  home?: string
 }
 
 export class CodexAdapter implements AgentAdapter {
@@ -67,12 +74,20 @@ export class CodexAdapter implements AgentAdapter {
   }
 
   private async start(config: LaunchConfig, start: CodexStart, id = ''): Promise<AgentSession> {
+    const { home } = this.options
+    const environment: Record<string, string> = home ? { CODEX_HOME: home } : {}
+    if (home) {
+      const signedIn = await promisify(execFile)(this.codex, ['login', 'status'], { env: { ...process.env, ...environment } }).then(() => true, () => false)
+      if (!signedIn) throw new AgentError('launchFailed', `Codex isn't signed in for HussHuss. Its agents have their own Codex login, apart from yours. Sign in once by running this in a terminal:\n\nCODEX_HOME='${home}' codex login`)
+      const thread = (start.params as { threadId?: string }).threadId
+      if (thread) adoptThread(thread, home)
+    }
     // Read-only: nothing can be written, so nothing needs asking (spike T05). Otherwise every command
     // that isn't known to be safe asks first.
     const policy = config.readOnly ? { sandbox: 'read-only', approvalPolicy: 'never' } : { sandbox: 'workspace-write', approvalPolicy: 'untrusted' }
     // Codex's own sub-agents (`collaboration.spawn_agent`, on by default) shadow HussHuss's spawn_agent:
     // the model picks them, and they inherit the parent's sandbox and stream into the parent's chat.
-    const overrides = { mcp_servers: await this.mcpServers(), agents: { enabled: false }, ...(this.options.effort ? { model_reasoning_effort: this.options.effort } : {}) }
+    const overrides = { mcp_servers: this.mcpServers(), agents: { enabled: false }, ...(this.options.effort ? { model_reasoning_effort: this.options.effort } : {}) }
     start.params = {
       ...start.params,
       cwd: config.workingDirectory,
@@ -83,18 +98,16 @@ export class CodexAdapter implements AgentAdapter {
     }
     // Your `notify` program would run after every agent's turn.
     const cli = [this.codex, ...DISABLED_FEATURES, '-c', 'notify=[]', 'app-server']
-    return startRunner(this.options, { kind: this.kind, id }, this.capabilities, config, cli, {}, start)
+    return startRunner(this.options, { kind: this.kind, id }, this.capabilities, config, cli, environment, start)
   }
 
   /**
-   * Config overrides for `mcp_servers`: the user's own servers off, the app's on (DESIGN.md §4.2). They
-   * go in the thread's `config` as JSON, not as `-c`: Codex splits `-c` keys at every dot, quoted or not.
+   * Config overrides for `mcp_servers`: the app's server (DESIGN.md §4.2). Your own servers are in your
+   * `~/.codex`, which agents don't read (T46). They go in the thread's `config` as JSON, not as `-c`:
+   * Codex splits `-c` keys at every dot, quoted or not.
    */
-  private async mcpServers(): Promise<Record<string, unknown>> {
-    // Listed with plugins off, as they run: a plugin's servers can't be switched off one by one.
-    const { stdout } = await promisify(execFile)(this.codex, [...DISABLED_FEATURES, 'mcp', 'list', '--json']).catch(() => ({ stdout: '[]' }))
-    const theirs = (JSON.parse(stdout) as { name: string; enabled?: boolean }[]).filter((server) => server.enabled !== false && server.name !== MCP_SERVER)
-    const servers: Record<string, unknown> = Object.fromEntries(theirs.map((server) => [server.name, { enabled: false }]))
+  private mcpServers(): Record<string, unknown> {
+    const servers: Record<string, unknown> = {}
     const { mcp } = this.options
     if (mcp) {
       servers[MCP_SERVER] = {
@@ -111,4 +124,23 @@ export class CodexAdapter implements AgentAdapter {
     }
     return servers
   }
+}
+
+/**
+ * Chats from before agents had their own Codex folder are in yours (T46): one is copied over the first
+ * time it resumes or forks, to the same place under `sessions`, where Codex finds it by its id.
+ */
+export function adoptThread(thread: string, home: string, yours = process.env.CODEX_HOME ?? join(homedir(), '.codex')): void {
+  const find = (codexHome: string) => {
+    try {
+      return (readdirSync(join(codexHome, 'sessions'), { recursive: true }) as string[]).find((path) => path.endsWith(`-${thread}.jsonl`))
+    } catch {
+      return undefined // no chats there
+    }
+  }
+  if (find(home)) return
+  const path = find(yours)
+  if (!path) return // Codex then reports it unknown
+  mkdirSync(dirname(join(home, 'sessions', path)), { recursive: true })
+  copyFileSync(join(yours, 'sessions', path), join(home, 'sessions', path))
 }
