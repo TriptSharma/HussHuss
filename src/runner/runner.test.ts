@@ -135,9 +135,27 @@ describe('Runner, when the CLI exits or stops', () => {
     const { runner, toCli, cli } = setup()
     runner.send(user('one'))
     runner.send(user('two'))
+    cli({ type: 'messageStarted', id: 'm1' })
     runner.interrupt()
     cli({ type: 'turnFinished', outcome: { type: 'interrupted' } })
     expect(toCli).toEqual(['user:one', 'interrupt', 'user:two'])
+  })
+
+  it("holds a Stop until the CLI's first line for the turn, and drops it if the turn ends first (T48)", () => {
+    const { runner, toCli, cli } = setup()
+    runner.send(user('one'))
+    expect(runner.interrupt()).toBe(true)
+    expect(toCli).toEqual(['user:one']) // the CLI hasn't started the turn: it would drop the Stop
+    cli({ type: 'messageStarted', id: 'm1' })
+    expect(toCli).toEqual(['user:one', 'interrupt'])
+    cli({ type: 'turnFinished', outcome: { type: 'interrupted' } })
+
+    runner.send(user('two'))
+    runner.send(user('three'))
+    runner.interrupt()
+    cli({ type: 'turnFinished', outcome: { type: 'failed', message: 'x' } }) // ended before it began: not sent into 'three'
+    cli({ type: 'messageStarted', id: 'm3' })
+    expect(toCli).toEqual(['user:one', 'interrupt', 'user:two', 'user:three'])
   })
 })
 

@@ -11,6 +11,12 @@ export class Runner {
   private turnRunning = false
   private stopping = false
   private cliExited = false
+  /**
+   * Nothing from the CLI since it was sent the running turn's message. A Stop now would reach it before
+   * that turn has started, and both CLIs drop it then, so it waits for the CLI's first line (T48).
+   */
+  private quiet = false
+  private stopHeld = false
 
   constructor(
     private readonly protocol: CliProtocol,
@@ -28,7 +34,11 @@ export class Runner {
   }
 
   cliLine(line: string): void {
+    this.quiet = false
     for (const event of this.protocol.read(line)) this.dispatch(event)
+    if (!this.stopHeld) return
+    this.stopHeld = false
+    this.toCli(this.protocol.interrupt())
   }
 
   send(message: OutgoingMessage): void {
@@ -47,7 +57,8 @@ export class Runner {
   /** False when no turn is running. */
   interrupt(): boolean {
     if (!this.turnRunning) return false
-    this.toCli(this.protocol.interrupt())
+    if (this.quiet) this.stopHeld = true
+    else this.toCli(this.protocol.interrupt())
     for (const id of [...this.open.keys()]) this.dispatch({ type: 'requestResolved', id })
     return true
   }
@@ -75,6 +86,7 @@ export class Runner {
       case 'turnFinished':
         this.open.clear()
         this.turnRunning = false
+        this.stopHeld = false // the turn it was for is over
         this.emit(event)
         return this.next()
     }
@@ -86,6 +98,7 @@ export class Runner {
     const message = this.queue.shift()
     if (!message) return
     this.turnRunning = true
+    this.quiet = true
     this.emit({ type: 'userMessage', message })
     this.emit({ type: 'turnStarted' })
     this.toCli(this.protocol.user(message.text))
