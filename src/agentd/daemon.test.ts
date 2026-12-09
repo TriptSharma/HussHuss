@@ -155,11 +155,7 @@ describe('Agentd', () => {
     await again.call({ type: 'watch', agent: lead })
     expect(backlog.slice(0, -1)).toEqual(entries) // the history, then why it ended
     expect(backlog.at(-1)).toEqual({ event: { type: 'ended', end: { type: 'stopped' } }, status: 'done' })
-    await expect(again.call({ type: 'send', agent: lead, text: 'hi' })).rejects.toMatchObject({ code: 'sessionEnded' })
-
-    expect(await again.call({ type: 'resume', agent: lead })).toMatchObject({ id: lead, status: 'idle' })
-    await expect(again.call({ type: 'resume', agent: lead })).rejects.toThrow('already running')
-    await waitUntil('idle broadcast', () => agents.find((a) => a.id === lead)?.status === 'idle')
+    // Your message resumes it first.
     await again.call({ type: 'send', agent: lead, text: 'recall' })
     await waitUntil('reply', () => after.some((e) => e.event.type === 'turnFinished'))
     expect(after.filter((e) => e.event.type === 'textDelta').map((e) => (e.event as { text: string }).text).join('')).toContain('apple')
@@ -227,7 +223,7 @@ describe('Agentd', () => {
 
     const told = (id: string) => store.entries(id).flatMap((e) => (e.event.type === 'userMessage' && e.event.message.author === 'system' ? [e.event.message.text] : []))
     const before = told(lead).length // a sub-agent that finished before the lead waited for it was also sent to it as a message
-    await again.call({ type: 'resume', agent: lead })
+    await again.call({ type: 'send', agent: lead, text: 'hello again' })
     await waitUntil('brought back', () => [busy, deep, asker].every((id) => status(id) !== 'done'))
     expect([status(finished), status(broken), status(late)]).toEqual(['done', 'done', 'done'])
     const continueText = 'HussHuss restarted and stopped you before you finished your turn. Continue your task from where you left off: your conversation so far is above.'
@@ -572,7 +568,7 @@ describe('Agentd', () => {
       expect(existsSync(two)).toBe(false)
       expect(await git(lead.workingDirectory, ['branch', '--list', 'husshuss/two-*'])).toBe('')
       expect((await merge('lead', 'two')).text).toBe("two's branch was already merged or discarded, and its folder removed.")
-      await expect(client.call({ type: 'resume', agent: ids.get('two')! })).rejects.toThrow("can't be resumed")
+      await expect(client.call({ type: 'send', agent: ids.get('two')!, text: 'more' })).rejects.toThrow("can't be resumed")
       // adder's folder kept its untracked __pycache__, so it stays until the user discards it, after seeing what goes.
       expect(await client.call({ type: 'discardInfo', agent: ids.get('adder')! })).toEqual({ branch: expect.stringMatching(/^husshuss\/adder-/), commits: 0, files: ['__pycache__/'] })
       expect(existsSync(adder)).toBe(true)

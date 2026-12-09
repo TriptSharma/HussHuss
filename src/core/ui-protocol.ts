@@ -104,7 +104,6 @@ export type UiCall =
   | { type: 'interrupt'; agent: string }
   | { type: 'stop'; agent: string }
   /** Starts a new process for an ended agent's stored session, with the same id and history. Resolves with its AgentInfo. */
-  | { type: 'resume'; agent: string }
   /**
    * Starts a new chat holding the agent's conversation up to and including its message `message`, then sends it
    * `text` if given: an edited message of yours (T31). Without `message` the new chat starts empty, for editing your first message. Resolves with its AgentInfo.

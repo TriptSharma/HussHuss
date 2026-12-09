@@ -361,7 +361,7 @@ export class Agentd {
     }
   }
 
-  /** The app's Resume: starts the agent, then brings back the sub-agents a restart cut off and tells it about them (T52). */
+  /** Your message to an ended chat: starts the agent, then brings back the sub-agents a restart cut off and tells it about them (T52). */
   private async resumeChat(agent: Agent): Promise<AgentInfo> {
     const info = await this.resume(agent)
     await this.bringBack(agent, (note) => note && this.tell(agent, 'restart', note))
@@ -891,8 +891,11 @@ export class Agentd {
         return { stamp: this.stamp, kinds: this.kinds() }
       case 'launch':
         return this.launch(request.kind, request.name, request.workingDirectory, request.readOnly ?? false, undefined, request.git)
-      case 'send':
-        return this.agent(request.agent).session.send({ text: request.text, author: 'user' })
+      case 'send': {
+        const agent = this.agent(request.agent)
+        if (!isRunning(agent)) await this.resumeChat(agent) // your message to an ended chat resumes it first
+        return agent.session.send({ text: request.text, author: 'user' })
+      }
       case 'respond': {
         const agent = this.agent(request.agent)
         const ask = agent.asks.get(request.request)
@@ -912,8 +915,6 @@ export class Agentd {
         return this.agent(request.agent).session.interrupt()
       case 'stop':
         return this.agent(request.agent).session.stop()
-      case 'resume':
-        return this.resumeChat(this.agent(request.agent))
       case 'fork':
         return this.fork(this.agent(request.agent), request.message, request.text, request.worktree)
       case 'mergeSession': {

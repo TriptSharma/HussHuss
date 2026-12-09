@@ -35,12 +35,11 @@ export interface HussHussAPI {
   newChat(kind: AgentKind): Promise<AgentInfo | undefined>
   /** The agent's updates: its backlog first, then each event; returns the unsubscribe. */
   watch(agent: string, listener: (update: Update) => void): () => void
+  /** Resumes an ended chat first, from its stored session. */
   send(agent: string, text: string): Promise<void>
   respond(agent: string, request: RequestID, answer: Answer): Promise<void>
   interrupt(agent: string): Promise<void>
   stop(agent: string): Promise<void>
-  /** Starts an ended agent again from its stored session. */
-  resume(agent: string): Promise<AgentInfo>
   /** A new chat holding the agent's conversation up to and including its message `message`, sent `text` if given (an edited message). Without `message` it starts empty. */
   /** `worktree`: for a chat with its own branch, share it or get a new one with the files as they were at `message`. */
   fork(agent: string, message?: string, text?: string, worktree?: 'same' | 'new'): Promise<AgentInfo>

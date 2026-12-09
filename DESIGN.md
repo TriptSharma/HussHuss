@@ -244,7 +244,7 @@ A forked reader shares its folder. A forked writer stays under the original's pa
 
 **Quit and relaunch.** Nothing happens to the agents, because agentd keeps running. On launch the UI reconnects to agentd and renders from the store.
 
-**Reboot.** agentd starts at login and finds no tmux windows, so it marks running agents as stopped. Their history stays readable, and "Resume" calls the adapter's `resume` in a new window.
+**Reboot.** agentd starts at login and finds no tmux windows, so it marks running agents as stopped. Their history stays readable, and your next message to one calls the adapter's `resume` in a new window first.
 
 - **Cut off or finished.** An agent the restart stopped mid-turn (`running`, `waitingInput` or `waitingPermission`) was cut off. One that was `idle` had finished, and its result was delivered or is held for its parent.
 - **Resuming a chat brings back its cut-off sub-agents** (T52), then theirs, all the way down. Each gets a message saying a restart stopped it and it should continue. Finished ones stay ended, and so do forks and sub-agents whose folder was removed.
@@ -273,7 +273,7 @@ A forked reader shares its folder. A forked writer stays under the original's pa
 |---|---|
 | CLI process exits unexpectedly | Agent marked failed. The parent gets a message, the task is marked failed, and the worktree is kept. |
 | agentd restarts | Runners buffer events and reconnect. agentd rebuilds its state from the store and tmux. Agents whose window is gone are stopped; resuming a chat brings back the sub-agents that were cut off (§6, Reboot). |
-| tmux server killed | Agents marked stopped. Resume is available. |
+| tmux server killed | Agents marked stopped. Your next message resumes one. |
 | Merge conflict | The merge is marked as a conflict and sent to the parent's conflict path (§6). |
 | Limit reached | `spawn_agent` returns a clear error, and the parent decides whether to queue or wait. |
 

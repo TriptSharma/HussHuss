@@ -361,11 +361,14 @@ function AgentChat({ agent, agents, origin, select, treeOpen, toggleTree, jump }
           <RequestCard key={key} request={request} respond={(answer) => window.husshuss.respond(agent.id, request.id, answer).catch(fail)} />
         ))}
       </div>
-      {ended ? (
-        <Resume agent={agent} fail={fail} />
+      {ended && agent.removed ? (
+        <div className="composer column">
+          <p className="muted">This agent has ended. Its branch was merged or discarded, so it takes no more messages.</p>
+        </div>
       ) : (
         <Composer
           turnRunning={turnRunning}
+          ended={ended}
           send={(text) => {
             atBottom.current = true
             return window.husshuss.send(agent.id, text)
@@ -463,32 +466,6 @@ function TaskList({ agent, agents, select, collapsed }: { agent: AgentInfo; agen
         })}
       </ul>
     </details>
-  )
-}
-
-/** An ended chat keeps its history; Resume starts the agent again from its stored session, unless its branch is gone. */
-function Resume({ agent, fail }: { agent: AgentInfo; fail: (error: unknown) => void }) {
-  const [starting, setStarting] = useState(false)
-  if (agent.removed)
-    return (
-      <div className="composer column">
-        <p className="muted">This agent has ended. Its branch was merged or discarded, so it can't be resumed.</p>
-      </div>
-    )
-  const resume = () => {
-    setStarting(true)
-    window.husshuss
-      .resume(agent.id)
-      .catch(fail)
-      .finally(() => setStarting(false))
-  }
-  return (
-    <div className="composer column">
-      <p className="muted">This chat has ended.</p>
-      <button type="button" disabled={starting} onClick={resume}>
-        {starting ? 'Resuming…' : 'Resume'}
-      </button>
-    </div>
   )
 }
 
@@ -627,21 +604,27 @@ function DiscardCard({ agent, close, done, fail }: { agent: AgentInfo; close: ()
 
 interface ComposerProps {
   turnRunning: boolean
+  /** An ended chat: your message resumes it first. */
+  ended: boolean
   send: (text: string) => Promise<void>
   stop: () => void
   fail: (error: unknown) => void
 }
 
 /** Enter sends (also mid-turn: the agent queues it), Shift+Enter adds a line. */
-function Composer({ turnRunning, send, stop, fail }: ComposerProps) {
+function Composer({ turnRunning, ended, send, stop, fail }: ComposerProps) {
   const [text, setText] = useState('')
+  const [resuming, setResuming] = useState(false)
   const submit = () => {
-    if (text.trim() === '') return
+    if (text.trim() === '' || resuming) return
     setText('')
-    send(text).catch((error: unknown) => {
-      setText((current) => current || text)
-      fail(error)
-    })
+    setResuming(ended)
+    send(text)
+      .catch((error: unknown) => {
+        setText((current) => current || text)
+        fail(error)
+      })
+      .finally(() => setResuming(false))
   }
   return (
     <form
@@ -653,7 +636,7 @@ function Composer({ turnRunning, send, stop, fail }: ComposerProps) {
     >
       <textarea
         aria-label="Message"
-        placeholder="Message the agent"
+        placeholder={ended ? 'This chat has ended. Send a message to resume it.' : 'Message the agent'}
         rows={1}
         autoFocus
         value={text}
@@ -670,8 +653,8 @@ function Composer({ turnRunning, send, stop, fail }: ComposerProps) {
           Stop
         </button>
       ) : (
-        <button type="submit" disabled={text.trim() === ''}>
-          Send
+        <button type="submit" disabled={text.trim() === '' || resuming}>
+          {resuming ? 'Resuming…' : 'Send'}
         </button>
       )}
     </form>
