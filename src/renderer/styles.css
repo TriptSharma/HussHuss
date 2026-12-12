@@ -20,8 +20,8 @@ button:focus-visible { outline: 2px solid color-mix(in srgb, currentColor 45%, t
 .app { display: flex; flex-direction: column; height: 100%; }
 .panes { flex: 1; min-height: 0; display: flex; position: relative; }
 /* The title bar is hidden: the top strips drag the window, and the sidebar clears the traffic lights. */
-.sidebar { width: 220px; flex: none; padding: 52px 16px 16px; box-sizing: border-box; border-right: 1px solid var(--border); -webkit-app-region: drag; }
-.sidebar { display: flex; flex-direction: column; gap: 8px; }
+.sidebar { width: 250px; flex: none; padding: 52px 12px 16px; box-sizing: border-box; border-right: 1px solid var(--border); background: var(--subtle); -webkit-app-region: drag; overflow-y: auto; }
+.sidebar { display: flex; flex-direction: column; gap: 14px; }
 .sidebar button { -webkit-app-region: no-drag; }
 .new-chat { padding: 6px 10px; text-align: left; }
 .chats { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
@@ -199,13 +199,10 @@ mark { background: color-mix(in srgb, currentColor 22%, transparent); color: inh
 .titlebar .status-word { margin-left: 4px; }
 
 /* The chat sidebar (T58): back to the board, then chats by project, each with its title and status. */
-.to-board { display: flex; align-items: center; gap: 6px; padding: 5px 10px; text-align: left; }
-.to-board span:first-child { flex: 1; }
-.badge { min-width: 16px; padding: 0 5px; border-radius: 8px; background: color-mix(in srgb, var(--added) 30%, transparent); font-size: 11px; text-align: center; }
-.badge.needs { background: color-mix(in srgb, var(--waiting) 40%, transparent); }
 .project { display: flex; flex-direction: column; gap: 2px; }
 .project + .project { margin-top: 8px; }
-.project h2 { margin: 4px 8px 2px; font-size: 11px; font-weight: 600; opacity: 0.55; }
+.project { display: flex; flex-direction: column; gap: 2px; }
+.project h2 { margin: 0 10px 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; opacity: 0.6; }
 .chat-link .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* A note from HussHuss, like a sub-agent's result, as a divider you can open (T58); and a message from the agent that started this one. */
@@ -230,9 +227,11 @@ mark { background: color-mix(in srgb, currentColor 22%, transparent); color: inh
 .chip.failed, .chip.task-failed { color: var(--failed); background: color-mix(in srgb, var(--failed) 16%, transparent); }
 .chip.task-inProgress { color: var(--waiting); background: color-mix(in srgb, var(--waiting) 16%, transparent); }
 button.chip:disabled { opacity: 1; }
-.chat-row { flex-direction: column; align-items: stretch; gap: 1px; }
+.chat-row { flex-direction: column; align-items: stretch; gap: 2px; padding: 8px 10px; border-radius: 8px; }
+.chat-row.selected .name { font-weight: 600; }
 .chat-row .line { display: flex; align-items: center; gap: 8px; }
-.chat-row .sub { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-row .sub { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-row .dot { width: 7px; height: 7px; }
 .steps { display: flex; flex-direction: column; padding: 2px 0; border: 1px solid var(--border); border-radius: 10px; }
 .steps .tool details { border: none; border-radius: 0; }
 .steps > * + * { border-top: 1px solid color-mix(in srgb, currentColor 7%, transparent); }
@@ -343,3 +342,18 @@ button.chip:disabled { opacity: 1; }
 .flow-rules { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 0 20px 16px; padding: 12px 16px; border: 1px solid var(--border); border-radius: 10px; font-size: 12px; line-height: 1.45; }
 .flow-rules p { margin: 0; }
 @media (max-width: 900px) { .flow-rules { grid-template-columns: minmax(0, 1fr); } }
+
+/* The chat sidebar, as option A's mockup (T58). */
+.side-new { display: flex; align-items: center; gap: 6px; padding: 8px 12px; }
+.search-box { -webkit-app-region: no-drag; display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 7px; background: var(--subtle); opacity: 0.9; }
+.search-box svg, .search-box kbd { flex: none; opacity: 0.6; }
+.search-box kbd { font: inherit; font-size: 11px; }
+.sidebar .search-box .search { flex: 1; min-width: 0; padding: 0; border: none; background: none; outline: none; }
+.side-nav { display: flex; flex-direction: column; gap: 2px; }
+.side-row { display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; border: none; border-radius: 8px; background: none; text-align: left; }
+.side-row[aria-pressed='true'] { background: var(--subtle); }
+.side-label { display: flex; align-items: center; gap: 8px; }
+.side-label svg { opacity: 0.7; }
+.side-row .dot { width: 7px; height: 7px; }
+.count { min-width: 18px; padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, currentColor 12%, transparent); font-size: 11px; font-weight: 600; text-align: center; box-sizing: border-box; }
+.count.needs { background: color-mix(in srgb, var(--waiting) 16%, transparent); color: var(--waiting); }

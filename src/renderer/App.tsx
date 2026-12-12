@@ -128,21 +128,46 @@ export function App() {
       ) : (
         <div className="panes">
           <aside className="sidebar">
-            <button type="button" className="to-board" title="Every agent, by what it needs from you" onClick={() => setView('board')}>
-              <span>← Board</span>
-              {requests > 0 && (
-                <span className="badge needs" title="Questions and permission requests waiting for you">
-                  {requests}
-                </span>
-              )}
-              {reviews > 0 && (
-                <span className="badge" title="Merges waiting for your review">
-                  {reviews}
-                </span>
-              )}
+            {/* Laid out as option A's mockup, with All agents for the board (T58). */}
+            <button type="button" className="new-chat side-new" disabled={!!starting || kinds.length === 0} title="⌘N: Claude Code · ⌥⌘N: Codex" onClick={pickNewChat}>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+              {starting ? 'Starting…' : 'New chat'}
             </button>
-            {newChatButton}
-            <input ref={searchBox} className="search" type="search" placeholder="Search chats" aria-label="Search chats" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && setQuery('')} />
+            <label className="search-box">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" />
+                <path d="m20 20-3.5-3.5" />
+              </svg>
+              <input ref={searchBox} className="search" type="search" placeholder="Search chats" aria-label="Search chats" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && setQuery('')} />
+              <kbd>⌘F</kbd>
+            </label>
+            <nav className="side-nav" aria-label="Views">
+              <button type="button" className="side-row" title="Every agent, by what it needs from you" onClick={() => setView('board')}>
+                <span className="side-label">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                    <rect x="3" y="3" width="7" height="18" rx="1.5" />
+                    <rect x="14" y="3" width="7" height="11" rx="1.5" />
+                  </svg>
+                  All agents
+                </span>
+              </button>
+              <button type="button" className="side-row" title="Questions and permission requests waiting for you, on the board" onClick={() => setView('board')}>
+                <span className="side-label">
+                  <span className="dot waitingInput" />
+                  Needs you
+                </span>
+                {requests > 0 && <span className="count needs">{requests}</span>}
+              </button>
+              <button type="button" className="side-row" aria-pressed={view === 'review'} title="Merges waiting for your review" onClick={() => review()}>
+                <span className="side-label">
+                  <span className="dot" />
+                  Review
+                </span>
+                {reviews > 0 && <span className="count">{reviews}</span>}
+              </button>
+            </nav>
             {searching ? (
               <SearchResults hits={hits} query={query} agents={agents} kindLabel={KIND_LABEL} open={(hit) => (open(hit.agent), setJump({ agent: hit.agent, index: hit.index, n: Date.now() }))} />
             ) : (
@@ -152,6 +177,7 @@ export function App() {
                     <h2>{project}</h2>
                     {rows.map(({ agent: a, depth }) => {
                       const team = crew(a, agents).total
+                      const word = statusWord(a, true)
                       return (
                         <button
                           key={a.id}
@@ -162,11 +188,11 @@ export function App() {
                         >
                           <span className="line">
                             <span className="name">{chatTitle(a)}</span>
-                            <span className={`status-word ${a.requests?.length ? 'waitingInput' : a.status}`}>{statusWord(a, true)}</span>
+                            <span className={`dot ${a.requests?.length ? 'waitingInput' : a.status}`} title={word} />
                           </span>
                           <span className="muted sub">
                             {KIND_LABEL[a.kind]}
-                            {team > 0 && ` · ${team} sub-agent${team === 1 ? '' : 's'}`}
+                            {team > 0 && ` · ${team} agent${team === 1 ? '' : 's'}`} · {word.toLowerCase()}
                           </span>
                         </button>
                       )
