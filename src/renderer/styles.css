@@ -19,12 +19,6 @@ button[aria-pressed='true'] { background: color-mix(in srgb, currentColor 18%, t
 button:focus-visible { outline: 2px solid color-mix(in srgb, currentColor 45%, transparent); outline-offset: 1px; }
 .app { display: flex; flex-direction: column; height: 100%; }
 .panes { flex: 1; min-height: 0; display: flex; }
-/* The status bar (T38): thin, and empty when nothing is at work or waiting. */
-.statusbar { height: 24px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 8px; border-top: 1px solid var(--border); font-size: 12px; }
-.status-item { display: inline-flex; align-items: center; gap: 6px; padding: 1px 8px; border: none; border-radius: 4px; background: none; color: inherit; font: inherit; }
-.status-item:hover, .status-item[aria-pressed='true'] { background: var(--subtle); }
-.inbox { display: flex; flex-direction: column; gap: 16px; }
-.inbox-from { margin: 0 0 6px; }
 /* The title bar is hidden: the top strips drag the window, and the sidebar clears the traffic lights. */
 .sidebar { width: 220px; flex: none; padding: 52px 16px 16px; box-sizing: border-box; border-right: 1px solid var(--border); -webkit-app-region: drag; }
 .sidebar { display: flex; flex-direction: column; gap: 8px; }
@@ -32,7 +26,6 @@ button:focus-visible { outline: 2px solid color-mix(in srgb, currentColor 45%, t
 .new-chat { padding: 6px 10px; text-align: left; }
 .chats { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
 .chat-link { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: none; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; }
-.chat-link .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-link.selected { background: var(--subtle); }
 /* The top pane (T37): the session's agent tree, under the title bar. */
 .tree-pane { flex: none; max-height: 35vh; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
@@ -160,3 +153,67 @@ mark { background: color-mix(in srgb, currentColor 22%, transparent); color: inh
 .switcher ul { list-style: none; margin: 0; padding: 6px; overflow-y: auto; }
 .switcher li { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; cursor: default; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .switcher li[aria-selected='true'] { background: var(--subtle); }
+
+/* The board (T58): the home view, every agent by what it needs from you. The top bar drags the window and clears the traffic lights. */
+.board { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.board-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 10px 20px 10px 88px; border-bottom: 1px solid var(--border); -webkit-app-region: drag; }
+.board-bar h1 { margin: 0 8px 0 0; font-size: 14px; font-weight: 600; }
+.board-bar button, .board-bar input { -webkit-app-region: no-drag; }
+.board-bar .search { margin-left: auto; width: 180px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--subtle); color: inherit; font: inherit; }
+.board-bar .new-chat { padding: 5px 12px; }
+.pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.pills button { padding: 3px 11px; border-radius: 999px; background: none; }
+.pills button[aria-pressed='true'] { background: CanvasText; color: Canvas; border-color: transparent; }
+.board-error { margin: 8px 20px 0; }
+.board-columns { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; padding: 14px 20px 20px; }
+.board-column { min-width: 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+.board-column h2 { display: flex; align-items: center; gap: 6px; margin: 0 0 2px; font-size: 12px; font-weight: 600; }
+.col-needsYou h2 .dot { background: var(--waiting); }
+.col-working h2 .dot { background: var(--running); }
+.col-review h2 .dot { background: var(--added); }
+.empty-column { margin: 0; font-size: 12px; }
+.board-card { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--subtle); cursor: default; }
+.board-card:hover { border-color: color-mix(in srgb, currentColor 28%, transparent); }
+.board-card.needs { border-color: color-mix(in srgb, var(--waiting) 55%, transparent); background: color-mix(in srgb, var(--waiting) 6%, transparent); }
+.board-card.needs .card { padding: 0; border: none; }
+.board-card.quiet { background: none; }
+.board-card p { margin: 0; }
+.card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.card-head .muted { flex: none; font-size: 11px; }
+.card-title { padding: 0; border: none; background: none; color: inherit; font: inherit; font-weight: 600; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.card-title:hover { background: none; text-decoration: underline; }
+.card-meta { font-size: 11px; opacity: 0.65; overflow-wrap: anywhere; }
+.card-text { line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.progress { height: 4px; border-radius: 2px; background: var(--border); }
+.progress > div { height: 100%; border-radius: 2px; background: var(--running); }
+@media (max-width: 960px) { .board-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); overflow-y: auto; } .board-column { overflow: visible; } }
+@media (max-width: 600px) { .board-columns { grid-template-columns: minmax(0, 1fr); } .board-bar { padding-left: 20px; padding-top: 36px; } }
+
+/* Status in words (T58), coloured like the dots were. */
+.status-word { flex: none; font-size: 11px; opacity: 0.7; white-space: nowrap; }
+.status-word.running { color: var(--running); opacity: 1; }
+.status-word.waitingInput, .status-word.waitingPermission { color: var(--waiting); opacity: 1; }
+.status-word.failed { color: var(--failed); opacity: 1; }
+.titlebar .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.titlebar .muted { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.titlebar .status-word { margin-left: 4px; }
+
+/* The chat sidebar (T58): back to the board, then chats by project, each with its title and status. */
+.to-board { display: flex; align-items: center; gap: 6px; padding: 5px 10px; text-align: left; }
+.to-board span:first-child { flex: 1; }
+.badge { min-width: 16px; padding: 0 5px; border-radius: 8px; background: color-mix(in srgb, var(--added) 30%, transparent); font-size: 11px; text-align: center; }
+.badge.needs { background: color-mix(in srgb, var(--waiting) 40%, transparent); }
+.project { display: flex; flex-direction: column; gap: 2px; }
+.project + .project { margin-top: 8px; }
+.project h2 { margin: 4px 8px 2px; font-size: 11px; font-weight: 600; opacity: 0.55; }
+.chat-link .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* A note from HussHuss, like a sub-agent's result, as one event line (T58); and a message from the agent that started this one. */
+.event { margin: 0; padding-left: 10px; border-left: 2px solid var(--border); font-size: 12px; }
+.event > summary, p.event { opacity: 0.75; cursor: default; }
+.event[open] > summary { margin-bottom: 6px; }
+.parent-message { align-self: flex-start; max-width: 80%; display: flex; flex-direction: column; gap: 3px; }
+.parent-message .from { margin: 0; font-size: 11px; }
+.parent-message .user { max-width: none; border: 1px solid var(--border); background: none; }
+.tool .phrase { flex: none; }
+.tool .tool-name { margin: 0 10px; }

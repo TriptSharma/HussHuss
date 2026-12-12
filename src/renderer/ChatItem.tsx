@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm'
 import type { FileDiff, OutgoingMessage } from '../core/agent/interface'
 import { isAppTool } from '../core/control-protocol'
 import { diffLineKind, diffLines, diffStats } from './diff'
+import { toolPhrase } from './tool-phrase'
 import { type Item, answerSummary, requestTitle } from './transcript'
 
 /** Starts a chat forked at agent message `message` (or empty, without one) and sends it `text`, if given. */
@@ -14,10 +15,11 @@ export type Fork = (message?: string, text?: string) => void
  * `fork` (stable) offers "Fork from here" on an agent message, and "Edit and fork" on one of yours: forked
  * at `forkAt`, the agent message before it, or empty when there's none. `forkBlocked` says why it's off.
  */
-export const ChatItem = memo(function ChatItem({ item, fork, forkAt, forkBlocked }: { item: Item; fork?: Fork; forkAt?: string; forkBlocked?: string }) {
+export const ChatItem = memo(function ChatItem({ item, fork, forkAt, forkBlocked, names, parent }: { item: Item; fork?: Fork; forkAt?: string; forkBlocked?: string; names?: Names; parent?: string }) {
   switch (item.kind) {
     case 'user':
-      return <UserMessage message={item.message} fork={fork} forkAt={forkAt} forkBlocked={forkBlocked} />
+      if (item.message.author === 'system') return <EventLine text={item.message.text} />
+      return <UserMessage message={item.message} fork={fork} forkAt={forkAt} forkBlocked={forkBlocked} parent={parent} />
     case 'text':
       return (
         <div className="agent-message">
@@ -34,7 +36,7 @@ export const ChatItem = memo(function ChatItem({ item, fork, forkAt, forkBlocked
         </div>
       )
     case 'tool':
-      return <ToolCallView item={item} />
+      return <ToolCallView item={item} names={names} />
     case 'request':
       return <RequestLine item={item} />
     case 'notice':
@@ -42,7 +44,29 @@ export const ChatItem = memo(function ChatItem({ item, fork, forkAt, forkBlocked
   }
 })
 
-function UserMessage({ message, fork, forkAt, forkBlocked }: { message: OutgoingMessage; fork?: Fork; forkAt?: string; forkBlocked?: string }) {
+/** Gives an agent's name by id, for tool calls that act on one. */
+export type Names = (id: string) => string | undefined
+
+/** A note from HussHuss (T58), like a sub-agent's result or a merge: one line, opened for the rest. */
+function EventLine({ text }: { text: string }) {
+  const [first = '', ...rest] = text.trim().split('\n')
+  const body = rest.join('\n').trim()
+  const line = first.replace(/ \(agent_id [^)]*\)/g, '').replace(/:$/, '')
+  if (!body) return <p className="event">{line}</p>
+  return (
+    <details className="event">
+      <summary>{line}</summary>
+      <div className="text">
+        <Markdown remarkPlugins={[remarkGfm]} components={components}>
+          {body}
+        </Markdown>
+      </div>
+    </details>
+  )
+}
+
+/** `parent`: the name of the agent that started this one, which writes its messages with `author: 'parent'`. */
+function UserMessage({ message, fork, forkAt, forkBlocked, parent }: { message: OutgoingMessage; fork?: Fork; forkAt?: string; forkBlocked?: string; parent?: string }) {
   const [draft, setDraft] = useState<string>()
   if (fork && draft !== undefined)
     return (
@@ -66,12 +90,16 @@ function UserMessage({ message, fork, forkAt, forkBlocked }: { message: Outgoing
         </div>
       </form>
     )
+  if (message.author === 'parent')
+    return (
+      <div className="parent-message">
+        <p className="from muted">From {parent ?? 'its parent'}</p>
+        <div className="user">{message.text}</div>
+      </div>
+    )
   return (
     <div className="user-message">
-      <div className="user">
-        {message.author !== 'user' && <span className="muted">{message.author}: </span>}
-        {message.text}
-      </div>
+      <div className="user">{message.text}</div>
       {fork && (
         <button type="button" className="fork" disabled={!!forkBlocked} title={forkBlocked ?? 'Edit this message in a new chat'} onClick={() => setDraft(message.text)}>
           Edit and fork
@@ -105,8 +133,9 @@ export const components: Components = {
   a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noreferrer" />,
 }
 
-function ToolCallView({ item }: { item: Extract<Item, { kind: 'tool' }> }) {
+function ToolCallView({ item, names }: { item: Extract<Item, { kind: 'tool' }>; names?: Names }) {
   const { call, result } = item
+  const phrase = toolPhrase(call, names)
   const state = item.open ? 'running' : result?.isError ? 'failed' : 'idle'
   if (isAppTool(call.name, 'submit_work')) return <ReportView item={item} state={state} />
   if (isAppTool(call.name, 'merge_agent')) return <MergeView item={item} state={state} />
@@ -115,8 +144,10 @@ function ToolCallView({ item }: { item: Extract<Item, { kind: 'tool' }> }) {
       <details>
         <summary>
           <span className={`dot ${state}`} role="img" aria-label={item.open ? 'running' : result?.isError ? 'failed' : 'finished'} />
-          <strong>{call.name}</strong> <span className="muted">{call.summary}</span>
+          <span className="phrase">{phrase.text}</span> {phrase.detail && <span className="muted">{phrase.detail}</span>}
         </summary>
+        <p className="label">Tool</p>
+        <p className="mono tool-name">{call.name}</p>
         <p className="label">Input</p>
         <pre>{prettyJSON(call.inputJSON)}</pre>
         {result?.output && (

@@ -40,7 +40,7 @@ export function sessionTree(agents: AgentInfo[], agent: AgentInfo): { agent: Age
 const RANK: Partial<Record<AgentInfo['status'], number>> = { waitingInput: 0, waitingPermission: 0, running: 1 }
 
 /**
- * The quick switcher's list (T40): the agents whose name, or their session's main agent's name, contains `query`.
+ * The quick switcher's list (T40): the agents whose name or title, or their session's main agent's, contains `query`.
  * Those waiting for you come first, then those at work, then the rest, each group in tree order.
  */
 export function switcherMatches(agents: AgentInfo[], query: string): AgentInfo[] {
@@ -48,6 +48,6 @@ export function switcherMatches(agents: AgentInfo[], query: string): AgentInfo[]
   const q = query.trim().toLowerCase()
   return agentTree(agents)
     .map((row) => row.agent)
-    .filter((a) => !q || a.name.toLowerCase().includes(q) || rootOf(a, byID).name.toLowerCase().includes(q))
+    .filter((a) => !q || [a, rootOf(a, byID)].some((b) => (b.title ?? b.name).toLowerCase().includes(q)))
     .sort((a, b) => (RANK[a.status] ?? 2) - (RANK[b.status] ?? 2))
 }

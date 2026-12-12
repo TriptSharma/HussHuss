@@ -1,0 +1,64 @@
+import type { AgentInfo } from '../preload/api'
+import { rootOf } from './agent-tree'
+
+export type Column = 'needsYou' | 'working' | 'review' | 'finished'
+
+/** A main chat's name: its title, from your first message, or else its agent's name. */
+export const chatTitle = (agent: AgentInfo): string => agent.title ?? agent.name
+
+/** The project's folder name, or `Other` for a chat started outside one. */
+export const projectName = (agent: AgentInfo): string => agent.project?.split('/').filter(Boolean).at(-1) ?? 'Other'
+
+/** Status in words (T58): a main chat that finished its turn is waiting for your next message. */
+export function statusWord(agent: AgentInfo, main: boolean): string {
+  if (agent.requests?.length) return 'Needs you'
+  switch (agent.status) {
+    case 'idle':
+      return main ? 'Your turn' : 'Idle'
+    case 'running':
+      return 'Working'
+    case 'waitingInput':
+    case 'waitingPermission':
+      return 'Needs you'
+    case 'done':
+      return 'Ended'
+    case 'failed':
+      return 'Failed'
+  }
+}
+
+/**
+ * The board's columns (T58). Any agent with an open request needs you, one whose merge waits for review
+ * is ready to merge, one at work is working. Only main chats (and forks) are listed as finished: a
+ * finished sub-agent is part of its session's card. Newest first, except requests, oldest first.
+ */
+export function board(agents: AgentInfo[]): Record<Column, AgentInfo[]> {
+  const byID = new Map(agents.map((a) => [a.id, a]))
+  const columns: Record<Column, AgentInfo[]> = { needsYou: [], working: [], review: [], finished: [] }
+  for (const agent of [...agents].reverse()) {
+    if (agent.requests?.length) columns.needsYou.push(agent)
+    else if (agent.pendingMerge) columns.review.push(agent)
+    else if (agent.status === 'running' || agent.status === 'waitingInput' || agent.status === 'waitingPermission') columns.working.push(agent)
+    else if (rootOf(agent, byID) === agent) columns.finished.push(agent)
+  }
+  const since = (a: AgentInfo) => Math.min(...(a.requests ?? []).map((r) => r.since))
+  columns.needsYou.sort((a, b) => since(a) - since(b))
+  return columns
+}
+
+/** The session's sub-agents under a main chat, and how many are at work. */
+export function crew(agent: AgentInfo, agents: AgentInfo[]): { total: number; working: number } {
+  const byID = new Map(agents.map((a) => [a.id, a]))
+  const under = agents.filter((a) => a !== agent && a.parent && rootOf(a, byID) === agent)
+  return { total: under.length, working: under.filter((a) => a.status === 'running').length }
+}
+
+/** Main chats grouped by project, for the sidebar (T58), projects in order of their newest chat. */
+export function byProject<T extends { agent: AgentInfo }>(rows: T[]): { project: string; rows: T[] }[] {
+  const groups = new Map<string, T[]>()
+  for (const row of rows) {
+    const name = projectName(row.agent)
+    groups.set(name, [...(groups.get(name) ?? []), row])
+  }
+  return [...groups].map(([project, rows]) => ({ project, rows }))
+}

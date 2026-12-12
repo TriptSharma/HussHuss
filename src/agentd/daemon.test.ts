@@ -123,19 +123,22 @@ describe('Agentd', () => {
     await dir.remove()
   })
 
-  it('keeps ended agents after a restart, with their history, and resumes them', async () => {
+  it('keeps ended agents after a restart, with their history and titles, and resumes them', async () => {
     const dir = await tempDir('agentd resume')
     const store = Store.open(join(dir.path, 'husshuss.db'))
     const adapter = new FakeAgentAdapter() // shared, so the second agentd can resume the first one's fake sessions
     const first = new Agentd({ adapters: { fake: adapter }, stamp: 's', onQuit: () => undefined, store })
     await first.listen(join(dir.path, 'one.sock'))
     const entries: Entry[] = []
-    const client = await UiClient.connect(join(dir.path, 'one.sock'), { agents: () => undefined, backlog: () => undefined, entry: (_, e) => entries.push(e), closed: () => undefined })
+    let live: AgentInfo[] = []
+    const client = await UiClient.connect(join(dir.path, 'one.sock'), { agents: (a) => (live = a), backlog: () => undefined, entry: (_, e) => entries.push(e), closed: () => undefined })
     const { id: lead } = (await client.call({ type: 'launch', kind: 'fake', name: 'lead', workingDirectory: dir.path })) as AgentInfo
     const { id: other } = (await client.call({ type: 'launch', kind: 'fake', name: 'other', workingDirectory: dir.path })) as AgentInfo
     await client.call({ type: 'watch', agent: lead })
-    await client.call({ type: 'send', agent: lead, text: 'remember apple' })
+    await client.call({ type: 'send', agent: lead, text: 'remember apple\nand nothing else' })
     await waitUntil('turn', () => entries.some((e) => e.event.type === 'turnFinished'))
+    // A main chat is named from the first line of your first message (T58).
+    await waitUntil('title', () => live.find((a) => a.id === lead)?.title === 'remember apple')
     await client.call({ type: 'stop', agent: other })
     client.close()
     await first.close() // lead was still running; with no tmux to find it in, the next agentd counts it as gone
@@ -148,9 +151,9 @@ describe('Agentd', () => {
     const after: Entry[] = []
     const again = await UiClient.connect(join(dir.path, 'two.sock'), { agents: (a) => (agents = a), backlog: (_, b) => (backlog = b), entry: (_, e) => after.push(e), closed: () => undefined })
     await waitUntil('agents', () => agents.length === 2)
-    expect(agents.map(({ name, status }) => ({ name, status }))).toEqual([
-      { name: 'lead', status: 'done' },
-      { name: 'other', status: 'done' },
+    expect(agents.map(({ name, title, status }) => ({ name, title, status }))).toEqual([
+      { name: 'lead', title: 'remember apple', status: 'done' },
+      { name: 'other', title: undefined, status: 'done' },
     ])
     await again.call({ type: 'watch', agent: lead })
     expect(backlog.slice(0, -1)).toEqual(entries) // the history, then why it ended

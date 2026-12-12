@@ -171,6 +171,12 @@ function cut(entries: Entry[], message: string): Entry[] {
 
 /** The branch an agent owns, which merge_agent merges into: a main agent's session branch, or a writer's own. A reader owns none. */
 /** The folder whose files an agent's messages are snapshotted from: its session worktree, or its own while it has one. */
+/** A chat's title: the first line of a message, cut to fit a card. */
+export const titleOf = (text: string): string => {
+  const line = text.trim().split('\n')[0]!.trim()
+  return line.length > 60 ? `${line.slice(0, 59).trimEnd()}…` : line
+}
+
 const snapshotted = (agent: Agent): string | undefined => agent.sessionBranch?.worktree ?? (agent.info.removed ? undefined : agent.worktree?.path)
 /** The ref that keeps an agent's snapshots. */
 const snapshotRef = (id: string) => `refs/${APP_NAME.toLowerCase()}/snapshots/${id}`
@@ -298,6 +304,8 @@ export class Agentd {
     if (stored.review) info.review = true
     if (stored.forkedFrom) info.forkedFrom = stored.forkedFrom
     if (stored.worktree) Object.assign(info, existsSync(stored.worktree.path) ? { branch: stored.worktree.branch } : { removed: true })
+    const first = stored.parentID ? undefined : this.store.firstMessage(stored.id)
+    if (first) info.title = titleOf(first)
     const agent: Agent = {
       info,
       session: endedSession(stored.sessionRef),
@@ -1389,7 +1397,10 @@ export class Agentd {
       agent.info.status = entry.status
       this.store.setStatus(agent.info.id, entry.status)
     }
-    if (statusChanged || requestsChanged) this.broadcastAgents()
+    // A main chat is named from your first message (T58).
+    const titled = event.type === 'userMessage' && event.message.author === 'user' && !agent.info.parent && !agent.info.title
+    if (titled) agent.info.title = titleOf(event.message.text)
+    if (statusChanged || requestsChanged || titled) this.broadcastAgents()
   }
 
   /**
@@ -1469,9 +1480,12 @@ export class Agentd {
   }
 
   private list(): AgentInfo[] {
-    return [...this.agents.values()].map(({ info, parent }) => {
+    return [...this.agents.values()].map((agent) => {
+      const { info, parent } = agent
+      let root = agent
+      while (root.parent) root = root.parent
       const tasks = parent ? [] : this.store.tasks(info.id)
-      return tasks.length ? { ...info, tasks } : info
+      return { ...info, ...(root.project && { project: root.project }), ...(tasks.length && { tasks }) }
     })
   }
 

@@ -2,6 +2,7 @@ import { type ReactNode, useState } from 'react'
 import type { AgentKind, AgentStatus } from '../core/agent/interface'
 import type { AgentInfo, SearchHit } from '../preload/api'
 import { rootOf, switcherMatches } from './agent-tree'
+import { chatTitle } from './columns'
 
 // Search across chats and the quick switcher (T40).
 
@@ -34,11 +35,11 @@ export function SearchResults({ hits, query, agents, kindLabel, open }: { hits?:
         return (
           <button key={`${hit.agent}:${hit.index}`} type="button" className="search-hit" onClick={() => open(hit)}>
             <span className="search-hit-from">
-              {agent.name}
+              {root === agent ? chatTitle(agent) : agent.name}
               <span className="muted">
                 {' '}
                 · {kindLabel[agent.kind]}
-                {root !== agent && ` · in ${root.name}`}
+                {root !== agent && ` · in ${chatTitle(root)}`}
               </span>
             </span>
             <span className="search-hit-text">
@@ -85,11 +86,11 @@ export function Switcher({ agents, labels, open, close }: { agents: AgentInfo[];
             return (
               <li key={agent.id} id={`switch-${agent.id}`} role="option" aria-selected={agent === current} onMouseMove={() => setAt(matches.indexOf(agent))} onClick={() => pick(agent)}>
                 <span className={`dot ${agent.status}`} aria-hidden />
-                <span className="name">{agent.name}</span>
+                <span className="name">{root === agent ? chatTitle(agent) : agent.name}</span>
                 <span className="muted">
                   {' '}
                   · {labels.kind[agent.kind]} · {labels.status[agent.status]}
-                  {root !== agent && ` · in ${root.name}`}
+                  {root !== agent && ` · in ${chatTitle(root)}`}
                 </span>
               </li>
             )

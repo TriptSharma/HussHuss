@@ -10,9 +10,9 @@ type Outcome = { text: string; error?: boolean }
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /** Merges waiting for your review (T28), one at a time: the completion report beside the diff. */
-export function ReviewQueue({ agents }: { agents: AgentInfo[] }) {
+export function ReviewQueue({ agents, initial }: { agents: AgentInfo[]; initial?: string }) {
   const waiting = agents.filter((a) => a.pendingMerge)
-  const [current, setCurrent] = useState<string>()
+  const [current, setCurrent] = useState(initial)
   const [outcome, setOutcome] = useState<Outcome>()
   const shown = waiting.find((a) => a.pendingMerge!.id === current) ?? waiting[0]
   const name = (id: string) => agents.find((a) => a.id === id)?.name ?? id

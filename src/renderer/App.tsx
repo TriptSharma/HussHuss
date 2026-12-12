@@ -2,6 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState }
 import type { AgentKind, AgentStatus } from '../core/agent/interface'
 import type { AgentInfo, Command, DiscardInfo, ProjectSettings, SearchHit, TaskInfo } from '../preload/api'
 import { conversations, rootOf, sessionTree } from './agent-tree'
+import { Board } from './Board'
+import { byProject, chatTitle, projectName, statusWord } from './columns'
 import { ChatItem } from './ChatItem'
 import { chatMenu, lastReply } from './commands'
 import { RequestCard } from './RequestCard'
@@ -27,8 +29,9 @@ export function App() {
   const [selected, setSelected] = useState<string>()
   const [error, setError] = useState<string>()
   const [starting, setStarting] = useState<AgentKind>()
-  // The chat, or a view opened from the status bar (T38).
-  const [view, setView] = useState<'chat' | 'review' | 'inbox'>('chat')
+  // The board is home (T58); a chat, or the review of a merge, opens from it.
+  const [view, setView] = useState<'board' | 'chat' | 'review'>('board')
+  const [reviewing, setReviewing] = useState<string>()
   // The agent tree pane stays as you left it, across chats and launches.
   const [treeOpen, setTreeOpen] = useState(() => localStorage.getItem(TREE_OPEN) === '1')
   const setTree = (open: boolean) => {
@@ -39,12 +42,14 @@ export function App() {
   treeRef.current = treeOpen
   useEffect(() => window.husshuss.onAgents(setAgents), [])
   // A clicked notification (T39).
-  useEffect(() => window.husshuss.onOpen((target) => ('agent' in target ? (setSelected(target.agent), setView('chat')) : setView('review'))), [])
+  useEffect(() => window.husshuss.onOpen((target) => ('agent' in target ? (setSelected(target.agent), setView('chat')) : (setReviewing(undefined), setView('review')))), [])
   useEffect(() => void window.husshuss.kinds().then(setKinds), [])
   const agent = agents.find((a) => a.id === selected)
   const byID = new Map(agents.map((a) => [a.id, a]))
   const session = agent && rootOf(agent, byID)
   const open = (id: string) => (setSelected(id), setView('chat'))
+  const review = (merge?: string) => (setReviewing(merge), setView('review'))
+  const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e))
   // Search across chats (T40): results replace the chat list, and opening one scrolls its chat to the message.
   const [query, setQuery] = useState('')
   const [hits, setHits] = useState<SearchHit[]>()
@@ -54,7 +59,7 @@ export function App() {
     setHits(undefined)
     if (!searching) return
     let current = true
-    const timer = setTimeout(() => void window.husshuss.search(query.trim()).then((found) => current && setHits(found), (e: unknown) => current && (setHits([]), setError(e instanceof Error ? e.message : String(e)))), 200)
+    const timer = setTimeout(() => void window.husshuss.search(query.trim()).then((found) => current && setHits(found), (e: unknown) => current && (setHits([]), fail(e))), 200)
     return () => ((current = false), clearTimeout(timer))
   }, [query, searching])
   // The quick switcher (⌘K), and the app menu's other shortcuts (T41). Stop, fork and the terminal are the open chat's.
@@ -63,7 +68,11 @@ export function App() {
   const commands = useRef<(command: Command) => void>(undefined)
   commands.current = (command) => {
     if (command === 'switcher') setSwitching((on) => !on)
-    if (command === 'search') searchBox.current?.select()
+    if (command === 'search') {
+      // Search lives in the chat sidebar: from the board, it opens there.
+      setView((v) => (v === 'board' ? 'chat' : v))
+      setTimeout(() => searchBox.current?.select())
+    }
     if (command === 'newChat' && kinds.includes('claude-code')) newChat('claude-code')
     if (command === 'newCodexChat' && kinds.includes('codex')) newChat('codex')
     if (command === 'tree' && agent && view === 'chat') setTree(!treeRef.current)
@@ -72,13 +81,6 @@ export function App() {
   // New chat asks which CLI when there's more than one, in a native menu.
   const pickNewChat = () =>
     kinds.length === 1 ? newChat(kinds[0]!) : void window.husshuss.menu(kinds.map((kind) => ({ id: kind, label: KIND_LABEL[kind] }))).then((kind) => kind && newChat(kind as AgentKind))
-  // The status bar's agent count opens the tree: of the open chat's session, or else of the first session with agents at work.
-  const showAgents = () => {
-    const busy = agents.filter((a) => a.status === 'running' || a.status === 'waitingInput' || a.status === 'waitingPermission')
-    if (busy.length && !busy.some((a) => rootOf(a, byID) === session)) setSelected(rootOf(busy[0]!, byID).id)
-    setView('chat')
-    setTree(true)
-  }
 
   // The project's setup script can take minutes, so the button says it's starting.
   const newChat = (kind: AgentKind) => {
@@ -86,132 +88,87 @@ export function App() {
     setStarting(kind)
     window.husshuss
       .newChat(kind)
-      .then(
-        (info) => info && setSelected(info.id),
-        (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
-      )
+      .then((info) => info && open(info.id), fail)
       .finally(() => setStarting(undefined))
   }
+  const newChatButton = (
+    <button type="button" className="new-chat" disabled={!!starting || kinds.length === 0} title="⌘N: Claude Code · ⌥⌘N: Codex" onClick={pickNewChat}>
+      {starting ? 'Starting…' : 'New chat'}
+    </button>
+  )
+  const requests = agents.reduce((n, a) => n + (a.requests?.length ?? 0), 0)
+  const reviews = agents.filter((a) => a.pendingMerge).length
 
   return (
     <div className="app">
-      <div className="panes">
-        <aside className="sidebar">
-          <button type="button" className="new-chat" disabled={!!starting || kinds.length === 0} title="⌘N: Claude Code · ⌥⌘N: Codex" onClick={pickNewChat}>
-            {starting ? 'Starting…' : 'New chat'}
-          </button>
-          <input ref={searchBox} className="search" type="search" placeholder="Search chats" aria-label="Search chats" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && setQuery('')} />
-          {searching ? (
-            <SearchResults hits={hits} query={query} agents={agents} kindLabel={KIND_LABEL} open={(hit) => (open(hit.agent), setJump({ agent: hit.agent, index: hit.index, n: Date.now() }))} />
+      {view === 'board' ? (
+        <Board agents={agents} kindLabel={KIND_LABEL} open={open} review={review} newChat={newChatButton} error={error} fail={fail} />
+      ) : (
+        <div className="panes">
+          <aside className="sidebar">
+            <button type="button" className="to-board" title="Every agent, by what it needs from you" onClick={() => setView('board')}>
+              <span>← Board</span>
+              {requests > 0 && (
+                <span className="badge needs" title="Questions and permission requests waiting for you">
+                  {requests}
+                </span>
+              )}
+              {reviews > 0 && (
+                <span className="badge" title="Merges waiting for your review">
+                  {reviews}
+                </span>
+              )}
+            </button>
+            {newChatButton}
+            <input ref={searchBox} className="search" type="search" placeholder="Search chats" aria-label="Search chats" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && setQuery('')} />
+            {searching ? (
+              <SearchResults hits={hits} query={query} agents={agents} kindLabel={KIND_LABEL} open={(hit) => (open(hit.agent), setJump({ agent: hit.agent, index: hit.index, n: Date.now() }))} />
+            ) : (
+              <nav className="chats">
+                {byProject(conversations(agents).reverse()).map(({ project, rows }) => (
+                  <section key={project} className="project">
+                    <h2>{project}</h2>
+                    {rows.map(({ agent: a, depth }) => (
+                      <button
+                        key={a.id}
+                        type="button"
+                        className={a.id === session?.id && view === 'chat' ? 'chat-link selected' : 'chat-link'}
+                        style={{ paddingLeft: 8 + depth * 16 }}
+                        onClick={() => open(a.id)}
+                      >
+                        <span className="name">{chatTitle(a)}</span>
+                        <span className={`status-word ${a.requests?.length ? 'waitingInput' : a.status}`}>{statusWord(a, true)}</span>
+                      </button>
+                    ))}
+                  </section>
+                ))}
+              </nav>
+            )}
+            {error && <p className="notice error">{error}</p>}
+          </aside>
+          {view === 'review' ? (
+            <ReviewQueue key={reviewing} agents={agents} initial={reviewing} />
+          ) : agent ? (
+            <AgentChat
+              key={agent.id}
+              agent={agent}
+              agents={agents}
+              origin={agents.find((a) => a.id === agent.forkedFrom)}
+              select={setSelected}
+              treeOpen={treeOpen}
+              toggleTree={() => setTree(!treeOpen)}
+              jump={jump?.agent === agent.id ? jump : undefined}
+            />
           ) : (
-            <nav className="chats">
-              {conversations(agents).map(({ agent: a, depth }) => (
-                <button
-                  key={a.id}
-                  type="button"
-                  className={a.id === session?.id && view === 'chat' ? 'chat-link selected' : 'chat-link'}
-                  style={{ paddingLeft: 8 + depth * 16 }}
-                  onClick={() => open(a.id)}
-                >
-                  <span className={`dot ${a.status}`} role="img" aria-label={STATUS_LABEL[a.status]} />
-                  <span className="name">{a.name}</span>
-                </button>
-              ))}
-            </nav>
+            <main className="chat">
+              <header className="titlebar" />
+              <p className="empty muted">{agents.length === 0 ? 'No chats yet. Start one with New chat.' : 'Pick a chat.'}</p>
+            </main>
           )}
-          {error && <p className="notice error">{error}</p>}
-        </aside>
-        {view === 'review' ? (
-          <ReviewQueue agents={agents} />
-        ) : view === 'inbox' ? (
-          <Inbox agents={agents} open={open} />
-        ) : agent ? (
-          <AgentChat
-            key={agent.id}
-            agent={agent}
-            agents={agents}
-            origin={agents.find((a) => a.id === agent.forkedFrom)}
-            select={setSelected}
-            treeOpen={treeOpen}
-            toggleTree={() => setTree(!treeOpen)}
-            jump={jump?.agent === agent.id ? jump : undefined}
-          />
-        ) : (
-          <main className="chat">
-            <header className="titlebar" />
-            <p className="empty muted">{agents.length === 0 ? 'No chats yet. Start one with New chat.' : 'Pick a chat.'}</p>
-          </main>
-        )}
-      </div>
-      <StatusBar agents={agents} view={view} toggle={(v) => setView(view === v ? 'chat' : v)} showAgents={showAgents} />
+        </div>
+      )}
       {switching && <Switcher agents={agents} labels={{ kind: KIND_LABEL, status: STATUS_LABEL }} open={open} close={() => setSwitching(false)} />}
     </div>
-  )
-}
-
-/** The status bar (T38): agents at work, open requests and merges waiting for review. Each item hides at zero, unless its view is open. */
-function StatusBar({ agents, view, toggle, showAgents }: { agents: AgentInfo[]; view: string; toggle: (view: 'review' | 'inbox') => void; showAgents: () => void }) {
-  const running = agents.filter((a) => a.status === 'running').length
-  const waiting = agents.filter((a) => a.status === 'waitingInput' || a.status === 'waitingPermission').length
-  const requests = agents.reduce((n, a) => n + (a.requests?.length ?? 0), 0)
-  const reviews = agents.filter((a) => a.pendingMerge).length
-  const counts = [running && `${running} running`, waiting && `${waiting} waiting`].filter(Boolean).join(' · ')
-  return (
-    <footer className="statusbar">
-      {counts && (
-        <button type="button" className="status-item" title="Show the agent tree" onClick={showAgents}>
-          {counts}
-        </button>
-      )}
-      {(requests > 0 || view === 'inbox') && (
-        <button type="button" className="status-item" aria-pressed={view === 'inbox'} onClick={() => toggle('inbox')}>
-          <span className="dot waitingInput" aria-hidden /> Needs you {requests}
-        </button>
-      )}
-      {(reviews > 0 || view === 'review') && (
-        <button type="button" className="status-item" aria-pressed={view === 'review'} onClick={() => toggle('review')}>
-          Review {reviews}
-        </button>
-      )}
-    </footer>
-  )
-}
-
-/** The Needs you inbox (T38): every agent's open questions and permission requests, oldest first, answered in place. */
-function Inbox({ agents, open }: { agents: AgentInfo[]; open: (agent: string) => void }) {
-  const [error, setError] = useState<string>()
-  const byID = new Map(agents.map((a) => [a.id, a]))
-  const requests = agents.flatMap((agent) => (agent.requests ?? []).map((r) => ({ agent, ...r }))).sort((a, b) => a.since - b.since)
-  return (
-    <main className="chat">
-      <header className="titlebar">
-        Needs you <span className="muted">· {requests.length ? `${requests.length} waiting` : 'nothing waiting'}</span>
-      </header>
-      <div className="transcript">
-        <div className="column inbox">
-          {error && <p className="notice error">{error}</p>}
-          {requests.length === 0 && <p className="muted">Nothing needs you now.</p>}
-          {requests.map(({ agent, request }) => {
-            const root = rootOf(agent, byID)
-            return (
-              <section key={`${agent.id}:${request.id}`}>
-                <p className="inbox-from">
-                  <button type="button" className="link" onClick={() => open(agent.id)}>
-                    {agent.name}
-                  </button>
-                  <span className="muted">
-                    {' '}
-                    · {KIND_LABEL[agent.kind]}
-                    {root !== agent && ` · in ${root.name}`}
-                  </span>
-                </p>
-                <RequestCard request={request} respond={(answer) => window.husshuss.respond(agent.id, request.id, answer).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))} />
-              </section>
-            )
-          })}
-        </div>
-      </div>
-    </main>
   )
 }
 
@@ -256,6 +213,11 @@ function AgentChat({ agent, agents, origin, select, treeOpen, toggleTree, jump }
   const ownsBranch = !!(agent.branch ?? agent.sessionBranch)
   const fork = useCallback((message?: string, text?: string) => (ownsBranch ? setForkAsk({ message, text }) : startFork(message, text)), [ownsBranch, startFork])
   const requests = items.filter((item): item is Extract<Item, { kind: 'request' }> => item.kind === 'request' && item.open)
+  // Stable, so finished items don't re-render when the agent list changes; reads the latest list.
+  const latest = useRef(agents)
+  latest.current = agents
+  const names = useCallback((id: string) => latest.current.find((a) => a.id === id)?.name, [])
+  const parent = agents.find((a) => a.id === agent.parent)?.name
 
   // The title bar's More menu, and the app menu's Stop, Fork and Terminal (T41).
   const more = async () => {
@@ -291,7 +253,7 @@ function AgentChat({ agent, agents, origin, select, treeOpen, toggleTree, jump }
   const jumped = useRef<number>(undefined)
   useLayoutEffect(() => {
     if (!jump || jumped.current === jump.n) return
-    const found = scroller.current?.querySelectorAll('.user-message, .agent-message')[jump.index]
+    const found = scroller.current?.querySelectorAll('.user-message, .parent-message, .event, .agent-message')[jump.index]
     if (!found) return
     jumped.current = jump.n
     atBottom.current = false
@@ -303,8 +265,13 @@ function AgentChat({ agent, agents, origin, select, treeOpen, toggleTree, jump }
   return (
     <main className="chat">
       <header className="titlebar">
-        <span className={`dot ${agent.status}`} aria-hidden />
-        {agent.name} <span className="muted">· {KIND_LABEL[agent.kind]} · {STATUS_LABEL[agent.status]}</span>
+        <span className="title">{agent.parent ? agent.name : chatTitle(agent)}</span>
+        <span className="muted">
+          {agent.parent && `in ${chatTitle(rootOf(agent, new Map(agents.map((a) => [a.id, a]))))} · `}
+          {KIND_LABEL[agent.kind]}
+          {agent.project && ` · ${projectName(agent)}`}
+        </span>
+        <span className={`status-word ${agent.requests?.length ? 'waitingInput' : agent.status}`}>{statusWord(agent, !agent.parent)}</span>
         <span className="actions">
           <button type="button" aria-pressed={treeOpen} aria-expanded={treeOpen} title="The agents in this session (⇧⌘A)" onClick={toggleTree}>
             Agents
@@ -345,8 +312,8 @@ function AgentChat({ agent, agents, origin, select, treeOpen, toggleTree, jump }
               // Your message is edited in a fork cut at the agent message before it, or in an empty chat for your first.
               let before: TextItem | undefined
               return items.map((item) => {
-                if (item.kind === 'user') return <ChatItem key={item.key} item={item} fork={fork} forkAt={before?.key} forkBlocked={before && forkBlocked(agent, before)} />
-                if (item.kind !== 'text') return <ChatItem key={item.key} item={item} />
+                if (item.kind === 'user') return <ChatItem key={item.key} item={item} fork={fork} forkAt={before?.key} forkBlocked={before && forkBlocked(agent, before)} parent={parent} />
+                if (item.kind !== 'text') return <ChatItem key={item.key} item={item} names={names} />
                 before = item
                 return <ChatItem key={item.key} item={item} {...(!item.open && { fork, forkAt: item.key, forkBlocked: forkBlocked(agent, item) })} />
               })

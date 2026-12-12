@@ -20,7 +20,11 @@ export interface TaskInfo {
 export interface AgentInfo {
   id: string
   name: string
+  /** A main chat's title: the first line of your first message in it (T58). */
+  title?: string
   kind: AgentKind
+  /** Your folder its session started in, for grouping chats by project (T58). */
+  project?: string
   workingDirectory: string
   status: AgentStatus
   capabilities: Capability[]

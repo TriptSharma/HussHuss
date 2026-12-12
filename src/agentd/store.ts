@@ -518,6 +518,18 @@ export class Store {
   }
 
   /** The agent's conversation, in order, as UI protocol entries. */
+  /** The text of your first message in the agent's chat, if you've sent one. */
+  firstMessage(agent: string): string | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT json_extract(content_json, '$.event.message.text') AS text FROM message
+         WHERE conversation_id = (SELECT id FROM conversation WHERE agent_id = ? ORDER BY rowid DESC LIMIT 1) AND author = 'me'
+         ORDER BY seq LIMIT 1`,
+      )
+      .get(agent) as { text: string } | undefined
+    return row?.text
+  }
+
   entries(agent: string): Entry[] {
     const rows = this.db
       .prepare(
