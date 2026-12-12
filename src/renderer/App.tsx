@@ -5,11 +5,14 @@ import { conversations, rootOf, sessionTree } from './agent-tree'
 import { Board } from './Board'
 import { badge, byProject, chatTitle, crew, projectName, statusWord, taskWord } from './columns'
 import { AgentsContext, ChatItem } from './ChatItem'
+import { Flow } from './Flow'
 import { chatMenu, lastReply } from './commands'
 import { RequestCard } from './RequestCard'
 import { ReviewQueue } from './ReviewQueue'
 import { SearchResults, Switcher } from './Search'
 import { SessionPanel } from './SessionPanel'
+import type { TeamTab } from './TeamDrawer'
+import { useTeam } from './team'
 import { TerminalView } from './TerminalView'
 import { type Item, emptyTranscript, groupSteps, reduce } from './transcript'
 
@@ -31,8 +34,15 @@ export function App() {
   const [error, setError] = useState<string>()
   const [starting, setStarting] = useState<AgentKind>()
   // The board is home (T58); a chat, or the review of a merge, opens from it.
-  const [view, setView] = useState<'board' | 'chat' | 'review'>('board')
+  const [view, setView] = useState<'board' | 'chat' | 'review' | 'flow'>('board')
   const [reviewing, setReviewing] = useState<string>()
+  // A session's team (T58): its drawer on the board (C2), or its flow (C3).
+  const [team, setTeam] = useState<{ root: string; tab: TeamTab }>()
+  const [flowOf, setFlowOf] = useState<string>()
+  const flowRoot = view === 'flow' ? agents.find((a) => a.id === flowOf) : undefined
+  const flowLog = useTeam(flowRoot?.id, agents)
+  const showTeam = (root: string, tab: TeamTab = 'messages') => (setTeam({ root, tab }), setView('board'))
+  const showFlow = (root: string) => (setFlowOf(root), setView('flow'))
   // The agent tree pane stays as you left it, across chats and launches.
   const [treeOpen, setTreeOpen] = useState(() => localStorage.getItem(TREE_OPEN) === '1')
   const setTree = (open: boolean) => {
@@ -102,8 +112,19 @@ export function App() {
 
   return (
     <div className="app">
-      {view === 'board' ? (
-        <Board agents={agents} kindLabel={KIND_LABEL} open={open} review={review} newChat={newChatButton} error={error} fail={fail} />
+      {view === 'board' || (view === 'flow' && !flowRoot) ? (
+        <Board agents={agents} kindLabel={KIND_LABEL} open={open} review={review} newChat={newChatButton} error={error} fail={fail} team={team} setTeam={setTeam} flow={showFlow} />
+      ) : flowRoot ? (
+        <Flow
+          root={flowRoot}
+          agents={agents}
+          log={flowLog}
+          kindLabel={KIND_LABEL}
+          back={() => setView('board')}
+          messages={() => showTeam(flowRoot.id)}
+          tasks={() => showTeam(flowRoot.id, 'tasks')}
+          open={open}
+        />
       ) : (
         <div className="panes">
           <aside className="sidebar">
@@ -167,6 +188,8 @@ export function App() {
                 origin={agents.find((a) => a.id === agent.forkedFrom)}
                 select={setSelected}
                 review={review}
+                team={showTeam}
+                flow={showFlow}
                 treeOpen={treeOpen}
                 toggleTree={() => setTree(!treeOpen)}
                 jump={jump?.agent === agent.id ? jump : undefined}
@@ -196,7 +219,7 @@ function forkBlocked(agent: AgentInfo, item: TextItem): string | undefined {
 }
 
 /** `origin`: the chat this one was forked from. */
-function AgentChat({ agent, agents, origin, select, review, treeOpen, toggleTree, jump }: { agent: AgentInfo; agents: AgentInfo[]; origin?: AgentInfo; select: (agent: string) => void; review: (merge: string) => void; treeOpen: boolean; toggleTree: () => void; jump?: { index: number; n: number } }) {
+function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen, toggleTree, jump }: { agent: AgentInfo; agents: AgentInfo[]; origin?: AgentInfo; select: (agent: string) => void; review: (merge: string) => void; team: (root: string) => void; flow: (root: string) => void; treeOpen: boolean; toggleTree: () => void; jump?: { index: number; n: number } }) {
   const [transcript, dispatch] = useReducer(reduce, emptyTranscript)
   useEffect(() => window.husshuss.watch(agent.id, dispatch), [agent.id])
   const { items, status } = transcript
@@ -383,6 +406,8 @@ function AgentChat({ agent, agents, origin, select, review, treeOpen, toggleTree
         kindLabel={KIND_LABEL}
         select={select}
         review={review}
+        messages={() => team(root.id)}
+        flow={() => flow(root.id)}
         merge={() => window.husshuss.mergeSession(root.id).then((notice) => dispatch({ notice }), fail)}
         fail={fail}
       />

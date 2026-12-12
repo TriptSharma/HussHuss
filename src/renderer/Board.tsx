@@ -4,6 +4,8 @@ import type { AgentInfo } from '../preload/api'
 import { rootOf } from './agent-tree'
 import { type Column, board, chatTitle, crew, isWriter, projectName, statusWord } from './columns'
 import { RequestCard } from './RequestCard'
+import { type TeamTab, TeamDrawer } from './TeamDrawer'
+import { heldNames, lastWord, useTeam, who } from './team'
 
 const COLUMNS: { id: Column; label: string; empty: string }[] = [
   { id: 'needsYou', label: 'Needs you', empty: 'No questions or permission requests.' },
@@ -20,10 +22,14 @@ interface BoardProps {
   newChat: ReactNode
   error?: string
   fail: (error: unknown) => void
+  /** The session whose team drawer is open (C2), and on which tab. */
+  team?: { root: string; tab: TeamTab }
+  setTeam: (team?: { root: string; tab: TeamTab }) => void
+  flow: (root: string) => void
 }
 
 /** The home view (T58): every agent on one board, by what it needs from you. Questions, permissions and merges are answered on their cards. */
-export function Board({ agents, kindLabel, open, review, newChat, error, fail }: BoardProps) {
+export function Board({ agents, kindLabel, open, review, newChat, error, fail, team, setTeam, flow }: BoardProps) {
   const [project, setProject] = useState<string>()
   const [filter, setFilter] = useState('')
   const byID = new Map(agents.map((a) => [a.id, a]))
@@ -35,6 +41,24 @@ export function Board({ agents, kindLabel, open, review, newChat, error, fail }:
     return !q || [a.name, chatTitle(root), projectName(a)].some((text) => text.toLowerCase().includes(q))
   })
   const columns = board(shown)
+  const teamRoot = team && byID.get(team.root)
+  const log = useTeam(teamRoot?.id, agents)
+  const held = heldNames(log)
+  // With a team open, its agents' cards show their latest message, and other sessions' cards fade (C2, without an outline).
+  const inTeam = (agent: AgentInfo) => !teamRoot || rootOf(agent, byID) === teamRoot
+  const word = (agent: AgentInfo) => {
+    const last = teamRoot && inTeam(agent) ? lastWord(log, agent.id) : undefined
+    return (
+      last && (
+        <p className="card-word">
+          <span className="muted">
+            {last.dir} {who(last.other, byID, held)}
+          </span>{' '}
+          {last.text}
+        </p>
+      )
+    )
+  }
   // A click anywhere on a card but its controls opens its chat.
   const openCard = (agent: string) => (event: MouseEvent) => {
     if (!(event.target as HTMLElement).closest('button, input, textarea, select, label, a, summary, pre')) open(agent)
@@ -59,20 +83,22 @@ export function Board({ agents, kindLabel, open, review, newChat, error, fail }:
     switch (column) {
       case 'needsYou':
         return (agent.requests ?? []).map(({ request }) => (
-          <article key={`${agent.id}:${request.id}`} className="board-card needs" onClick={openCard(agent.id)}>
+          <article key={`${agent.id}:${request.id}`} className={inTeam(agent) ? 'board-card needs' : 'board-card needs dim'} onClick={openCard(agent.id)}>
             {heading(agent)}
             <p className="card-meta">{where(agent)}</p>
+            {word(agent)}
             <RequestCard request={request} respond={(answer) => window.husshuss.respond(agent.id, request.id, answer).catch(fail)} />
           </article>
         ))
       case 'review': {
         const pending = agent.pendingMerge!
         return (
-          <article key={agent.id} className="board-card" onClick={openCard(agent.id)}>
+          <article key={agent.id} className={inTeam(agent) ? 'board-card' : 'board-card dim'} onClick={openCard(agent.id)}>
             {heading(agent)}
             <p className="card-meta">
               {where(agent)} · into <span className="mono">{pending.into}</span>
             </p>
+            {word(agent)}
             {pending.report.goal && <p className="card-text">{pending.report.goal}</p>}
             <div className="actions">
               <button type="button" onClick={() => review(pending.id)}>
@@ -85,14 +111,15 @@ export function Board({ agents, kindLabel, open, review, newChat, error, fail }:
       default: {
         const tasks = main ? (agent.tasks ?? []) : []
         const done = tasks.filter((t) => t.status === 'done').length
-        const team = main ? crew(agent, agents) : undefined
+        const crewOf = main ? crew(agent, agents) : undefined
         return (
-          <article key={agent.id} className={column === 'finished' && agent.status !== 'idle' ? 'board-card quiet' : 'board-card'} onClick={openCard(agent.id)}>
+          <article key={agent.id} className={['board-card', column === 'finished' && agent.status !== 'idle' && 'quiet', !inTeam(agent) && 'dim'].filter(Boolean).join(' ')} onClick={openCard(agent.id)}>
             {heading(agent)}
             <p className="card-meta">
               {where(agent)} · <span className={`status-word ${agent.status}`}>{statusWord(agent, main)}</span>
             </p>
             {!main && agent.branch && <p className="card-meta mono">{agent.branch}</p>}
+            {word(agent)}
             {tasks.length > 0 && (
               <>
                 <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={tasks.length} aria-valuenow={done}>
@@ -103,11 +130,16 @@ export function Board({ agents, kindLabel, open, review, newChat, error, fail }:
                 </p>
               </>
             )}
-            {team && team.total > 0 && (
-              <p className="card-meta">
-                {team.total} sub-agent{team.total === 1 ? '' : 's'}
-                {team.working > 0 && ` · ${team.working} working`}
-              </p>
+            {crewOf && crewOf.total > 0 && (
+              <div className="card-foot">
+                <p className="card-meta">
+                  {crewOf.total} sub-agent{crewOf.total === 1 ? '' : 's'}
+                  {crewOf.working > 0 && ` · ${crewOf.working} working`}
+                </p>
+                <button type="button" aria-pressed={teamRoot === agent} title="Who in this session told whom what" onClick={() => setTeam(teamRoot === agent ? undefined : { root: agent.id, tab: 'messages' })}>
+                  Team
+                </button>
+              </div>
             )}
           </article>
         )
@@ -132,6 +164,15 @@ export function Board({ agents, kindLabel, open, review, newChat, error, fail }:
         {newChat}
       </header>
       {error && <p className="notice error board-error">{error}</p>}
+      {teamRoot && (
+        <p className="team-banner">
+          <span className="muted">Showing the team of</span> <strong>{chatTitle(teamRoot)}</strong> <span className="muted">· other sessions faded</span>
+          <button type="button" onClick={() => setTeam(undefined)}>
+            Show all
+          </button>
+        </p>
+      )}
+      <div className="board-body">
       <div className="board-columns">
         {COLUMNS.map(({ id, label, empty }) => {
           const list = columns[id]
@@ -145,6 +186,21 @@ export function Board({ agents, kindLabel, open, review, newChat, error, fail }:
             </section>
           )
         })}
+      </div>
+      {teamRoot && team && (
+        <TeamDrawer
+          root={teamRoot}
+          agents={agents}
+          log={log}
+          kindLabel={kindLabel}
+          tab={team.tab}
+          setTab={(tab) => setTeam({ root: teamRoot.id, tab })}
+          flow={() => flow(teamRoot.id)}
+          open={open}
+          close={() => setTeam(undefined)}
+          fail={fail}
+        />
+      )}
       </div>
     </main>
   )

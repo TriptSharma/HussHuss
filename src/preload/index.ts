@@ -55,6 +55,7 @@ const api: HussHussAPI = {
   discard: (agent) => invoke('agent:discard', agent),
   reviewDiff: (merge) => invoke('review:diff', merge),
   search: (query) => invoke('agents:search', query),
+  team: (agent) => invoke('agents:team', agent),
   decideReview: (merge, report, approve, feedback, rejected) => invoke('review:decide', merge, report, approve, feedback, rejected),
   async openTerminal(agent, cols, rows, listener) {
     const off = on('terminal:data', (id: string, data: Uint8Array) => id === agent && listener(data))

@@ -80,13 +80,13 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   }
 
   async resume(session: SessionRef, config: LaunchConfig): Promise<AgentSession> {
-    if (!transcriptOf(session.id)) throw new AgentError('unknownSession', session.id)
+    if (!transcriptOf(session.id)) throw new AgentError('unknownSession', `Claude Code has no saved conversation ${session.id}`)
     return this.start(session.id, config, ['--resume', session.id])
   }
 
   async fork(session: SessionRef, message: MessageID, config: LaunchConfig): Promise<AgentSession> {
     const transcript = transcriptOf(session.id)
-    if (!transcript) throw new AgentError('unknownSession', session.id)
+    if (!transcript) throw new AgentError('unknownSession', `Claude Code has no saved conversation ${session.id}`)
     const entry = await entryOf(transcript, message)
     if (!entry) throw new AgentError('unknownMessage', message)
     const id = randomUUID()

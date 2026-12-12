@@ -1,8 +1,8 @@
 // The bridge between the window process and the UI. Types only, so both sides can import it.
 import type { AgentKind, Answer, RequestID } from '../core/agent/interface'
-import type { AgentInfo, DiscardInfo, Entry, PendingReview, ProjectSettings, SearchHit, TaskInfo } from '../core/ui-protocol'
+import type { AgentInfo, DiscardInfo, Entry, PendingReview, ProjectSettings, SearchHit, TaskInfo, TeamMessage } from '../core/ui-protocol'
 
-export type { AgentInfo, DiscardInfo, Entry, PendingReview, ProjectSettings, SearchHit, TaskInfo }
+export type { AgentInfo, DiscardInfo, Entry, PendingReview, ProjectSettings, SearchHit, TaskInfo, TeamMessage }
 
 /** `backlog` (every entry so far) arrives first on each watch, then one `entry` per event. */
 export type Update = { backlog: Entry[] } | { entry: Entry }
@@ -58,6 +58,8 @@ export interface HussHussAPI {
   reviewDiff(merge: string): Promise<string>
   /** The messages of every chat that contain `query`, newest first (T40). */
   search(query: string): Promise<SearchHit[]>
+  /** The messages between the agents of `agent`'s session, you and HussHuss, oldest first (T58). */
+  team(agent: string): Promise<TeamMessage[]>
   /** Approves a merge waiting for review, or sends it back with `feedback` and the rejected assumptions (by index). Resolves with what happened. */
   decideReview(merge: string, report: string, approve: boolean, feedback: string, rejected: number[]): Promise<string>
   /** Shows the agent's tmux pane: `listener` gets the screen as it is, then every byte the pane prints. Resolves with the close function. */

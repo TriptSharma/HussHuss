@@ -530,6 +530,20 @@ export class Store {
     return row?.text
   }
 
+  /** The events of `agents`' latest conversations that make up their team's messages (T58), oldest first. */
+  teamEvents(agents: string[]): { agent: string; at: number; entry: Omit<Entry, 'status'> }[] {
+    if (agents.length === 0) return []
+    const rows = this.db
+      .prepare(
+        `SELECT c.agent_id AS agent, m.created_at AS at, m.content_json FROM message m JOIN conversation c ON c.id = m.conversation_id
+         WHERE c.rowid IN (SELECT max(rowid) FROM conversation WHERE agent_id IN (${agents.map(() => '?').join(',')}) GROUP BY agent_id)
+           AND json_extract(m.content_json, '$.event.type') IN ('userMessage', 'toolCallStarted', 'toolCallFinished', 'request', 'requestResolved')
+         ORDER BY m.created_at, m.seq`,
+      )
+      .all(...agents) as { agent: string; at: number; content_json: string }[]
+    return rows.map((row) => ({ agent: row.agent, at: row.at, entry: JSON.parse(row.content_json) as Omit<Entry, 'status'> }))
+  }
+
   entries(agent: string): Entry[] {
     const rows = this.db
       .prepare(

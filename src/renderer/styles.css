@@ -258,3 +258,85 @@ button.chip:disabled { opacity: 1; }
 @media (max-width: 1000px) {
   .session-panel { position: absolute; top: 50px; right: 0; bottom: 0; z-index: 5; background: Canvas; box-shadow: -8px 0 24px rgba(0, 0, 0, 0.25); }
 }
+
+/* The team (T58, C2): its drawer beside the board, its members' latest messages on their cards, other sessions faded. */
+.board-body { flex: 1; min-height: 0; display: flex; }
+.board-body .board-columns { flex: 1; min-width: 0; }
+.team-banner { display: flex; align-items: center; gap: 6px; margin: 10px 20px 0; font-size: 12px; }
+.team-banner button { margin-left: auto; }
+.board-card.dim { opacity: 0.35; }
+.board-card.dim:hover { opacity: 0.7; }
+.card-word { font-size: 12px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; padding: 6px 8px; border-radius: 6px; background: var(--subtle); }
+.card-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.card-foot button { padding: 2px 10px; font-size: 12px; }
+.team-drawer { width: 440px; flex: none; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--border); }
+.team-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 14px 16px 8px; }
+.team-head h2 { margin: 0; font-size: 14px; }
+.team-head p { margin: 2px 0 0; font-size: 12px; }
+.team-tabs, .team-filters { padding: 0 16px 10px; }
+.team-body { padding: 0 16px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.team-members { display: flex; flex-direction: column; gap: 4px; padding: 10px 16px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); font-size: 12px; }
+.member { display: flex; align-items: center; gap: 8px; }
+.member .who { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 6px; font-weight: 600; }
+.member span.who { border: 1px solid var(--border); }
+.member .who.you { border-color: color-mix(in srgb, var(--waiting) 55%, transparent); }
+.member .who.held { border-style: dashed; font-weight: 400; }
+.team-filters { padding-top: 10px; }
+.team-filters button { font-size: 12px; }
+.team-log { flex: 1; min-height: 0; overflow-y: auto; margin: 0; padding: 0 16px; list-style: none; display: flex; flex-direction: column; }
+.team-message { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 6px; padding: 9px 0; border-bottom: 1px solid color-mix(in srgb, currentColor 7%, transparent); font-size: 12px; }
+.team-message p { margin: 0; }
+.team-message .time { padding-top: 1px; }
+.team-message .words { margin-top: 3px; font-size: 13px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
+.tag { padding: 0 6px; border-radius: 4px; font-size: 10px; font-weight: 600; background: var(--subtle); }
+.tag.tag-task { color: var(--running); background: color-mix(in srgb, var(--running) 14%, transparent); }
+.tag.tag-result { color: var(--added); background: color-mix(in srgb, var(--added) 14%, transparent); }
+.tag.tag-you { color: var(--waiting); background: color-mix(in srgb, var(--waiting) 14%, transparent); }
+.tag.tag-held { border: 1px dashed var(--border); background: none; }
+.team-foot { padding: 10px 16px 14px; border-top: 1px solid var(--border); font-size: 12px; }
+.team-foot p { margin: 0 0 8px; }
+.team-compose { display: flex; gap: 6px; }
+.team-compose select, .team-compose input { padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--subtle); color: inherit; font: inherit; }
+.team-compose input { flex: 1; min-width: 0; }
+.panel-links { display: flex; gap: 10px; text-transform: none; letter-spacing: 0; }
+.panel-links .link { font-size: 11px; }
+@media (max-width: 1100px) { .team-drawer { position: absolute; top: 0; right: 0; bottom: 0; z-index: 5; background: Canvas; box-shadow: -8px 0 24px rgba(0, 0, 0, 0.25); } .board { position: relative; } }
+
+/* The session flow (T58, C3): a column for you and each agent, and each message an arrow from sender to receiver. */
+.flow { flex: 1; min-height: 0; display: flex; flex-direction: column; --gutter: 64px; --flow-task: var(--running); --flow-result: var(--added); --flow-you: var(--waiting); --flow-message: color-mix(in srgb, currentColor 60%, transparent); --flow-held: color-mix(in srgb, currentColor 40%, transparent); }
+.flow-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 20px 10px 88px; border-bottom: 1px solid var(--border); -webkit-app-region: drag; }
+.flow-bar button { -webkit-app-region: no-drag; }
+.flow-bar .heading h1 { margin: 0; font-size: 14px; }
+.flow-bar .heading p { margin: 1px 0 0; font-size: 12px; }
+.legend { display: flex; gap: 14px; margin: 0 0 0 auto; padding: 0; list-style: none; font-size: 11px; }
+.legend li { display: flex; align-items: center; gap: 5px; }
+.legend span { width: 16px; border-top: 2px solid var(--c); }
+.legend .flow-held span { border-top-style: dashed; }
+.flow-task { --c: var(--flow-task); }
+.flow-result { --c: var(--flow-result); }
+.flow-you { --c: var(--flow-you); }
+.flow-message { --c: var(--flow-message); }
+.flow-held { --c: var(--flow-held); }
+.flow-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 20px; }
+.flow-heads { display: grid; gap: 12px; margin-left: var(--gutter); position: sticky; top: -14px; z-index: 2; padding: 0 0 8px; background: Canvas; }
+.flow-head { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 6px; border: 1px solid var(--border); border-radius: 10px; background: var(--subtle); font-size: 12px; text-align: center; min-width: 0; }
+.flow-head .muted, .flow-head strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-head.waitingInput { border-color: color-mix(in srgb, var(--waiting) 55%, transparent); }
+.flow-head.held { border-style: dashed; background: none; }
+.flow-lane { position: relative; margin-left: var(--gutter); }
+.lifeline { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--border); }
+.lifeline.held { border-left-style: dashed; }
+.flow-rows { position: relative; margin: 0; padding: 4px 0 12px; list-style: none; }
+.flow-row { position: relative; height: 46px; }
+.flow-row .time { position: absolute; left: calc(-1 * var(--gutter)); bottom: 2px; font-size: 11px; }
+.flow-label { position: absolute; top: 6px; padding: 0 8px; box-sizing: border-box; text-align: center; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.flow-arrow { position: absolute; bottom: 8px; border-top: 2px solid var(--c); }
+.flow-held .flow-arrow { border-top-style: dashed; }
+.flow-arrow::after { content: ''; position: absolute; top: -6px; border: 5px solid transparent; }
+.flow-arrow.right::after { right: -2px; border-left: 7px solid var(--c); border-right: none; }
+.flow-arrow.left::after { left: -2px; border-right: 7px solid var(--c); border-left: none; }
+.flow-note { position: absolute; top: 8px; transform: translateX(-50%); max-width: 46%; padding: 4px 10px; border: 1px solid var(--border); border-radius: 6px; background: Canvas; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.flow-empty { padding: 12px 0; }
+.flow-rules { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 0 20px 16px; padding: 12px 16px; border: 1px solid var(--border); border-radius: 10px; font-size: 12px; line-height: 1.45; }
+.flow-rules p { margin: 0; }
+@media (max-width: 900px) { .flow-rules { grid-template-columns: minmax(0, 1fr); } }

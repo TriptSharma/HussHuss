@@ -1,4 +1,4 @@
-import type { AgentEvent, AgentKind, AgentStatus, Answer, Capability, RequestID, UserRequest } from './agent/interface'
+import type { AgentEvent, AgentKind, AgentStatus, Answer, Capability, RequestID, RequestKind, UserRequest } from './agent/interface'
 
 // The UI protocol between the app window and agentd (DESIGN.md §3.1): one JSON object per line over
 // a Unix socket. The window sends requests; agentd replies to each and pushes agent changes.
@@ -71,6 +71,23 @@ export interface SearchHit {
   snippet: string
 }
 
+/**
+ * One message in a session's team (T58): who sent it to whom. `from` and `to` are agent ids, or `you` and `husshuss`.
+ * task: a parent's first message to a sub-agent; message: its later ones; result: a sub-agent's answer back; you: your
+ * message to an agent; asks and answer: a request to you and your answer, with `request` (and `answer`); note: from
+ * HussHuss; held: a sub-agent held until merges land, named `toName`, which has no agent yet.
+ */
+export interface TeamMessage {
+  at: number
+  from: string
+  to: string
+  kind: 'task' | 'message' | 'result' | 'you' | 'asks' | 'answer' | 'note' | 'held'
+  text: string
+  request?: RequestKind
+  answer?: Answer
+  toName?: string
+}
+
 /** A merge waiting for your review: its branch, the branch it goes into, the agent that asked, and the report it was asked with. */
 export interface PendingReview {
   id: string
@@ -125,6 +142,8 @@ export type UiCall =
   | { type: 'reviewDiff'; merge: string }
   /** The messages of every chat that contain `query`, newest first, as `SearchHit`s (T40). */
   | { type: 'search'; query: string }
+  /** The messages between the agents of `agent`'s session, you and HussHuss, oldest first, as `TeamMessage`s (T58). */
+  | { type: 'team'; agent: string }
   /**
    * Approves a merge waiting for review, or sends the sub-agent back with the changes to make: `feedback`, and the assumptions
    * rejected, by index. `report` is the report you saw; if the sub-agent has handed in a newer one, nothing happens. Resolves with what happened.

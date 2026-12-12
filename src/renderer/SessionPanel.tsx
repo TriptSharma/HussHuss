@@ -1,5 +1,5 @@
 import type { AgentKind } from '../core/agent/interface'
-import type { AgentInfo } from '../preload/api'
+import type { AgentInfo, TaskInfo } from '../preload/api'
 import { rootOf, sessionTree } from './agent-tree'
 import { badge, isWriter, projectName, taskWord } from './columns'
 import { RequestCard } from './RequestCard'
@@ -11,6 +11,9 @@ interface SessionPanelProps {
   kindLabel: Record<AgentKind, string>
   select: (agent: string) => void
   review: (merge: string) => void
+  /** Opens the session's team messages on the board (C2), or its flow (C3). */
+  messages: () => void
+  flow: () => void
   merge: () => void
   fail: (error: unknown) => void
 }
@@ -19,18 +22,27 @@ interface SessionPanelProps {
  * The session panel (T58, option B), beside the chat: what the open chat's session needs from you, its agents,
  * its tasks and its merges waiting for review. The open chat's own requests stay above its composer.
  */
-export function SessionPanel({ agent, agents, kindLabel, select, review, merge, fail }: SessionPanelProps) {
+export function SessionPanel({ agent, agents, kindLabel, select, review, messages, flow, merge, fail }: SessionPanelProps) {
   const root = rootOf(agent, new Map(agents.map((a) => [a.id, a])))
   const tree = sessionTree(agents, agent)
   const asking = tree.map((row) => row.agent).filter((a) => a.id !== agent.id && a.requests?.length)
   const merges = tree.map((row) => row.agent).filter((a) => a.pendingMerge)
   const tasks = root.tasks ?? []
   const done = tasks.filter((t) => t.status === 'done').length
-  const nameOf = (id?: string) => agents.find((a) => a.id === id)
   return (
     <aside className="session-panel" aria-label="This session">
       <section>
-        <h2>This session</h2>
+        <h2>
+          This session
+          <span className="panel-links">
+            <button type="button" className="link" onClick={messages}>
+              Messages
+            </button>
+            <button type="button" className="link" onClick={flow}>
+              Flow
+            </button>
+          </span>
+        </h2>
         <p className="muted">
           {projectName(root)}
           {root.sessionBranch && (
@@ -90,25 +102,7 @@ export function SessionPanel({ agent, agents, kindLabel, select, review, merge, 
               {done} of {tasks.length} done
             </span>
           </h2>
-          <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={tasks.length} aria-valuenow={done}>
-            <div style={{ width: `${(done / tasks.length) * 100}%` }} />
-          </div>
-          <ul className="panel-tasks">
-            {tasks.map((task) => {
-              const assignee = nameOf(task.assignee)
-              return (
-                <li key={task.id} className={`task ${task.status}`} title={task.notes}>
-                  <span className="task-status">{taskWord(task, tasks)}</span>
-                  <span className="task-title">{task.title}</span>
-                  {assignee && assignee.name !== task.title && (
-                    <button type="button" className="link muted" onClick={() => select(assignee.id)}>
-                      {assignee.name}
-                    </button>
-                  )}
-                </li>
-              )
-            })}
-          </ul>
+          <TaskRows tasks={tasks} agents={agents} select={select} />
         </section>
       )}
       {merges.length > 0 && (
@@ -135,5 +129,34 @@ export function SessionPanel({ agent, agents, kindLabel, select, review, merge, 
         </button>
       )}
     </aside>
+  )
+}
+
+/** A session's tasks: a progress bar, then each task's state, title and agent, which opens its chat. */
+export function TaskRows({ tasks, agents, select }: { tasks: TaskInfo[]; agents: AgentInfo[]; select: (agent: string) => void }) {
+  const done = tasks.filter((t) => t.status === 'done').length
+  const nameOf = (id?: string) => agents.find((a) => a.id === id)
+  return (
+    <>
+    <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={tasks.length} aria-valuenow={done}>
+      <div style={{ width: `${(done / tasks.length) * 100}%` }} />
+    </div>
+    <ul className="panel-tasks">
+      {tasks.map((task) => {
+        const assignee = nameOf(task.assignee)
+        return (
+          <li key={task.id} className={`task ${task.status}`} title={task.notes}>
+            <span className="task-status">{taskWord(task, tasks)}</span>
+            <span className="task-title">{task.title}</span>
+            {assignee && assignee.name !== task.title && (
+              <button type="button" className="link muted" onClick={() => select(assignee.id)}>
+                {assignee.name}
+              </button>
+            )}
+          </li>
+        )
+      })}
+    </ul>
+    </>
   )
 }

@@ -25,6 +25,7 @@ import { PaneView } from '../core/tmux/pane-view'
 import { TmuxServer } from '../core/tmux/server'
 import type { AgentInfo, DiscardInfo, Entry, ProjectSettings, TaskStatus, UiPush, UiRequest } from '../core/ui-protocol'
 import { type MergeStatus, type NewAgent, type PendingMerge, type Report, type SessionBranchRow, type Snapshot, type Store, type StoredAgent, TASK_STATUSES, type Task, type WorktreeRow } from './store'
+import { teamLog } from './team'
 import { type Worktree, type WorktreeManager, git, mainCheckout, runSetup, snapshot } from './worktrees'
 
 interface Agent {
@@ -954,6 +955,13 @@ export class Agentd {
       case 'search': {
         const query = String(request.query ?? '').trim()
         return query ? this.store.search(query) : []
+      }
+      case 'team': {
+        let root = this.agent(String(request.agent))
+        while (root.parent) root = root.parent
+        const members = [root, ...[...this.agents.values()].filter((a) => isDescendant(a, root))]
+        const info = members.map((a) => ({ id: a.info.id, name: a.info.name, parent: a.parent?.info.id }))
+        return teamLog(this.store.teamEvents(info.map((m) => m.id)), info)
       }
       case 'review':
         return this.review(String(request.merge), String(request.report), request.approve === true, String(request.feedback ?? ''), Array.isArray(request.rejected) ? request.rejected.map(Number) : [])
