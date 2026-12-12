@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentInfo } from '../preload/api'
-import { board, byProject, chatTitle, crew, projectName, statusWord } from './columns'
+import { badge, board, byProject, chatTitle, crew, projectName, statusWord, taskWord } from './columns'
 import { toolPhrase } from './tool-phrase'
 
 const agent = (id: string, extra: Partial<AgentInfo> = {}): AgentInfo => ({ id, name: id, kind: 'claude-code', workingDirectory: '/w', status: 'idle', capabilities: [], ...extra })
@@ -71,5 +71,23 @@ describe('toolPhrase', () => {
   it('falls back to the name and summary', () => {
     expect(toolPhrase(call('mcp__github__create_issue', {}))).toEqual({ text: 'Used create issue from github' })
     expect(toolPhrase({ id: '1', name: 'Odd', summary: 'x', inputJSON: 'not json' })).toEqual({ text: 'Odd', detail: 'x' })
+  })
+})
+
+describe('chips', () => {
+  const merge = { id: 'm', branch: 'b', into: 'i', by: 'lead', report: { id: 'r', goal: 'g', approach: 'a', assumptions: [] } }
+  it('puts a request before a merge, and a merge before the status', () => {
+    expect(badge(agent('a', { pendingMerge: merge, requests: [{ ...ask, since: 1 }] })).word).toBe('Needs you')
+    expect(badge(agent('a', { pendingMerge: merge, status: 'done' }))).toEqual({ word: 'Ready to merge', tone: 'review' })
+    expect(badge(agent('a'), true)).toEqual({ word: 'Your turn', tone: 'idle' })
+  })
+  it('calls a task waiting on an unfinished one Waiting', () => {
+    const tasks = [
+      { id: '1', title: 'mul', status: 'done' as const, blockedBy: [] },
+      { id: '2', title: 'sub', status: 'inProgress' as const, blockedBy: [] },
+      { id: '3', title: 'readme', status: 'todo' as const, blockedBy: ['1', '2'] },
+      { id: '4', title: 'docs', status: 'todo' as const, blockedBy: ['1'] },
+    ]
+    expect(tasks.map((t) => taskWord(t, tasks))).toEqual(['Done', 'In progress', 'Waiting', 'To do'])
   })
 })

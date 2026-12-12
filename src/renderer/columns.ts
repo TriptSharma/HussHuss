@@ -1,10 +1,13 @@
-import type { AgentInfo } from '../preload/api'
+import type { AgentInfo, TaskInfo } from '../preload/api'
 import { rootOf } from './agent-tree'
 
 export type Column = 'needsYou' | 'working' | 'review' | 'finished'
 
 /** A main chat's name: its title, from your first message, or else its agent's name. */
 export const chatTitle = (agent: AgentInfo): string => agent.title ?? agent.name
+
+/** A writer has its own branch, or had one until its merge or discard removed it. */
+export const isWriter = (agent: AgentInfo): boolean => !!(agent.branch || agent.removed)
 
 /** The project's folder name, or `Other` for a chat started outside one. */
 export const projectName = (agent: AgentInfo): string => agent.project?.split('/').filter(Boolean).at(-1) ?? 'Other'
@@ -25,6 +28,21 @@ export function statusWord(agent: AgentInfo, main: boolean): string {
     case 'failed':
       return 'Failed'
   }
+}
+
+/** An agent's state as a chip (T58): `tone` colours it. A request comes first, then a merge waiting for review. */
+export function badge(agent: AgentInfo, main = false): { word: string; tone: string } {
+  if (agent.requests?.length) return { word: 'Needs you', tone: 'waitingInput' }
+  if (agent.pendingMerge) return { word: 'Ready to merge', tone: 'review' }
+  return { word: statusWord(agent, main), tone: agent.status }
+}
+
+const TASK_WORD: Record<TaskInfo['status'], string> = { todo: 'To do', inProgress: 'In progress', done: 'Done', failed: 'Failed' }
+
+/** A task's state in words: one still to do that waits for an unfinished task is Waiting. */
+export function taskWord(task: TaskInfo, tasks: TaskInfo[]): string {
+  const waits = task.status === 'todo' && task.blockedBy.some((id) => tasks.find((t) => t.id === id)?.status !== 'done')
+  return waits ? 'Waiting' : TASK_WORD[task.status]
 }
 
 /**

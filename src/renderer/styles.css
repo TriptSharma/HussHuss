@@ -18,7 +18,7 @@ button:disabled { opacity: 0.5; }
 button[aria-pressed='true'] { background: color-mix(in srgb, currentColor 18%, transparent); }
 button:focus-visible { outline: 2px solid color-mix(in srgb, currentColor 45%, transparent); outline-offset: 1px; }
 .app { display: flex; flex-direction: column; height: 100%; }
-.panes { flex: 1; min-height: 0; display: flex; }
+.panes { flex: 1; min-height: 0; display: flex; position: relative; }
 /* The title bar is hidden: the top strips drag the window, and the sidebar clears the traffic lights. */
 .sidebar { width: 220px; flex: none; padding: 52px 16px 16px; box-sizing: border-box; border-right: 1px solid var(--border); -webkit-app-region: drag; }
 .sidebar { display: flex; flex-direction: column; gap: 8px; }
@@ -27,12 +27,9 @@ button:focus-visible { outline: 2px solid color-mix(in srgb, currentColor 45%, t
 .chats { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
 .chat-link { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: none; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; }
 .chat-link.selected { background: var(--subtle); }
-/* The top pane (T37): the session's agent tree, under the title bar. */
-.tree-pane { flex: none; max-height: 35vh; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
-.tree-pane .muted { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .empty { margin: auto; }
 .chat { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.titlebar { height: 38px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 16px; border-bottom: 1px solid var(--border); -webkit-app-region: drag; }
+.titlebar { height: 50px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 16px; border-bottom: 1px solid var(--border); -webkit-app-region: drag; }
 .muted { opacity: 0.55; }
 .column { width: 100%; max-width: 760px; margin: 0 auto; padding: 0 24px; box-sizing: border-box; }
 
@@ -208,12 +205,56 @@ mark { background: color-mix(in srgb, currentColor 22%, transparent); color: inh
 .project h2 { margin: 4px 8px 2px; font-size: 11px; font-weight: 600; opacity: 0.55; }
 .chat-link .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* A note from HussHuss, like a sub-agent's result, as one event line (T58); and a message from the agent that started this one. */
-.event { margin: 0; padding-left: 10px; border-left: 2px solid var(--border); font-size: 12px; }
-.event > summary, p.event { opacity: 0.75; cursor: default; }
-.event[open] > summary { margin-bottom: 6px; }
+/* A note from HussHuss, like a sub-agent's result, as a divider you can open (T58); and a message from the agent that started this one. */
+.event { margin: 0; font-size: 12px; }
+.event > summary, p.event { display: flex; align-items: center; gap: 10px; opacity: 0.75; cursor: default; }
+.event > summary::before, .event > summary::after, p.event::before, p.event::after { content: ''; flex: 1; min-width: 24px; border-top: 1px solid var(--border); }
+.event[open] > summary { margin-bottom: 8px; }
 .parent-message { align-self: flex-start; max-width: 80%; display: flex; flex-direction: column; gap: 3px; }
 .parent-message .from { margin: 0; font-size: 11px; }
 .parent-message .user { max-width: none; border: 1px solid var(--border); background: none; }
 .tool .phrase { flex: none; }
 .tool .tool-name { margin: 0 10px; }
+
+/* The chat (T58, option A): a title bar with where the chat runs, chats in two lines, steps in one card, tasks as chips. */
+.titlebar .heading { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.titlebar .heading .muted { font-size: 12px; }
+.titlebar .chip { margin-left: 6px; }
+.chip { flex: none; display: inline-flex; align-items: center; padding: 1px 8px; border: none; border-radius: 999px; background: var(--subtle); font-size: 11px; font-weight: 600; white-space: nowrap; }
+.chip.running { color: var(--running); background: color-mix(in srgb, var(--running) 16%, transparent); }
+.chip.waitingInput, .chip.waitingPermission { color: var(--waiting); background: color-mix(in srgb, var(--waiting) 16%, transparent); }
+.chip.review, .chip.task-done { color: var(--added); background: color-mix(in srgb, var(--added) 16%, transparent); }
+.chip.failed, .chip.task-failed { color: var(--failed); background: color-mix(in srgb, var(--failed) 16%, transparent); }
+.chip.task-inProgress { color: var(--waiting); background: color-mix(in srgb, var(--waiting) 16%, transparent); }
+button.chip:disabled { opacity: 1; }
+.chat-row { flex-direction: column; align-items: stretch; gap: 1px; }
+.chat-row .line { display: flex; align-items: center; gap: 8px; }
+.chat-row .sub { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.steps { display: flex; flex-direction: column; padding: 2px 0; border: 1px solid var(--border); border-radius: 10px; }
+.steps .tool details { border: none; border-radius: 0; }
+.steps > * + * { border-top: 1px solid color-mix(in srgb, currentColor 7%, transparent); }
+.steps .tool summary .chip { margin-left: auto; }
+.steps .request { padding: 6px 10px; font-size: 12px; }
+.steps .diff { margin: 0 10px 8px; }
+.task-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; font-size: 12px; }
+
+/* The session panel (T58, option B), beside the chat: what the session needs, its agents, tasks and merges. */
+.session-panel { width: 320px; flex: none; box-sizing: border-box; padding: 16px 14px; border-left: 1px solid var(--border); overflow-y: auto; display: flex; flex-direction: column; gap: 18px; }
+.session-panel section { display: flex; flex-direction: column; gap: 6px; }
+.session-panel h2 { display: flex; justify-content: space-between; margin: 0; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; opacity: 0.6; }
+.session-panel h2 .muted { text-transform: none; letter-spacing: 0; }
+.session-panel p { margin: 0; overflow-wrap: anywhere; }
+.session-panel .board-card { gap: 8px; }
+.session-panel .board-card .card-head { align-items: center; }
+.panel-agents { display: flex; flex-direction: column; gap: 2px; }
+.panel-agents .name { font-weight: 600; }
+.panel-agents .kind { flex: 1; min-width: 0; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.panel-tasks { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.panel-tasks .task-status { min-width: 70px; }
+.panel-tasks .task.done .task-status { color: var(--added); opacity: 1; }
+.panel-tasks .task.inProgress .task-status { color: var(--waiting); }
+.session-panel .progress > div { background: var(--added); }
+.merge-session { margin-top: auto; padding: 7px 10px; }
+@media (max-width: 1000px) {
+  .session-panel { position: absolute; top: 50px; right: 0; bottom: 0; z-index: 5; background: Canvas; box-shadow: -8px 0 24px rgba(0, 0, 0, 0.25); }
+}

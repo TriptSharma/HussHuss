@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import type { AgentKind, AgentStatus } from '../core/agent/interface'
-import type { AgentInfo, Command, DiscardInfo, ProjectSettings, SearchHit, TaskInfo } from '../preload/api'
+import type { AgentInfo, Command, DiscardInfo, ProjectSettings, SearchHit } from '../preload/api'
 import { conversations, rootOf, sessionTree } from './agent-tree'
 import { Board } from './Board'
-import { byProject, chatTitle, projectName, statusWord } from './columns'
-import { ChatItem } from './ChatItem'
+import { badge, byProject, chatTitle, crew, projectName, statusWord, taskWord } from './columns'
+import { AgentsContext, ChatItem } from './ChatItem'
 import { chatMenu, lastReply } from './commands'
 import { RequestCard } from './RequestCard'
 import { ReviewQueue } from './ReviewQueue'
 import { SearchResults, Switcher } from './Search'
+import { SessionPanel } from './SessionPanel'
 import { TerminalView } from './TerminalView'
-import { type Item, emptyTranscript, reduce } from './transcript'
+import { type Item, emptyTranscript, groupSteps, reduce } from './transcript'
 
 const STATUS_LABEL: Record<AgentStatus, string> = {
   idle: 'Idle',
@@ -128,18 +129,27 @@ export function App() {
                 {byProject(conversations(agents).reverse()).map(({ project, rows }) => (
                   <section key={project} className="project">
                     <h2>{project}</h2>
-                    {rows.map(({ agent: a, depth }) => (
-                      <button
-                        key={a.id}
-                        type="button"
-                        className={a.id === session?.id && view === 'chat' ? 'chat-link selected' : 'chat-link'}
-                        style={{ paddingLeft: 8 + depth * 16 }}
-                        onClick={() => open(a.id)}
-                      >
-                        <span className="name">{chatTitle(a)}</span>
-                        <span className={`status-word ${a.requests?.length ? 'waitingInput' : a.status}`}>{statusWord(a, true)}</span>
-                      </button>
-                    ))}
+                    {rows.map(({ agent: a, depth }) => {
+                      const team = crew(a, agents).total
+                      return (
+                        <button
+                          key={a.id}
+                          type="button"
+                          className={a.id === session?.id && view === 'chat' ? 'chat-link chat-row selected' : 'chat-link chat-row'}
+                          style={{ paddingLeft: 8 + depth * 16 }}
+                          onClick={() => open(a.id)}
+                        >
+                          <span className="line">
+                            <span className="name">{chatTitle(a)}</span>
+                            <span className={`status-word ${a.requests?.length ? 'waitingInput' : a.status}`}>{statusWord(a, true)}</span>
+                          </span>
+                          <span className="muted sub">
+                            {KIND_LABEL[a.kind]}
+                            {team > 0 && ` · ${team} sub-agent${team === 1 ? '' : 's'}`}
+                          </span>
+                        </button>
+                      )
+                    })}
                   </section>
                 ))}
               </nav>
@@ -149,16 +159,19 @@ export function App() {
           {view === 'review' ? (
             <ReviewQueue key={reviewing} agents={agents} initial={reviewing} />
           ) : agent ? (
-            <AgentChat
-              key={agent.id}
-              agent={agent}
-              agents={agents}
-              origin={agents.find((a) => a.id === agent.forkedFrom)}
-              select={setSelected}
-              treeOpen={treeOpen}
-              toggleTree={() => setTree(!treeOpen)}
-              jump={jump?.agent === agent.id ? jump : undefined}
-            />
+            <AgentsContext.Provider value={byID}>
+              <AgentChat
+                key={agent.id}
+                agent={agent}
+                agents={agents}
+                origin={agents.find((a) => a.id === agent.forkedFrom)}
+                select={setSelected}
+                review={review}
+                treeOpen={treeOpen}
+                toggleTree={() => setTree(!treeOpen)}
+                jump={jump?.agent === agent.id ? jump : undefined}
+              />
+            </AgentsContext.Provider>
           ) : (
             <main className="chat">
               <header className="titlebar" />
@@ -183,7 +196,7 @@ function forkBlocked(agent: AgentInfo, item: TextItem): string | undefined {
 }
 
 /** `origin`: the chat this one was forked from. */
-function AgentChat({ agent, agents, origin, select, treeOpen, toggleTree, jump }: { agent: AgentInfo; agents: AgentInfo[]; origin?: AgentInfo; select: (agent: string) => void; treeOpen: boolean; toggleTree: () => void; jump?: { index: number; n: number } }) {
+function AgentChat({ agent, agents, origin, select, review, treeOpen, toggleTree, jump }: { agent: AgentInfo; agents: AgentInfo[]; origin?: AgentInfo; select: (agent: string) => void; review: (merge: string) => void; treeOpen: boolean; toggleTree: () => void; jump?: { index: number; n: number } }) {
   const [transcript, dispatch] = useReducer(reduce, emptyTranscript)
   useEffect(() => window.husshuss.watch(agent.id, dispatch), [agent.id])
   const { items, status } = transcript
@@ -218,6 +231,8 @@ function AgentChat({ agent, agents, origin, select, treeOpen, toggleTree, jump }
   latest.current = agents
   const names = useCallback((id: string) => latest.current.find((a) => a.id === id)?.name, [])
   const parent = agents.find((a) => a.id === agent.parent)?.name
+  const root = rootOf(agent, new Map(agents.map((a) => [a.id, a])))
+  const chip = badge(agent, !agent.parent)
 
   // The title bar's More menu, and the app menu's Stop, Fork and Terminal (T41).
   const more = async () => {
@@ -263,18 +278,25 @@ function AgentChat({ agent, agents, origin, select, treeOpen, toggleTree, jump }
   }, [items, raw, jump])
 
   return (
+    <>
     <main className="chat">
       <header className="titlebar">
-        <span className="title">{agent.parent ? agent.name : chatTitle(agent)}</span>
-        <span className="muted">
-          {agent.parent && `in ${chatTitle(rootOf(agent, new Map(agents.map((a) => [a.id, a]))))} · `}
-          {KIND_LABEL[agent.kind]}
-          {agent.project && ` · ${projectName(agent)}`}
-        </span>
-        <span className={`status-word ${agent.requests?.length ? 'waitingInput' : agent.status}`}>{statusWord(agent, !agent.parent)}</span>
+        <div className="heading">
+          <span className="title">{agent.parent ? agent.name : chatTitle(agent)}</span>
+          <span className="muted">
+            {[agent.parent && `in ${chatTitle(root)}`, agent.project && projectName(agent), KIND_LABEL[agent.kind]].filter(Boolean).join(' · ')}
+            {(agent.branch ?? agent.sessionBranch) && (
+              <>
+                {' · '}
+                <span className="mono">{agent.branch ?? agent.sessionBranch}</span>
+              </>
+            )}
+          </span>
+        </div>
+        <span className={`chip ${chip.tone}`}>{chip.word}</span>
         <span className="actions">
-          <button type="button" aria-pressed={treeOpen} aria-expanded={treeOpen} title="The agents in this session (⇧⌘A)" onClick={toggleTree}>
-            Agents
+          <button type="button" aria-pressed={treeOpen} aria-expanded={treeOpen} title="This session's agents, tasks and merges (⇧⌘A)" onClick={toggleTree}>
+            Agents {sessionTree(agents, agent).length}
           </button>
           {agent.attachCommand && (
             <button type="button" aria-pressed={raw} title="The agent's terminal (⌃`)" onClick={() => setRaw(!raw)}>
@@ -286,7 +308,6 @@ function AgentChat({ agent, agents, origin, select, treeOpen, toggleTree, jump }
           </button>
         </span>
       </header>
-      {treeOpen && <AgentTreePane agent={agent} agents={agents} select={select} />}
       {editingProject && <ProjectSettingsEditor agent={agent.id} close={() => setEditingProject(false)} fail={fail} />}
       {forkAsk && ownsBranch && <ForkCard agent={agent} close={() => setForkAsk(undefined)} fork={(worktree) => (setForkAsk(undefined), startFork(forkAsk.message, forkAsk.text, worktree))} />}
       {discarding && agent.branch && <DiscardCard agent={agent} close={() => setDiscarding(false)} done={(notice) => dispatch({ notice })} fail={fail} />}
@@ -311,18 +332,28 @@ function AgentChat({ agent, agents, origin, select, treeOpen, toggleTree, jump }
             {(() => {
               // Your message is edited in a fork cut at the agent message before it, or in an empty chat for your first.
               let before: TextItem | undefined
-              return items.map((item) => {
+              const show = (item: Item) => {
                 if (item.kind === 'user') return <ChatItem key={item.key} item={item} fork={fork} forkAt={before?.key} forkBlocked={before && forkBlocked(agent, before)} parent={parent} />
                 if (item.kind !== 'text') return <ChatItem key={item.key} item={item} names={names} />
                 before = item
                 return <ChatItem key={item.key} item={item} {...(!item.open && { fork, forkAt: item.key, forkBlocked: forkBlocked(agent, item) })} />
-              })
+              }
+              // A run of steps reads as one card (option A).
+              return groupSteps(items).map((group) =>
+                Array.isArray(group) ? (
+                  <div key={group[0]!.key} className="steps">
+                    {group.map(show)}
+                  </div>
+                ) : (
+                  show(group)
+                ),
+              )
             })()}
           </div>
         </div>
       )}
-      <WaitingForYou agent={agent} agents={agents} select={select} />
-      <TaskList agent={agent} agents={agents} select={select} collapsed={requests.length > 0} />
+      {!treeOpen && <WaitingForYou agent={agent} agents={agents} select={select} />}
+      {!treeOpen && <TaskChips agent={agent} agents={agents} select={select} />}
       <div className="requests column" aria-live="polite">
         {requests.map(({ key, request }) => (
           <RequestCard key={key} request={request} respond={(answer) => window.husshuss.respond(agent.id, request.id, answer).catch(fail)} />
@@ -345,37 +376,22 @@ function AgentChat({ agent, agents, origin, select, treeOpen, toggleTree, jump }
         />
       )}
     </main>
+    {treeOpen && (
+      <SessionPanel
+        agent={agent}
+        agents={agents}
+        kindLabel={KIND_LABEL}
+        select={select}
+        review={review}
+        merge={() => window.husshuss.mergeSession(root.id).then((notice) => dispatch({ notice }), fail)}
+        fail={fail}
+      />
+    )}
+    </>
   )
 }
 
 const TREE_OPEN = 'agentTreeOpen'
-
-/** The top pane (T37): the session's agent tree, each with its status and branch. Clicking one opens its chat. */
-function AgentTreePane({ agent, agents, select }: { agent: AgentInfo; agents: AgentInfo[]; select: (agent: string) => void }) {
-  return (
-    <nav className="tree-pane" aria-label="Agents in this session">
-      {sessionTree(agents, agent).map(({ agent: a, depth }) => (
-        <button
-          key={a.id}
-          type="button"
-          className={a.id === agent.id ? 'chat-link selected' : 'chat-link'}
-          aria-current={a.id === agent.id || undefined}
-          style={{ paddingLeft: 8 + depth * 16 }}
-          onClick={() => select(a.id)}
-        >
-          <span className={`dot ${a.status}`} aria-hidden />
-          <span className="name">{a.name}</span>
-          <span className="muted">
-            {STATUS_LABEL[a.status]}
-            {a.branch && ` · ${a.branch}`}
-          </span>
-        </button>
-      ))}
-    </nav>
-  )
-}
-
-const TASK_STATUS: Record<TaskInfo['status'], string> = { todo: 'To do', inProgress: 'In progress', done: 'Done', failed: 'Failed' }
 
 /** The session's other chats waiting for your answer (T36): their questions and permission prompts come to you, not their parent. */
 function WaitingForYou({ agent, agents, select }: { agent: AgentInfo; agents: AgentInfo[]; select: (agent: string) => void }) {
@@ -399,40 +415,28 @@ function WaitingForYou({ agent, agents, select }: { agent: AgentInfo; agents: Ag
   )
 }
 
-/** The session's task list (T34), in every chat of the session: the main agent keeps it, through its task tools.
- *  It folds to its summary line while a card waits for your answer, so the card sits by the composer (T37). */
-function TaskList({ agent, agents, select, collapsed }: { agent: AgentInfo; agents: AgentInfo[]; select: (agent: string) => void; collapsed: boolean }) {
+/** The session's task list (T34), in one line of chips above the composer (option A); the session panel has it in full.
+ *  Each chip opens its assignee's chat. */
+function TaskChips({ agent, agents, select }: { agent: AgentInfo; agents: AgentInfo[]; select: (agent: string) => void }) {
   const byID = new Map(agents.map((a) => [a.id, a]))
-  const root = rootOf(agent, byID)
-  const tasks = root.tasks ?? []
+  const tasks = rootOf(agent, byID).tasks ?? []
   if (tasks.length === 0) return null
   const done = tasks.filter((t) => t.status === 'done').length
-  const titles = new Map(tasks.map((t) => [t.id, t]))
   return (
-    <details className="tasks column" open={!collapsed}>
-      <summary>
-        Tasks · {done} of {tasks.length} done
-      </summary>
-      <ul>
-        {tasks.map((task) => {
-          const assignee = task.assignee ? byID.get(task.assignee) : undefined
-          const waiting = task.blockedBy.filter((id) => titles.get(id)?.status !== 'done').map((id) => titles.get(id)?.title ?? id)
-          return (
-            <li key={task.id} className={`task ${task.status}`} title={task.notes}>
-              <span className="task-status">{TASK_STATUS[task.status]}</span>
-              <span className="task-title">{task.title}</span>
-              {assignee && (
-                <button type="button" className="link" onClick={() => select(assignee.id)}>
-                  {assignee.name}
-                </button>
-              )}
-              {assignee?.branch && <span className="muted">{assignee.branch}</span>}
-              {waiting.length > 0 && <span className="muted">waits for {waiting.join(', ')}</span>}
-            </li>
-          )
-        })}
-      </ul>
-    </details>
+    <div className="task-chips column" aria-label="Tasks">
+      <strong>
+        Tasks {done} of {tasks.length}
+      </strong>
+      {tasks.map((task) => {
+        const assignee = task.assignee ? byID.get(task.assignee) : undefined
+        const word = taskWord(task, tasks)
+        return (
+          <button key={task.id} type="button" className={`chip task-${task.status}`} title={task.title} disabled={!assignee} onClick={() => assignee && select(assignee.id)}>
+            {assignee?.name ?? task.title} · {word.toLowerCase()}
+          </button>
+        )
+      })}
+    </div>
   )
 }
 

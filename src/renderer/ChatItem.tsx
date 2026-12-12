@@ -1,8 +1,10 @@
-import { type ComponentProps, memo, useRef, useState } from 'react'
+import { type ComponentProps, createContext, memo, useContext, useRef, useState } from 'react'
 import Markdown, { type Components, type ExtraProps } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { FileDiff, OutgoingMessage } from '../core/agent/interface'
 import { isAppTool } from '../core/control-protocol'
+import type { AgentInfo } from '../preload/api'
+import { badge } from './columns'
 import { diffLineKind, diffLines, diffStats } from './diff'
 import { toolPhrase } from './tool-phrase'
 import { type Item, answerSummary, requestTitle } from './transcript'
@@ -43,6 +45,18 @@ export const ChatItem = memo(function ChatItem({ item, fork, forkAt, forkBlocked
       return <p className={item.error ? 'notice error' : 'notice'}>{item.text}</p>
   }
 })
+
+/** Every agent by id, so a step that started one shows how it is doing now (T58). */
+export const AgentsContext = createContext<Map<string, AgentInfo>>(new Map())
+
+/** The live state of the agent a spawn_agent call started, from the agent_id in its result; Queued while held. */
+function Started({ output }: { output?: string }) {
+  const agents = useContext(AgentsContext)
+  const id = output?.match(/agent_id ([\w-]+)/)?.[1]
+  const agent = id ? agents.get(id) : undefined
+  const chip = agent ? badge(agent) : output?.startsWith('Held') ? { word: 'Queued', tone: 'idle' } : undefined
+  return chip ? <span className={`chip ${chip.tone}`}>{chip.word}</span> : null
+}
 
 /** Gives an agent's name by id, for tool calls that act on one. */
 export type Names = (id: string) => string | undefined
@@ -145,6 +159,7 @@ function ToolCallView({ item, names }: { item: Extract<Item, { kind: 'tool' }>; 
         <summary>
           <span className={`dot ${state}`} role="img" aria-label={item.open ? 'running' : result?.isError ? 'failed' : 'finished'} />
           <span className="phrase">{phrase.text}</span> {phrase.detail && <span className="muted">{phrase.detail}</span>}
+          {isAppTool(call.name, 'spawn_agent') && <Started output={result?.output} />}
         </summary>
         <p className="label">Tool</p>
         <p className="mono tool-name">{call.name}</p>

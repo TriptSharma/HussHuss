@@ -2,7 +2,7 @@ import { type MouseEvent, type ReactNode, useState } from 'react'
 import type { AgentKind } from '../core/agent/interface'
 import type { AgentInfo } from '../preload/api'
 import { rootOf } from './agent-tree'
-import { type Column, board, chatTitle, crew, projectName, statusWord } from './columns'
+import { type Column, board, chatTitle, crew, isWriter, projectName, statusWord } from './columns'
 import { RequestCard } from './RequestCard'
 
 const COLUMNS: { id: Column; label: string; empty: string }[] = [
@@ -50,7 +50,7 @@ export function Board({ agents, kindLabel, open, review, newChat, error, fail }:
       </button>
       <span className="muted">
         {kindLabel[agent.kind]}
-        {agent.parent && (agent.branch ? ' writer' : ' reader')}
+        {agent.parent && (isWriter(agent) ? ' writer' : ' reader')}
       </span>
     </div>
   )

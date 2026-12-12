@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { AgentEvent, AgentStatus } from '../core/agent/interface'
 import type { Entry } from '../preload/api'
 import { diffLineKind, diffLines, diffStats } from './diff'
-import { type Transcript, answerSummary, emptyTranscript, reduce } from './transcript'
+import { type Item, type Transcript, answerSummary, emptyTranscript, groupSteps, reduce } from './transcript'
 
 const entry = (event: AgentEvent, status: AgentStatus = 'running'): Entry => ({ event, status })
 const play = (events: AgentEvent[], from: Transcript = emptyTranscript) =>
@@ -125,5 +125,16 @@ describe('diff', () => {
     expect(['diff --git a/x b/x', 'index 1a2b..3c4d 100644', 'new file mode 100644', ' x'].map(diffLineKind)).toEqual(['meta', 'meta', 'meta', 'context'])
     expect(diffStats(unified)).toEqual({ added: 2, removed: 1 })
     expect(diffStats(diff.unified)).toEqual({ added: 1, removed: 0 })
+  })
+})
+
+describe('groupSteps', () => {
+  it('groups each run of tool calls and requests, but not reports, merges or messages', () => {
+    const tool = (key: string, name = 'Bash'): Item => ({ kind: 'tool', key, call: { ...call, name }, open: false })
+    const text = (key: string): Item => ({ kind: 'text', key, text: 'hi', open: false })
+    const ask: Item = { kind: 'request', key: 'q', request: { id: 'q', kind: { type: 'question', questions: [] } }, open: false }
+    const items = [text('a'), tool('b'), ask, tool('c'), tool('r', 'mcp__husshuss__submit_work'), tool('d'), text('e')]
+    const keys = groupSteps(items).map((g) => (Array.isArray(g) ? g.map((i) => i.key) : g.key))
+    expect(keys).toEqual(['a', ['b', 'q', 'c'], 'r', ['d'], 'e'])
   })
 })

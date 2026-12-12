@@ -21,7 +21,7 @@ export function setAppMenu(): void {
     { label: 'Chat', submenu: [item('Stop', 'CmdOrCtrl+.', 'stop'), item('Fork from Last Reply', 'CmdOrCtrl+D', 'fork')] },
     {
       label: 'View',
-      submenu: [item('Agent Tree', 'Shift+CmdOrCtrl+A', 'tree'), item('Terminal', 'Ctrl+`', 'terminal'), separator, ...develop, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, separator, { role: 'togglefullscreen' }],
+      submenu: [item('Session Panel', 'Shift+CmdOrCtrl+A', 'tree'), item('Terminal', 'Ctrl+`', 'terminal'), separator, ...develop, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, separator, { role: 'togglefullscreen' }],
     },
     { role: 'windowMenu' },
   ]

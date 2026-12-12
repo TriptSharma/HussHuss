@@ -1,5 +1,6 @@
 // The chat transcript: agent events folded into display items. Pure, so React can replay it.
 import type { AgentEvent, AgentStatus, Answer, OutgoingMessage, RequestKind, ToolCall, ToolResult, UserRequest } from '../core/agent/interface'
+import { isAppTool } from '../core/control-protocol'
 import type { Update } from '../preload/api'
 
 /** `open`: the text is still streaming, the tool still running, the request still unanswered. A closed request's `answer` is the one given here. */
@@ -101,4 +102,19 @@ export function answerSummary(kind: RequestKind, answer: Answer | undefined): st
     case 'requestChanges':
       return `Changes requested: ${answer.feedback}`
   }
+}
+
+/** A tool call or request record: one step of a run. Completion reports and merges stand on their own. */
+const isStep = (item: Item) => item.kind === 'request' || (item.kind === 'tool' && !isAppTool(item.call.name, 'submit_work') && !isAppTool(item.call.name, 'merge_agent'))
+
+/** The chat's items with each run of steps in a group, which the chat shows as one card (T58). */
+export function groupSteps(items: Item[]): (Item | Item[])[] {
+  const out: (Item | Item[])[] = []
+  for (const item of items) {
+    const last = out.at(-1)
+    if (!isStep(item)) out.push(item)
+    else if (Array.isArray(last)) last.push(item)
+    else out.push([item])
+  }
+  return out
 }
