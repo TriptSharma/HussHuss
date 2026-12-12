@@ -42,6 +42,13 @@ export function Board({ agents, kindLabel, open, review, newChat, error, fail, t
   })
   const columns = board(shown)
   const teamRoot = team && byID.get(team.root)
+  // With a team open, picking a project moves the drawer to that project's newest session.
+  const pick = (p?: string) => {
+    setProject(p)
+    if (!p || !team || !teamRoot || projectName(teamRoot) === p) return
+    const newest = agents.filter((a) => !a.parent && projectName(a) === p).at(-1)
+    setTeam(newest && { root: newest.id, tab: team.tab })
+  }
   const log = useTeam(teamRoot?.id, agents)
   const held = heldNames(log)
   // With a team open, its agents' cards show their latest message, and other sessions' cards fade (C2, without an outline).
@@ -151,11 +158,11 @@ export function Board({ agents, kindLabel, open, review, newChat, error, fail, t
       <header className="board-bar">
         <h1>All agents</h1>
         <nav className="pills" aria-label="Projects">
-          <button type="button" aria-pressed={!project} onClick={() => setProject(undefined)}>
+          <button type="button" aria-pressed={!project} onClick={() => pick(undefined)}>
             All projects
           </button>
           {projects.map((p) => (
-            <button key={p} type="button" aria-pressed={project === p} onClick={() => setProject(project === p ? undefined : p)}>
+            <button key={p} type="button" aria-pressed={project === p} onClick={() => pick(project === p ? undefined : p)}>
               {p}
             </button>
           ))}

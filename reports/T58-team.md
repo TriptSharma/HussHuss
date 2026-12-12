@@ -19,6 +19,7 @@ You asked for C2 and C3 in the app without the purple outline. Each session card
   - **Arrows** coloured by kind: blue task, green result, grey message, orange you, dashed held.
   - **App notes** drawn as boxes, and the three messaging rules at the foot.
   - **Header boxes** that open each agent's chat, and **← Board** to go back.
+- **Project pills move the drawer.** With a team open, picking a project switches the drawer to that project's newest session. All projects keeps the session you had. You reported this one: before, the drawer stayed on the old session.
 - **Session panel links.** The panel's "This session" heading has **Messages** and **Flow** links.
 - **Daemon.** A new `team` UI call builds the log from the stored events of every agent in the session, using each agent's latest conversation. It's wired through main, preload and the renderer, and the drawer refreshes every 3 seconds.
 - **Clearer error.** Resuming a Claude Code chat whose saved conversation is missing now says "Claude Code has no saved conversation <id>". Before, it showed a bare id.
@@ -41,7 +42,8 @@ You asked for C2 and C3 in the app without the purple outline. Each session card
   - **Sending from the drawer:** I sent "Reply with only the word: pong" to the ended ab lead. It resumed, the row appeared right away, and the card's snippet changed to "from You …".
 
     ![Sent from the drawer](img/t58-team-sent.png)
-  - **Panel links:** the panel's Flow link opened the flow (36 rows), and Messages opened the drawer.
+  - **Project pills:** with ab's team open, relay moved the drawer and banner to relay's newest session, All projects kept it, and ncx moved it to ncx's.
+- **Panel links:** the panel's Flow link opened the flow (36 rows), and Messages opened the drawer.
 - **Fixed during the check:**
   - The tag style clashed with the task-row style and drew a full-width bar.
   - Times showed AM/PM.
