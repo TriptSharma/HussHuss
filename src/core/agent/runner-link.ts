@@ -34,6 +34,8 @@ export interface CliProtocol {
   start?(write: (line: string) => void): Promise<string>
   read(line: string): AgentEvent[]
   user(text: string): string
+  /** A message for the running turn, for a CLI that reads input mid-turn (T59). Without it, messages wait for the turn to end. */
+  steer?(text: string): string
   answer(id: RequestID, answer: Answer): string
   interrupt(): string
 }

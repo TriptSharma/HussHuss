@@ -13,10 +13,15 @@ class EchoProtocol implements CliProtocol {
   interrupt = () => 'interrupt'
 }
 
-function setup() {
+/** A CLI that reads messages mid-turn, like Claude Code. */
+class SteerProtocol extends EchoProtocol {
+  steer = (text: string) => `steer:${text}`
+}
+
+function setup(protocol: CliProtocol = new EchoProtocol()) {
   const toCli: string[] = []
   const events: AgentEvent[] = []
-  const runner = new Runner(new EchoProtocol(), (t) => toCli.push(t), (e) => events.push(e))
+  const runner = new Runner(protocol, (t) => toCli.push(t), (e) => events.push(e))
   const cli = (event: AgentEvent) => runner.cliLine(JSON.stringify(event))
   return { runner, toCli, events, cli }
 }
@@ -33,6 +38,38 @@ describe('Runner', () => {
     cli(done)
     expect(toCli).toEqual(['user:one', 'user:two'])
     expect(events.map((e) => e.type)).toEqual(['userMessage', 'turnStarted', 'turnFinished', 'userMessage', 'turnStarted'])
+  })
+
+  it('sends your message mid-turn with its note, when the CLI can read it then (T59)', () => {
+    const { runner, toCli, events, cli } = setup(new SteerProtocol())
+    runner.send({ text: 'one', author: 'user', steer: 'note:one' }) // idle: a turn of its own, without the note
+    runner.send({ text: 'two', author: 'user', steer: 'note:two' })
+    runner.send({ text: 'three', author: 'parent' }) // no note: waits for the turn to end
+    expect(toCli).toEqual(['user:one', 'steer:note:two'])
+    expect(events).toEqual([
+      { type: 'userMessage', message: { text: 'one', author: 'user' } },
+      { type: 'turnStarted' },
+      { type: 'userMessage', message: { text: 'two', author: 'user', midTurn: true } },
+    ])
+    cli(done)
+    expect(toCli.at(-1)).toBe('user:three')
+  })
+
+  it('takes a turn the CLI starts on its own, for a message it read too late, as a turn (T59)', () => {
+    const { runner, events, cli } = setup(new SteerProtocol())
+    runner.send({ text: 'one', author: 'user' })
+    runner.send({ text: 'two', author: 'user', steer: 'note:two' })
+    cli(done)
+    cli({ type: 'messageStarted', id: 'm2' })
+    expect(events.slice(-2)).toEqual([{ type: 'turnStarted' }, { type: 'messageStarted', id: 'm2' }])
+    expect(runner.isTurnRunning).toBe(true)
+  })
+
+  it('queues mid-turn messages for a CLI that reads none then', () => {
+    const { runner, toCli } = setup()
+    runner.send({ text: 'one', author: 'user' })
+    runner.send({ text: 'two', author: 'user', steer: 'note:two' })
+    expect(toCli).toEqual(['user:one'])
   })
 
   it('answers a request once, from whichever side is first', () => {

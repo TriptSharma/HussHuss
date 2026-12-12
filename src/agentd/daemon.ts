@@ -72,6 +72,9 @@ interface Agent {
   restoring?: boolean
   /** What you wrote, when you started its running turn by messaging it directly: its parent is told so with the result (T36). */
   fromUser?: string
+  /** What you wrote to it mid-turn during its running turn (T59), for its parent; then kept for a turn the CLI starts on its own for it. */
+  steered?: string[]
+  lastSteered?: string
   /** The latest snapshot of the files in its folder, taken when a turn starts and after each tool call. */
   files?: Promise<Snapshot | undefined>
 }
@@ -111,6 +114,14 @@ const WORKER = [
   'Your branch cannot be merged without the report. Make it your last step: once you call it, end your turn without changing anything more. Your parent gets the report instead of your last message, so put everything it needs in the report.',
   'A writing sub-agent you start begins from your last commit, without your uncommitted changes: commit what it needs first. Once you have checked its report, merge it into your branch with merge_agent.',
 ].join(' ')
+/** What an agent gets with your message mid-turn (T59): it decides whether the message changes its work or is a new task for a sub-agent. */
+const steerNote = (agent: Agent, text: string): string =>
+  (agent.parent
+    ? `The user wrote to you directly while you were working:\n${quote(text)}\n\nDecide what it needs. If it changes or adds to your task, take it into account now. If it's separate work, start a sub-agent of your own for it with spawn_agent, then carry on with your task. Your parent is told the user wrote to you.`
+    : `The user sent this while you were working:\n${quote(text)}\n\nDecide what it needs. If it changes the work in progress, adjust your plan or tell the sub-agents it affects with send_to_agent. If it's a separate task, start a new sub-agent for it with spawn_agent. Then carry on.`)
+
+const quote = (text: string) => text.replace(/^/gm, '> ')
+
 const instructionsFor = (readOnly: boolean, parent?: Agent, worktree?: WorktreeRow) => (!parent ? (readOnly ? COORDINATOR : undefined) : worktree ? WORKER : undefined)
 
 /** A report as the parent reads it, with the result. */
@@ -910,7 +921,7 @@ export class Agentd {
           queued.push(request.text)
           this.broadcastAgents()
         }
-        return agent.session.send({ text: request.text, author: 'user' }).catch((error: unknown) => {
+        return agent.session.send({ text: request.text, author: 'user', steer: steerNote(agent, request.text) }).catch((error: unknown) => {
           if (queued && this.unqueue(agent, request.text)) this.broadcastAgents()
           throw error
         })
@@ -1439,8 +1450,13 @@ export class Agentd {
   private trackResult(agent: Agent, event: AgentEvent, live = true): void {
     switch (event.type) {
       case 'userMessage':
+        if (event.message.midTurn) return void (live && (agent.steered ??= []).push(event.message.text))
+        agent.lastSteered = undefined
         return void (agent.fromUser = event.message.author === 'user' ? event.message.text : undefined)
       case 'turnStarted':
+        // With no message of its own, the turn is the one the CLI started for what you wrote too late in the last.
+        if (agent.lastSteered) agent.fromUser = agent.lastSteered
+        agent.lastSteered = undefined
         agent.reportCall = undefined
         agent.reported = false
         return agent.turnText.clear()
@@ -1483,10 +1499,12 @@ export class Agentd {
     // A fork is yours: the original's parent didn't start it, so hears from it only when it sent it a message.
     const to = agent.replyTo ?? (agent.info.forkedFrom ? undefined : agent.parent)
     agent.replyTo = undefined
-    const { fromUser, info } = agent
-    agent.fromUser = undefined
+    const { fromUser, steered, info } = agent
+    agent.fromUser = agent.steered = undefined
+    if (steered) agent.lastSteered = steered.join('\n\n')
     if (fromUser && to === agent.parent)
-      result = `The user messaged ${info.name} directly, so this turn wasn't one you asked for. They wrote:\n${fromUser.replace(/^/gm, '> ')}\n\n${info.name}'s reply:\n${result}`
+      result = `The user messaged ${info.name} directly, so this turn wasn't one you asked for. They wrote:\n${quote([fromUser, ...(steered ?? [])].join('\n\n'))}\n\n${info.name}'s reply:\n${result}`
+    else if (steered && to === agent.parent) result = `While ${info.name} worked, the user also wrote to it:\n${quote(steered.join('\n\n'))}\n\n${info.name}'s reply:\n${result}`
     agent.lastResult = result
     if (agent.waiters.size > 0) {
       for (const waiter of agent.waiters) waiter(result)

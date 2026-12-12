@@ -53,6 +53,11 @@ export class ClaudeProtocol implements CliProtocol {
     return line({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, session_id: '' })
   }
 
+  /** Claude Code queues a message written mid-turn and reads it at its next tool call; with none left, it runs a turn for it after this one (T59). */
+  steer(text: string): string {
+    return this.user(text)
+  }
+
   answer(id: RequestID, answer: Answer): string {
     const input = this.requests.get(id) ?? {}
     this.requests.delete(id)

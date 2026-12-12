@@ -1,6 +1,9 @@
 import type { AgentEvent, Answer, OutgoingMessage, RequestID, UserRequest } from '../core/agent/interface'
 import type { CliProtocol } from '../core/agent/runner-link'
 
+/** Events that only come in a turn: one arriving between turns means the CLI started a turn itself. */
+const IN_TURN = new Set<AgentEvent['type']>(['messageStarted', 'textDelta', 'toolCallStarted'])
+
 /**
  * The runner's state, apart from any I/O: one turn at a time with later messages queued, open
  * requests answered once from either side, and interrupts that withdraw them.
@@ -17,6 +20,8 @@ export class Runner {
    */
   private quiet = false
   private stopHeld = false
+  /** It sent the CLI a message mid-turn (T59): a turn the CLI later starts on its own is for that message. */
+  private steered = false
 
   constructor(
     private readonly protocol: CliProtocol,
@@ -42,6 +47,12 @@ export class Runner {
   }
 
   send(message: OutgoingMessage): void {
+    // Mid-turn, a message the CLI can read now goes straight to it, with its note on how to take it (T59).
+    if (this.turnRunning && message.steer !== undefined && this.protocol.steer && !this.stopping && !this.cliExited) {
+      this.steered = true
+      this.emit({ type: 'userMessage', message: { text: message.text, author: message.author, midTurn: true } })
+      return this.toCli(this.protocol.steer(message.steer))
+    }
     this.queue.push(message)
     this.next()
   }
@@ -76,6 +87,10 @@ export class Runner {
   }
 
   private dispatch(event: AgentEvent): void {
+    if (!this.turnRunning && this.steered && IN_TURN.has(event.type)) {
+      this.turnRunning = true
+      this.emit({ type: 'turnStarted' })
+    }
     switch (event.type) {
       case 'request':
         this.open.set(event.request.id, event.request)
@@ -99,7 +114,7 @@ export class Runner {
     if (!message) return
     this.turnRunning = true
     this.quiet = true
-    this.emit({ type: 'userMessage', message })
+    this.emit({ type: 'userMessage', message: { text: message.text, author: message.author } })
     this.emit({ type: 'turnStarted' })
     this.toCli(this.protocol.user(message.text))
   }

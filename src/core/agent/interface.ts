@@ -124,6 +124,10 @@ export type AgentEvent =
 export interface OutgoingMessage {
   text: string
   author: 'user' | 'parent' | 'system'
+  /** What the CLI gets instead when this arrives mid-turn and the CLI can read it then (T59): `text` with a note on how to take it. */
+  steer?: string
+  /** On a `userMessage`: it reached the CLI mid-turn, to be read at its next tool call. */
+  midTurn?: boolean
 }
 
 export interface ToolCall {
