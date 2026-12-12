@@ -48,6 +48,11 @@ export interface AgentInfo {
   forkedFrom?: string
   /** Its open questions and permission requests (T38), oldest first, with when each was asked (ms since 1970). */
   requests?: { request: UserRequest; since: number }[]
+  /**
+   * Your messages sent mid-turn that it hasn't read yet: it reads them when the turn ends. Still here once it
+   * has ended, they were never delivered. shortcut: kept in agentd's memory only, so an agentd restart forgets them.
+   */
+  queued?: string[]
 }
 
 /** What discarding an agent's branch would lose. */

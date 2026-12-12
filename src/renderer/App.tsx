@@ -372,6 +372,12 @@ function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen
                 ),
               )
             })()}
+            {agent.queued?.map((text, i) => (
+              <div key={`queued:${i}`} className="user-message queued">
+                <div className="user">{text}</div>
+                <p className="muted">{ended ? `Not delivered: ${agent.name} stopped before reading it.` : `Queued: ${agent.name} reads it when its current turn ends.`}</p>
+              </div>
+            ))}
           </div>
         </div>
       )}

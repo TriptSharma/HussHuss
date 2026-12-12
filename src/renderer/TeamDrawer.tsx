@@ -129,6 +129,20 @@ export function TeamDrawer({ root, agents, log, kindLabel, tab, setTab, flow, op
                 </li>
               )
             })}
+            {(filter === 'all' || filter === 'you') &&
+              tree.flatMap(({ agent: a }) =>
+                (a.queued ?? []).map((text, i) => (
+                  <li key={`queued:${a.id}:${i}`} className="team-message">
+                    <span className="muted time">now</span>
+                    <div>
+                      <p className="ends">
+                        <strong>You</strong> → <strong>{a.name}</strong> <span className="tag tag-you">{a.status === 'done' || a.status === 'failed' ? 'not delivered' : 'queued'}</span>
+                      </p>
+                      <p className="words">{text}</p>
+                    </div>
+                  </li>
+                )),
+              )}
           </ol>
           <TeamComposer root={root} agents={tree.map((row) => row.agent)} fail={fail} />
         </>

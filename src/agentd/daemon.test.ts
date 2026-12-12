@@ -53,6 +53,14 @@ describe('Agentd', () => {
     await late.call({ type: 'watch', agent })
     expect(backlog).toEqual(entries)
 
+    // A message sent mid-turn shows as queued until the agent reads it.
+    await client.call({ type: 'send', agent, text: 'slow' })
+    await waitUntil('working', () => lists.at(-1)?.[0]?.status === 'running')
+    await client.call({ type: 'send', agent, text: 'reply later' })
+    expect(lists.at(-1)?.[0]?.queued).toEqual(['reply later'])
+    await waitUntil('read', () => entries.some((e) => e.event.type === 'userMessage' && e.event.message.text === 'reply later'))
+    await waitUntil('unqueued', () => lists.at(-1)?.[0]?.queued === undefined)
+
     await client.call({ type: 'stop', agent })
     await client.call({ type: 'quit' }) // allowed with agents running too: the next agentd reattaches them
     await waitUntil('quit', () => quits === 1)

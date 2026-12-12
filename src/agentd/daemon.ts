@@ -348,6 +348,7 @@ export class Agentd {
     const adapter = this.adapters[info.kind]
     if (!adapter) throw new AgentError('launchFailed', `${info.kind} is not available`)
     if (isRunning(agent) || this.resuming.has(info.id)) throw new AgentError('launchFailed', `${info.name} is already running`)
+    delete info.queued // undelivered: the old process took them with it
     if (info.removed) throw new AgentError('launchFailed', `${info.name}'s branch was merged or discarded and its folder removed, so it can't be resumed`)
     this.resuming.add(info.id)
     try {
@@ -903,7 +904,16 @@ export class Agentd {
       case 'send': {
         const agent = this.agent(request.agent)
         if (!isRunning(agent)) await this.resumeChat(agent) // your message to an ended chat resumes it first
-        return agent.session.send({ text: request.text, author: 'user' })
+        // Mid-turn it waits in the runner until the turn ends, so the chat shows it as queued till then.
+        const queued = agent.info.status !== 'idle' && (agent.info.queued ??= [])
+        if (queued) {
+          queued.push(request.text)
+          this.broadcastAgents()
+        }
+        return agent.session.send({ text: request.text, author: 'user' }).catch((error: unknown) => {
+          if (queued && this.unqueue(agent, request.text)) this.broadcastAgents()
+          throw error
+        })
       }
       case 'respond': {
         const agent = this.agent(request.agent)
@@ -1408,7 +1418,18 @@ export class Agentd {
     // A main chat is named from your first message (T58).
     const titled = event.type === 'userMessage' && event.message.author === 'user' && !agent.info.parent && !agent.info.title
     if (titled) agent.info.title = titleOf(event.message.text)
-    if (statusChanged || requestsChanged || titled) this.broadcastAgents()
+    const read = event.type === 'userMessage' && event.message.author === 'user' && this.unqueue(agent, event.message.text)
+    if (statusChanged || requestsChanged || titled || read) this.broadcastAgents()
+  }
+
+  /** Takes your message off the agent's queued ones, once it reads it. */
+  private unqueue(agent: Agent, text: string): boolean {
+    const queued = agent.info.queued
+    const at = queued?.indexOf(text) ?? -1
+    if (!queued || at < 0) return false
+    queued.splice(at, 1)
+    if (!queued.length) delete agent.info.queued
+    return true
   }
 
   /**
