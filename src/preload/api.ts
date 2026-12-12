@@ -50,6 +50,8 @@ export interface HussHussAPI {
   setProjectSettings(agent: string, script: string, review: boolean): Promise<void>
   /** The agent's own review setting: merges of it and the agents under it wait for you. */
   setReview(agent: string, on: boolean): Promise<void>
+  /** The tools the agent's session runs without asking you ("*": all), replacing the list. */
+  allowTools(agent: string, tools: string[]): Promise<void>
   /** What discarding the agent's branch would lose. */
   discardInfo(agent: string): Promise<DiscardInfo>
   /** Stops the agent and deletes its branch and worktree, whatever they hold. Resolves with what happened. */

@@ -61,6 +61,21 @@ describe('Agentd', () => {
     await waitUntil('read', () => entries.some((e) => e.event.type === 'userMessage' && e.event.message.text === 'reply later'))
     await waitUntil('unqueued', () => lists.at(-1)?.[0]?.queued === undefined)
 
+    // A tool allowed for the session (T60): its open request is answered, and later ones never wait for you.
+    await client.call({ type: 'send', agent, text: 'permission' })
+    await waitUntil('asked again', () => lists.at(-1)?.[0]?.status === 'waitingPermission')
+    const asked = lists.at(-1)![0]!.requests![0]!.request.kind as { tool: string }
+    await client.call({ type: 'allowTools', agent, tools: [asked.tool] })
+    await waitUntil('allowed', () => lists.at(-1)?.[0]?.status === 'idle')
+    expect(lists.at(-1)?.[0]?.allowed).toEqual([asked.tool])
+    const before = entries.length
+    await client.call({ type: 'send', agent, text: 'permission' })
+    await waitUntil('done without asking', () => entries.slice(before).some((e) => e.event.type === 'turnFinished'))
+    expect(entries.slice(before).map((e) => e.status)).not.toContain('waitingPermission')
+    expect(entries.slice(before).find((e) => e.event.type === 'requestResolved')?.answer).toEqual({ type: 'allow', forSession: true })
+    await client.call({ type: 'allowTools', agent, tools: [] })
+    await waitUntil('asks again', () => lists.at(-1)?.[0]?.allowed === undefined)
+
     await client.call({ type: 'stop', agent })
     await client.call({ type: 'quit' }) // allowed with agents running too: the next agentd reattaches them
     await waitUntil('quit', () => quits === 1)

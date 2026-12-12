@@ -138,6 +138,8 @@ const MIGRATIONS = [
     PRIMARY KEY (agent_id, message_id)
   );
   `,
+  // The tools you allowed for the whole session, so their permission requests are answered for you; ["*"] is every tool.
+  `ALTER TABLE session ADD COLUMN allowed_tools_json TEXT NOT NULL DEFAULT '[]'`,
 ]
 
 /** The files in an agent's folder at one of its messages: the commit checked out, and a commit of every file then. */
@@ -222,7 +224,7 @@ export interface Merge {
 }
 
 /** An agent as the store has it: the token only as its hash. */
-export type StoredAgent = Omit<NewAgent, 'token' | 'project' | 'fork'> & { project: string; status: AgentStatus; tokenHash: string; unread: [string, string][]; review: boolean; forkedFrom?: string }
+export type StoredAgent = Omit<NewAgent, 'token' | 'project' | 'fork'> & { project: string; status: AgentStatus; tokenHash: string; unread: [string, string][]; review: boolean; allowed: string[]; forkedFrom?: string }
 
 export class Store {
   private constructor(private readonly db: DatabaseSync) {}
@@ -340,6 +342,16 @@ export class Store {
     this.db.prepare('UPDATE agent SET review_required = ? WHERE id = ?').run(on ? 1 : 0, agent)
   }
 
+  /** The tools you allowed for the agent's whole session: their permission requests don't ask you. */
+  allowedTools(agent: string): string[] {
+    const row = this.db.prepare('SELECT allowed_tools_json FROM session WHERE id = (SELECT session_id FROM agent WHERE id = ?)').get(agent) as { allowed_tools_json: string } | undefined
+    return row ? (JSON.parse(row.allowed_tools_json) as string[]) : []
+  }
+
+  setAllowedTools(agent: string, tools: string[]): void {
+    this.db.prepare('UPDATE session SET allowed_tools_json = ? WHERE id = (SELECT session_id FROM agent WHERE id = ?)').run(JSON.stringify(tools), agent)
+  }
+
   setUnread(agent: string, unread: [string, string][]): void {
     this.db.prepare('UPDATE agent SET unread_json = ? WHERE id = ?').run(unread.length ? JSON.stringify(unread) : null, agent)
   }
@@ -373,7 +385,7 @@ export class Store {
   agents(): StoredAgent[] {
     const rows = this.db
       .prepare(
-        `SELECT agent.id, kind, agent.name, status, parent_id, writes, working_directory, branch, agent.worktree_path, tmux_window, cli_session_ref, token_hash, unread_json, agent.review_required,
+        `SELECT agent.id, kind, agent.name, status, parent_id, writes, working_directory, branch, agent.worktree_path, tmux_window, cli_session_ref, token_hash, unread_json, agent.review_required, session.allowed_tools_json,
                 project.path, CASE WHEN session.main_agent_id = agent.id THEN session.session_branch END AS session_branch, base_branch,
                 session.worktree_path AS session_worktree,
                 (SELECT original.agent_id FROM conversation fork JOIN conversation original ON original.id = fork.forked_from_conversation_id
@@ -398,6 +410,7 @@ export class Store {
       tokenHash: String(row.token_hash),
       unread: row.unread_json === null ? [] : (JSON.parse(String(row.unread_json)) as [string, string][]),
       review: row.review_required === 1,
+      allowed: JSON.parse(String(row.allowed_tools_json)) as string[],
       ...(row.forked_from === null ? {} : { forkedFrom: String(row.forked_from) }),
     }))
   }

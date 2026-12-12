@@ -6,9 +6,12 @@ import type { Item } from './transcript'
 test("the More menu offers each chat's own actions, and forks cut at the last finished reply (T41)", () => {
   const ids = (agent: Partial<AgentInfo>) => chatMenu(agent as AgentInfo).map((item) => (item ? `${item.id}${item.checked ? '✓' : ''}` : '-'))
   // A main agent with a session branch and a terminal; a writer sub-agent with review on; a reader sub-agent.
-  expect(ids({ sessionBranch: 'husshuss/session-1', attachCommand: 'tmux attach' })).toEqual(['merge', 'review', 'project', '-', 'copy'])
-  expect(ids({ parent: 'lead', branch: 'husshuss/w-1', review: true })).toEqual(['review✓', 'discard'])
-  expect(ids({ parent: 'lead' })).toEqual(['review'])
+  expect(ids({ sessionBranch: 'husshuss/session-1', attachCommand: 'tmux attach' })).toEqual(['merge', 'review', 'ask✓', 'project', '-', 'copy'])
+  expect(ids({ parent: 'lead', branch: 'husshuss/w-1', review: true })).toEqual(['review✓', 'ask✓', 'discard'])
+  expect(ids({ parent: 'lead' })).toEqual(['review', 'ask✓'])
+  // The session's tools run without asking, or all but the ones you allowed still ask.
+  expect(chatMenu({} as AgentInfo, ['*']).find((item) => item?.id === 'ask')).toMatchObject({ checked: false })
+  expect(chatMenu({} as AgentInfo, ['Bash'])[1]).toMatchObject({ label: 'Ask Before Tools Run, Except Bash', checked: true })
 
   const text = (key: string, open = false): Item => ({ kind: 'text', key, text: key, open })
   const user: Item = { kind: 'user', key: 'u0', message: { text: 'hi', author: 'user' } }

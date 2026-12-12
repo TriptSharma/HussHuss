@@ -36,6 +36,8 @@ export interface AgentInfo {
   sessionBranch?: string
   /** Its own review setting: merges of this agent and the agents under it wait for you. The project has one too, in `ProjectSettings`. */
   review?: boolean
+  /** On a main chat: the tools you allowed for its whole session, sub-agents included, so they don't ask you; "*" is every tool. */
+  allowed?: string[]
   /** Its branch's merge, waiting for your review. */
   pendingMerge?: PendingReview
   /** A main agent's session task list (T34), when it has one. */
@@ -143,6 +145,8 @@ export type UiCall =
   | { type: 'setProjectSettings'; agent: string; script: string; review: boolean }
   /** The agent's own review setting. */
   | { type: 'setReview'; agent: string; on: boolean }
+  /** The tools the agent's session runs without asking you ("*": all), replacing the list. Open requests they cover are allowed. */
+  | { type: 'allowTools'; agent: string; tools: string[] }
   /** The changes a merge waiting for review would bring, as a unified diff. */
   | { type: 'reviewDiff'; merge: string }
   /** The messages of every chat that contain `query`, newest first, as `SearchHit`s (T40). */

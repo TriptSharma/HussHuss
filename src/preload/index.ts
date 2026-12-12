@@ -51,6 +51,7 @@ const api: HussHussAPI = {
   projectSettings: (agent) => invoke('agent:projectSettings', agent),
   setProjectSettings: (agent, script, review) => invoke('agent:setProjectSettings', agent, script, review),
   setReview: (agent, on) => invoke('agent:setReview', agent, on),
+  allowTools: (agent, tools) => invoke('agent:allowTools', agent, tools),
   discardInfo: (agent) => invoke('agent:discardInfo', agent),
   discard: (agent) => invoke('agent:discard', agent),
   reviewDiff: (merge) => invoke('review:diff', merge),

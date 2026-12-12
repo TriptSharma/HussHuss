@@ -90,7 +90,7 @@ export function answerSummary(kind: RequestKind, answer: Answer | undefined): st
   if (!answer) return 'Closed'
   switch (answer.type) {
     case 'allow':
-      return 'Allowed'
+      return answer.forSession ? 'Allowed for this session' : 'Allowed'
     case 'deny':
       return answer.reason ? `Denied: ${answer.reason}` : 'Denied'
     case 'answers':

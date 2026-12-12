@@ -2,26 +2,37 @@ import { useState } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Answer, Question, RequestKind, UserRequest } from '../core/agent/interface'
+import type { AgentInfo } from '../preload/api'
+import { rootOf } from './agent-tree'
 import { components, prettyJSON } from './ChatItem'
+
+/** Lets the agent's whole session, sub-agents included, run `tool` without asking you; "*" is every tool. */
+export function allowTool(agents: AgentInfo[], agent: AgentInfo, tool: string): Promise<void> {
+  const { allowed = [] } = rootOf(agent, new Map(agents.map((a) => [a.id, a])))
+  return window.husshuss.allowTools(agent.id, tool === '*' ? ['*'] : [...allowed, tool])
+}
 
 interface CardProps<K extends RequestKind['type']> {
   kind: Extract<RequestKind, { type: K }>
   busy: boolean
   answer: (answer: Answer) => void
+  /** Allow a tool ("*": every tool) for the rest of the session. */
+  allow?: (tool: string) => void
 }
 
 /** An open request, pinned above the composer until it is answered here, in the terminal, or withdrawn. */
-export function RequestCard({ request, respond }: { request: UserRequest; respond: (answer: Answer) => Promise<void> }) {
+export function RequestCard({ request, respond, allow }: { request: UserRequest; respond: (answer: Answer) => Promise<void>; allow?: (tool: string) => Promise<void> }) {
   const [busy, setBusy] = useState(false)
-  // respond reports its own errors; the card stays until requestResolved removes it.
+  // respond and allow report their own errors; the card stays until requestResolved removes it.
   const answer = (a: Answer) => {
     setBusy(true)
     void respond(a).finally(() => setBusy(false))
   }
+  const allowFor = allow && ((tool: string) => (setBusy(true), void allow(tool).finally(() => setBusy(false))))
   const { kind } = request
   switch (kind.type) {
     case 'permission':
-      return <PermissionCard kind={kind} busy={busy} answer={answer} />
+      return <PermissionCard kind={kind} busy={busy} answer={answer} allow={allowFor} />
     case 'question':
       return <QuestionCard kind={kind} busy={busy} answer={answer} />
     case 'plan':
@@ -29,7 +40,7 @@ export function RequestCard({ request, respond }: { request: UserRequest; respon
   }
 }
 
-function PermissionCard({ kind, busy, answer }: CardProps<'permission'>) {
+function PermissionCard({ kind, busy, answer, allow }: CardProps<'permission'>) {
   return (
     <section className="card" aria-label="Permission request">
       <p>
@@ -46,6 +57,16 @@ function PermissionCard({ kind, busy, answer }: CardProps<'permission'>) {
         <button type="button" disabled={busy} onClick={() => answer({ type: 'allow' })}>
           Allow
         </button>
+        {allow && (
+          <>
+            <button type="button" disabled={busy} title={`Don't ask again for ${kind.tool} in this session, its sub-agents included`} onClick={() => allow(kind.tool)}>
+              Allow {kind.tool} this session
+            </button>
+            <button type="button" disabled={busy} title="Don't ask before any tool runs in this session. Questions and plans still come to you." onClick={() => allow('*')}>
+              Allow all this session
+            </button>
+          </>
+        )}
       </div>
     </section>
   )

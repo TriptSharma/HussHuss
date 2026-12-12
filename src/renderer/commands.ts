@@ -4,10 +4,13 @@ import type { Item } from './transcript'
 // The chat's less frequent actions, and where ⌘D forks (T41).
 
 /** The title bar's More menu: a native pop-up instead of a row of buttons. */
-export function chatMenu(agent: AgentInfo): (MenuChoice | null)[] {
+export function chatMenu(agent: AgentInfo, allowed: string[] = []): (MenuChoice | null)[] {
   const items: (MenuChoice | null)[] = []
   if (agent.sessionBranch) items.push({ id: 'merge', label: 'Merge Session Branch' })
   items.push({ id: 'review', label: 'Review Merges', checked: agent.review === true })
+  // Off, the session's tools run without asking you; questions and plans still come to you. On again, it asks for every tool.
+  const all = allowed.includes('*')
+  items.push({ id: 'ask', label: all || !allowed.length ? 'Ask Before Tools Run' : `Ask Before Tools Run, Except ${allowed.join(', ')}`, checked: !all })
   if (!agent.parent) items.push({ id: 'project', label: 'Project Settings…' })
   if (agent.branch) items.push({ id: 'discard', label: 'Discard Branch…' })
   if (agent.attachCommand) items.push(null, { id: 'copy', label: 'Copy Attach Command' })

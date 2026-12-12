@@ -2,7 +2,7 @@ import type { AgentKind } from '../core/agent/interface'
 import type { AgentInfo, TaskInfo } from '../preload/api'
 import { rootOf, sessionTree } from './agent-tree'
 import { badge, isWriter, projectName, taskWord } from './columns'
-import { RequestCard } from './RequestCard'
+import { RequestCard, allowTool } from './RequestCard'
 
 interface SessionPanelProps {
   /** The open chat. */
@@ -62,7 +62,7 @@ export function SessionPanel({ agent, agents, kindLabel, select, review, message
                 <button type="button" className="card-title" onClick={() => select(a.id)}>
                   {a.name}
                 </button>
-                <RequestCard request={request} respond={(answer) => window.husshuss.respond(a.id, request.id, answer).catch(fail)} />
+                <RequestCard request={request} respond={(answer) => window.husshuss.respond(a.id, request.id, answer).catch(fail)} allow={(tool) => allowTool(agents, a, tool).catch(fail)} />
               </div>
             )),
           )}

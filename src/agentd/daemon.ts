@@ -163,6 +163,7 @@ const STATUS_MEANING: Record<AgentStatus, string> = {
 
 const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '')
 const depth = (agent: Agent): number => (agent.parent ? depth(agent.parent) + 1 : 0)
+const rootOf = (agent: Agent): Agent => (agent.parent ? rootOf(agent.parent) : agent)
 /** How far below the main agent a sub-agent may be (T35): one at this depth starts none. */
 const MAX_DEPTH = 3
 /** How many sub-agents may work at once across the app (T35). */
@@ -314,6 +315,7 @@ export class Agentd {
     const info: AgentInfo = { id: stored.id, name: stored.name, kind: stored.kind, workingDirectory: stored.workingDirectory, status: stored.status, capabilities, parent: parent?.info.id }
     if (stored.sessionBranch) info.sessionBranch = stored.sessionBranch.branch
     if (stored.review) info.review = true
+    if (!parent && stored.allowed.length) info.allowed = stored.allowed
     if (stored.forkedFrom) info.forkedFrom = stored.forkedFrom
     if (stored.worktree) Object.assign(info, existsSync(stored.worktree.path) ? { branch: stored.worktree.branch } : { removed: true })
     const first = stored.parentID ? undefined : this.store.firstMessage(stored.id)
@@ -961,6 +963,16 @@ export class Agentd {
         this.store.setSetupScript(project, String(request.script))
         return this.store.setProjectReview(project, request.review === true)
       }
+      case 'allowTools': {
+        const agent = this.agent(request.agent)
+        const tools = [...new Set(request.tools.map(String))]
+        this.store.setAllowedTools(agent.info.id, tools)
+        const root = rootOf(agent)
+        if (tools.length) root.info.allowed = tools
+        else delete root.info.allowed
+        for (const other of this.agents.values()) if (rootOf(other) === root) for (const { request: open } of other.info.requests ?? []) this.autoAllow(other, open)
+        return this.broadcastAgents()
+      }
       case 'setReview': {
         const { info } = this.agent(request.agent)
         info.review = request.on === true
@@ -1407,7 +1419,9 @@ export class Agentd {
     // An ask_user question can't outlive the turn that asked it.
     if (event.type === 'turnFinished' || event.type === 'ended') for (const withdraw of [...agent.asks.values()]) withdraw()
     if (event.type === 'ended') agent.cutOff = cutsOff(event.end, agent.tracker.status)
-    agent.tracker.apply(event)
+    // A permission you allowed for the session is answered at once, so it never waits for you.
+    const auto = event.type === 'request' && this.autoAllow(agent, event.request)
+    if (!auto) agent.tracker.apply(event)
     const entry: Entry = { event, status: agent.tracker.status }
     if (event.type === 'requestResolved' && agent.answers.has(event.id)) {
       entry.answer = agent.answers.get(event.id)
@@ -1420,7 +1434,7 @@ export class Agentd {
     }
     this.trackResult(agent, event)
     for (const watcher of agent.watchers) watcher.send({ type: 'entry', agent: agent.info.id, entry })
-    const requestsChanged = trackRequests(agent.info, event)
+    const requestsChanged = !auto && trackRequests(agent.info, event)
     const statusChanged = agent.info.status !== entry.status
     if (statusChanged) {
       agent.info.status = entry.status
@@ -1431,6 +1445,18 @@ export class Agentd {
     if (titled) agent.info.title = titleOf(event.message.text)
     const read = event.type === 'userMessage' && event.message.author === 'user' && this.unqueue(agent, event.message.text)
     if (statusChanged || requestsChanged || titled || read) this.broadcastAgents()
+  }
+
+  /** Answers a permission request whose tool you allowed for the session. Says whether it did. */
+  private autoAllow(agent: Agent, request: UserRequest): boolean {
+    const { kind } = request
+    if (kind.type !== 'permission' || agent.answers.has(request.id)) return false
+    const allowed = this.store.allowedTools(agent.info.id)
+    if (!allowed.includes('*') && !allowed.includes(kind.tool)) return false
+    const answer: Answer = { type: 'allow', forSession: true }
+    agent.answers.set(request.id, answer)
+    agent.session.respond(request.id, answer).catch(() => agent.answers.delete(request.id))
+    return true
   }
 
   /** Takes your message off the agent's queued ones, once it reads it. */

@@ -3,7 +3,7 @@ import type { AgentKind } from '../core/agent/interface'
 import type { AgentInfo } from '../preload/api'
 import { rootOf } from './agent-tree'
 import { type Column, board, chatTitle, crew, isWriter, projectName, statusWord } from './columns'
-import { RequestCard } from './RequestCard'
+import { RequestCard, allowTool } from './RequestCard'
 import { type TeamTab, TeamDrawer } from './TeamDrawer'
 import { heldNames, lastWord, useTeam, who } from './team'
 
@@ -94,7 +94,7 @@ export function Board({ agents, kindLabel, open, review, newChat, error, fail, t
             {heading(agent)}
             <p className="card-meta">{where(agent)}</p>
             {word(agent)}
-            <RequestCard request={request} respond={(answer) => window.husshuss.respond(agent.id, request.id, answer).catch(fail)} />
+            <RequestCard request={request} respond={(answer) => window.husshuss.respond(agent.id, request.id, answer).catch(fail)} allow={(tool) => allowTool(agents, agent, tool).catch(fail)} />
           </article>
         ))
       case 'review': {

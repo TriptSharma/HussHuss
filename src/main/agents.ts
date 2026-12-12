@@ -203,6 +203,9 @@ export function serveAgents(window: () => BrowserWindow): void {
   ipcMain.handle('agent:setProjectSettings', (_event, agent: unknown, script: unknown, review: unknown) =>
     call({ type: 'setProjectSettings', agent: String(agent), script: String(script), review: review === true }),
   )
+  ipcMain.handle('agent:allowTools', (_event, agent: unknown, tools: unknown) =>
+    call({ type: 'allowTools', agent: String(agent), tools: Array.isArray(tools) ? tools.map(String) : [] }),
+  )
   ipcMain.handle('agent:setReview', (_event, agent: unknown, on: unknown) => call({ type: 'setReview', agent: String(agent), on: on === true }))
   ipcMain.handle('agent:discardInfo', (_event, agent: unknown) => call({ type: 'discardInfo', agent: String(agent) }))
   ipcMain.handle('agent:discard', (_event, agent: unknown) => call({ type: 'discard', agent: String(agent) }))

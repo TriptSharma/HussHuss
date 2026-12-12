@@ -7,7 +7,7 @@ import { badge, byProject, chatTitle, crew, projectName, statusWord, taskWord } 
 import { AgentsContext, ChatItem } from './ChatItem'
 import { Flow } from './Flow'
 import { chatMenu, lastReply } from './commands'
-import { RequestCard } from './RequestCard'
+import { RequestCard, allowTool } from './RequestCard'
 import { ReviewQueue } from './ReviewQueue'
 import { SearchResults, Switcher } from './Search'
 import { SessionPanel } from './SessionPanel'
@@ -285,7 +285,8 @@ function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen
 
   // The title bar's More menu, and the app menu's Stop, Fork and Terminal (T41).
   const more = async () => {
-    const choice = await window.husshuss.menu(chatMenu(agent))
+    const choice = await window.husshuss.menu(chatMenu(agent, root.allowed))
+    if (choice === 'ask') window.husshuss.allowTools(agent.id, root.allowed?.includes('*') ? [] : ['*']).catch(fail)
     if (choice === 'merge') window.husshuss.mergeSession(agent.id).then((notice) => dispatch({ notice }), fail)
     if (choice === 'review') window.husshuss.setReview(agent.id, !agent.review).catch(fail)
     if (choice === 'project') setEditingProject(true)
@@ -333,7 +334,7 @@ function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen
         <div className="heading">
           <span className="title">{agent.parent ? agent.name : chatTitle(agent)}</span>
           <span className="muted">
-            {[agent.parent && `in ${chatTitle(root)}`, agent.project && projectName(agent), KIND_LABEL[agent.kind]].filter(Boolean).join(' · ')}
+            {[agent.parent && `in ${chatTitle(root)}`, agent.project && projectName(agent), KIND_LABEL[agent.kind], root.allowed?.includes('*') && 'tools run without asking'].filter(Boolean).join(' · ')}
             {(agent.branch ?? agent.sessionBranch) && (
               <>
                 {' · '}
@@ -411,7 +412,7 @@ function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen
       {!treeOpen && <TaskChips agent={agent} agents={agents} select={select} />}
       <div className="requests column" aria-live="polite">
         {requests.map(({ key, request }) => (
-          <RequestCard key={key} request={request} respond={(answer) => window.husshuss.respond(agent.id, request.id, answer).catch(fail)} />
+          <RequestCard key={key} request={request} respond={(answer) => window.husshuss.respond(agent.id, request.id, answer).catch(fail)} allow={(tool) => allowTool(agents, agent, tool).catch(fail)} />
         ))}
       </div>
       {ended && agent.removed ? (

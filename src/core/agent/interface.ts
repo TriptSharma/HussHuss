@@ -172,7 +172,8 @@ export interface Question {
 }
 
 export type Answer =
-  | { type: 'allow' }
+  /** `forSession`: and don't ask again for this tool in this chat, its sub-agents included. */
+  | { type: 'allow'; forSession?: boolean }
   | { type: 'deny'; reason?: string }
   /** One answer per question, in order. Several choices are joined with ", ". */
   | { type: 'answers'; answers: string[] }
