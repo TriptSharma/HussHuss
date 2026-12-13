@@ -52,7 +52,7 @@ export const TOOLS = [
         size: {
           type: 'string',
           enum: ['S', 'M', 'L'],
-          description: 'How big the task is: S is 1–2 files and about 50 changed lines or fewer; M is 3–6 files, or a module to read first; L is many files or areas, long runs such as tests or builds, or a big read. A writer of size S is refused unless reason is isolation or other-cli: do it yourself. Default: its task\'s size, if it has one.',
+          description: 'How big the task is: S is 1–2 files and about 50 changed lines or fewer; M is 3–6 files, or a module to read first; L is many files or areas, long runs such as tests or builds, or a big read. If you can write, a writer of size S is refused unless reason is isolation or other-cli: do it yourself. Default: its task\'s size, if it has one.',
         },
         reason: {
           type: 'string',

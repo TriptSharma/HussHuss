@@ -867,18 +867,22 @@ describe('Agentd', () => {
     })
 
     it('refuses a small writer unless only a sub-agent gives what it needs, and keeps each task\'s size (T62)', async () => {
-      const { lead, listed, control, done } = await setup()
+      const { lead, listed, control, spawn, done } = await setup()
+      // A caller that can write: a writer of the read-only lead's.
+      await spawn('lead', 'w')
       const refused = /^Small tasks cost more delegated: a sub-agent adds about 70k tokens and 20 s of fixed steps/
-      expect((await control('lead', 'spawn_agent', { task: 'reply ok', size: 'S' })).text).toMatch(refused)
-      expect((await control('lead', 'spawn_agent', { task: 'reply ok', size: 'S', reason: 'parallel' })).text).toMatch(refused)
-      expect((await control('lead', 'spawn_agent', { task: 'reply ok', size: 'XL' })).text).toBe('size must be one of: S, M, L')
+      expect((await control('w', 'spawn_agent', { task: 'reply ok', size: 'S' })).text).toMatch(refused)
+      expect((await control('w', 'spawn_agent', { task: 'reply ok', size: 'S', reason: 'parallel' })).text).toMatch(refused)
+      expect((await control('w', 'spawn_agent', { task: 'reply ok', size: 'XL' })).text).toBe('size must be one of: S, M, L')
       // A task's size counts when spawn_agent gives none.
-      const small = JSON.parse((await control('lead', 'create_task', { title: 'Fix a typo', size: 'S' })).text).task_id as string
-      expect((await control('lead', 'spawn_agent', { task: 'reply ok', task_id: small })).text).toMatch(refused)
+      const small = JSON.parse((await control('w', 'create_task', { title: 'Fix a typo', size: 'S' })).text).task_id as string
+      expect((await control('w', 'spawn_agent', { task: 'reply ok', task_id: small })).text).toMatch(refused)
       // Reading, a branch of its own, or another CLI are reasons only a sub-agent gives.
-      expect((await control('lead', 'spawn_agent', { task: 'reply ok', size: 'S', writes: false })).text).toMatch(/^Started sub-agent/)
-      expect((await control('lead', 'spawn_agent', { task: 'reply ok', task_id: small, reason: 'isolation' })).text).toMatch(/^Started sub-agent/)
+      expect((await control('w', 'spawn_agent', { task: 'reply ok', size: 'S', writes: false })).text).toMatch(/^Started sub-agent/)
+      expect((await control('w', 'spawn_agent', { task: 'reply ok', task_id: small, reason: 'isolation' })).text).toMatch(/^Started sub-agent/)
+      // A read-only lead can't do it itself, so it isn't refused.
       const big = JSON.parse((await control('lead', 'create_task', { title: 'Port the parser', size: 'L' })).text).task_id as string
+      expect((await control('lead', 'spawn_agent', { task: 'reply ok', size: 'S' })).text).toMatch(/^Started sub-agent/)
       expect((await control('lead', 'spawn_agent', { task: 'reply ok', task_id: big, reason: 'parallel' })).text).toMatch(/^Started sub-agent/)
       await waitUntil('tasks', () => !!listed().find((a) => a.id === lead.id)?.tasks?.every((t) => t.status === 'inProgress'))
       expect(listed().find((a) => a.id === lead.id)!.tasks!.map((t) => [t.title, t.size, t.reason])).toEqual([

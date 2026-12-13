@@ -602,10 +602,11 @@ export class Agentd {
         const taskID = text(args.task_id)
         const todo = taskID ? this.store.tasks(caller.info.id).find((t) => t.id === taskID) : undefined
         if (taskID && !todo) throw new Error(`no task ${taskID} in this session's list`)
-        // Delegating costs more than doing a small change yourself (T62): a small writer needs a reason only a sub-agent gives.
+        // Delegating costs more than doing a small change yourself (T62): a caller that can write needs a reason only a sub-agent gives.
+        // A read-only caller (a coordinator from before T62, or a reader) can't do it itself, so it isn't asked.
         const size = args.size === undefined ? todo?.size : oneOf(args.size, TASK_SIZES, 'size')
         const reason = args.reason === undefined ? undefined : oneOf(args.reason, SPAWN_REASONS, 'reason')
-        if (writes && size === 'S' && reason !== 'isolation' && reason !== 'other-cli')
+        if (writes && !caller.readOnly && size === 'S' && reason !== 'isolation' && reason !== 'other-cli')
           throw new Error(
             'Small tasks cost more delegated: a sub-agent adds about 70k tokens and 20 s of fixed steps (starting, committing, its report, your merge). Do it yourself. ' +
               'Start one for a small change only to keep it on its own branch (reason: isolation) or to run it on another CLI or model (reason: other-cli).',
