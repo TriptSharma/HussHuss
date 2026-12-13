@@ -873,7 +873,7 @@ describe('Agentd', () => {
       const { lead, listed, control, spawn, done } = await setup()
       // A caller that can write: a writer of the read-only lead's.
       await spawn('lead', 'w')
-      const refused = /^Small tasks cost more delegated: a sub-agent adds about 70k tokens and 20 s of fixed steps/
+      const refused = /^Small tasks cost more delegated: a sub-agent adds about 90k tokens and 15 s of fixed steps/
       expect((await control('w', 'spawn_agent', { task: 'reply ok', size: 'S' })).text).toMatch(refused)
       expect((await control('w', 'spawn_agent', { task: 'reply ok', size: 'S', reason: 'parallel' })).text).toMatch(refused)
       expect((await control('w', 'spawn_agent', { task: 'reply ok', size: 'XL' })).text).toBe('size must be one of: S, M, L')

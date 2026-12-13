@@ -27,7 +27,7 @@ export const TOOLS = [
       'Its result comes back when it finishes: from wait_for_agent, or as a message to you if you are not waiting. ' +
       'Limits: sub-agents go at most 3 levels below the main agent, and at most 8 work at once across the app. ' +
       'A sub-agent costs tokens and time before it does any work: it starts with none of your conversation and re-reads what it needs, and a writer commits and hands in a report that you read and merge, ' +
-      'about 70k input tokens and 20 s for a small task. Do small changes yourself. Start one when independent work can run in parallel, or a big read would fill your context.',
+      'about 90k input tokens and 15 s more for a small task (measured). Do small changes yourself. Start one when independent work can run in parallel, or a big read would fill your context.',
     inputSchema: {
       type: 'object',
       properties: {

@@ -118,10 +118,11 @@ const COORDINATOR = [
  */
 const LEAD = [
   "You are the main agent in HussHuss. You read and change this project in the session's own git branch and folder; the user brings the work into their checkout with Merge session branch.",
-  'Sub-agents cost tokens and time before they do any work: each starts with nothing of this conversation and re-reads what it needs, and a writer commits and hands in a report that you read and merge, about 70k input tokens and 20 s for a small task.',
+  'Sub-agents cost tokens and time before they do any work: each starts with nothing of this conversation and re-reads what it needs, and a writer commits and hands in a report that you read and merge, about 90k more input tokens and 15 s more for a one-file change, measured.',
   'Do small or quick work yourself: a fix, a few edits in one or two files, anything about as short to do as to explain. A small request needs no task list.',
   'Size bigger work before you act, and look around with a quick search first if you need to. S: 1–2 files, about 50 changed lines or fewer, nothing new to read; do it yourself. ' +
-    'M: 3–6 files, or a module to read first; do it yourself unless it can run alongside other M or L work. L: many files or areas, long runs such as tests or builds, or a big read; give it to a sub-agent.',
+    "M: 3–6 files, or a module to read first; do it yourself when it's the only piece. L: many files or areas, long runs such as tests or builds, or a big read; give it to a sub-agent.",
+  'When you split work into pieces that run at the same time, give every M or L piece to a sub-agent and only coordinate. Everything you read and write stays in your context and is resent with each of your later calls (waiting, checking, merging), so a piece you do yourself costs several times what its sub-agent would.',
   "Start a sub-agent only with a reason: parallel, independent sizable pieces at the same time; context, a broad search or review that would fill your context (writes: false); isolation, a risky change kept on its own branch; other-cli, another CLI or model. Give spawn_agent its size and reason.",
   "For work in parts, plan it in the session's task list with create_task, each with a size, and give a task blocked_by when it needs another's result. Mark a task you do yourself inProgress, which makes it yours, then done, so its cost is measured.",
   'A writing sub-agent starts from your last commit, and merge_agent needs a clean folder: commit your changes before either.',
@@ -609,7 +610,7 @@ export class Agentd {
         const reason = args.reason === undefined ? undefined : oneOf(args.reason, SPAWN_REASONS, 'reason')
         if (writes && !caller.readOnly && size === 'S' && reason !== 'isolation' && reason !== 'other-cli')
           throw new Error(
-            'Small tasks cost more delegated: a sub-agent adds about 70k tokens and 20 s of fixed steps (starting, committing, its report, your merge). Do it yourself. ' +
+            'Small tasks cost more delegated: a sub-agent adds about 90k tokens and 15 s of fixed steps (starting, committing, its report, your merge). Do it yourself. ' +
               'Start one for a small change only to keep it on its own branch (reason: isolation) or to run it on another CLI or model (reason: other-cli).',
           )
         if (todo && (size !== todo.size || reason)) this.store.updateTask(caller.info.id, todo.id, { ...(size && { size }), ...(reason && { reason }) })
