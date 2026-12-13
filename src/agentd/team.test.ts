@@ -56,7 +56,9 @@ describe('teamLog', () => {
         used('lead', 1000),
         say('mul', 'parent', 'Write mul'),
         used('lead', 1100), // the lead's call after it spawned mul: still your message's
-        used('mul', 500),
+        row('mul', { type: 'request', request: { id: 'p', kind: { type: 'permission', tool: 'Write', summary: 'mul.py', inputJSON: '{}' } } }),
+        row('mul', { type: 'requestResolved', id: 'p' }, { type: 'allow' }),
+        used('mul', 500), // the call that asked reports after your answer: still the task's
         used('mul', 600),
         ...call('lead', 'w1', 'wait_for_agent', { agent_id: 'mul' }, 'mul done'),
         used('lead', 1200),
@@ -66,6 +68,8 @@ describe('teamLog', () => {
     expect(log.map(({ from, to, spent }) => [from, to, spent && [spent.input, spent.output, spent.calls]])).toEqual([
       ['you', 'lead', [2100, 20, 2]],
       ['lead', 'mul', [1100, 20, 2]],
+      ['mul', 'you', undefined],
+      ['you', 'mul', undefined],
       ['mul', 'lead', [1200, 10, 1]],
     ])
   })

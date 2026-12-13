@@ -34,13 +34,16 @@ export function teamLog(rows: { agent: string; at: number; entry: Omit<Entry, 's
   const tasked = new Set<string>()
   const calls = new Map<string, { tool: 'wait' | 'spawn'; agent?: string; task?: string }>()
   const asked = new Map<string, RequestKind>()
-  /** Each agent's latest message in: its model calls until the next one are that message's cost. */
+  /**
+   * Each agent's latest message in: its model calls until the next one are that message's cost. Your answer to its request
+   * continues that work, so it isn't one: Claude Code asks before the call that wanted the tool reports its usage.
+   */
   const handling = new Map<string, TeamMessage>()
   const add = (message: TeamMessage) => {
     // wait_for_agent hands back a result the agent may already have had as a message.
     if (message.kind === 'result' && out.some((m) => m.kind === 'result' && m.from === message.from && m.to === message.to && m.text === message.text)) return
     out.push(message)
-    if (byID.has(message.to)) handling.set(message.to, message)
+    if (byID.has(message.to) && message.kind !== 'answer') handling.set(message.to, message)
   }
   for (const { agent, at, entry } of rows) {
     const { event } = entry
