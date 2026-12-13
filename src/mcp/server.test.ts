@@ -6,6 +6,7 @@ import { PassThrough } from 'node:stream'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { describe, expect, it } from 'vitest'
 import { waitUntil } from '../test/helpers'
+import { toolsFor } from '../core/control-protocol'
 import { answer, callAgentd, callControl, serve } from './server'
 
 const ok = async () => ({ text: 'done' })
@@ -21,6 +22,15 @@ describe('MCP shim', () => {
       ...['send_to_agent', 'get_agent_status', 'stop_agent', 'ask_user', 'create_task', 'update_task', 'list_tasks'],
     ])
     expect(await answer({ jsonrpc: '2.0', id: 3, method: 'ping' }, ok)).toEqual({ jsonrpc: '2.0', id: 3, result: {} })
+  })
+
+  it("lists agentd's CLIs and models for spawn_agent (T63)", async () => {
+    const tools = toolsFor([{ kind: 'claude-code', label: 'Claude Code', models: [{ id: 'haiku', note: 'cheapest' }] }, { kind: 'codex', label: 'Codex' }])
+    const call = async (tool: string) => ({ text: tool === 'tools' ? JSON.stringify(tools) : 'done' })
+    const list = (await answer({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, call)) as { result: { tools: { name: string; inputSchema: { properties: Record<string, { enum?: string[]; description?: string }> } }[] } }
+    const spawn = list.result.tools.find((t) => t.name === 'spawn_agent')!.inputSchema.properties
+    expect(spawn.agent_type?.enum).toEqual(['claude-code', 'codex'])
+    expect(spawn.model?.description).toContain('Claude Code: haiku, cheapest. Codex: any model name it accepts.')
   })
 
   it('refuses unknown methods so the CLI falls back (server/discover)', async () => {

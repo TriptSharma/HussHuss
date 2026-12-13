@@ -34,6 +34,7 @@ export const TOOLS = [
         task: { type: 'string', description: 'Everything the sub-agent needs: it sees nothing of this conversation.' },
         name: { type: 'string', description: 'A short name for it, shown in the app.' },
         agent_type: { type: 'string', enum: ['claude-code', 'codex'], description: 'Which CLI runs it: Claude Code or Codex. Default: the same as you.' },
+        model: { type: 'string', description: "Which model it runs. Default: its CLI's default." },
         task_id: { type: 'string', description: "A task from the task list for it to do: it becomes the task's assignee, and the task inProgress." },
         after: {
           type: 'array',
@@ -189,6 +190,34 @@ export const TOOLS = [
     inputSchema: { type: 'object', properties: {} },
   },
 ] as const
+
+/** A CLI agentd can run, as spawn_agent offers it (T63). */
+export interface CliChoice {
+  kind: string
+  label: string
+  models?: readonly { id: string; note: string }[]
+}
+
+/** The tools with spawn_agent's CLIs and models filled in from what agentd has installed (T63). */
+export function toolsFor(clis: CliChoice[]): object[] {
+  const choices = clis.map((c) => `${c.kind} (${c.label})`).join(', ')
+  const models = clis.map((c) => (c.models ? `${c.label}: ${c.models.map((m) => `${m.id}, ${m.note}`).join('; ')}.` : `${c.label}: any model name it accepts.`)).join(' ')
+  return TOOLS.map((tool) =>
+    tool.name !== 'spawn_agent'
+      ? tool
+      : {
+          ...tool,
+          inputSchema: {
+            ...tool.inputSchema,
+            properties: {
+              ...tool.inputSchema.properties,
+              agent_type: { type: 'string', enum: clis.map((c) => c.kind), description: `Which CLI runs it: ${choices}. Default: the same as you.` },
+              model: { type: 'string', description: `Which model it runs. Default: its CLI's default. Pick a cheaper model for small or simple work. ${models}` },
+            },
+          },
+        },
+  )
+}
 
 /** Whether a CLI's tool name is the app's `tool`: Claude Code names it `mcp__husshuss__<tool>`, Codex `husshuss.<tool>`. */
 export const isAppTool = (name: string, tool: string): boolean => name === `mcp__${MCP_SERVER}__${tool}` || name === `${MCP_SERVER}.${tool}`

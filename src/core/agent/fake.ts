@@ -46,6 +46,11 @@ export type AppToolCaller = (token: string, tool: string, args: Record<string, u
  */
 export class FakeAgentAdapter implements AgentAdapter {
   readonly kind = 'fake' as const
+  readonly label = 'Fake'
+  readonly models = [
+    { id: 'fake-1', note: 'the default' },
+    { id: 'fake-small', note: 'for tests of a picked model' },
+  ]
   readonly capabilities: Capabilities
   private readonly transcripts = new Map<string, FakeEntry[]>()
 

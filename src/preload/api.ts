@@ -30,7 +30,7 @@ export interface HussHussAPI {
   /** Shows a native pop-up menu at the pointer, `null` for a separator; resolves with the chosen item's id, or undefined. */
   menu(items: (MenuChoice | null)[]): Promise<string | undefined>
   /** The agent kinds "New chat" offers. */
-  kinds(): Promise<AgentKind[]>
+  kinds(): Promise<{ kind: AgentKind; label: string }[]>
   /** Asks for a folder and starts an agent there; undefined when cancelled. */
   newChat(kind: AgentKind): Promise<AgentInfo | undefined>
   /** The agent's updates: its backlog first, then each event; returns the unsubscribe. */

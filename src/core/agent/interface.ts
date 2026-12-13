@@ -16,6 +16,10 @@ export type ToolCallID = string
 
 export interface AgentAdapter {
   readonly kind: AgentKind
+  /** Its CLI's name, as the app and spawn_agent show it (T63). */
+  readonly label: string
+  /** Models spawn_agent can pick, with a note on when each fits; undefined when the CLI can't list them, so any name goes to the CLI. */
+  readonly models?: readonly AgentModel[]
   readonly capabilities: Capabilities
   launch(config: LaunchConfig): Promise<AgentSession>
   /** Continues a stopped session with its history. The ref stays the same. */
@@ -26,6 +30,11 @@ export interface AgentAdapter {
    * fork at turn ends and `message` doesn't end a turn.
    */
   fork(session: SessionRef, message: MessageID, config: LaunchConfig): Promise<AgentSession>
+}
+
+export interface AgentModel {
+  id: string
+  note: string
 }
 
 export interface AgentSession {

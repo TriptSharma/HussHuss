@@ -25,11 +25,14 @@ const STATUS_LABEL: Record<AgentStatus, string> = {
   failed: 'Failed',
 }
 
+/** CLI names for chats whose CLI isn't installed now; installed CLIs name themselves (T63). */
 const KIND_LABEL: Record<AgentKind, string> = { 'claude-code': 'Claude Code', codex: 'Codex', fake: 'Fake' }
 
 export function App() {
   const [agents, setAgents] = useState<AgentInfo[]>([])
-  const [kinds, setKinds] = useState<AgentKind[]>([])
+  const [clis, setClis] = useState<{ kind: AgentKind; label: string }[]>([])
+  const kinds = clis.map((c) => c.kind)
+  const kindLabel: Record<AgentKind, string> = { ...KIND_LABEL, ...Object.fromEntries(clis.map((c) => [c.kind, c.label])) }
   const [selected, setSelected] = useState<string>()
   const [error, setError] = useState<string>()
   const [starting, setStarting] = useState<AgentKind>()
@@ -54,7 +57,7 @@ export function App() {
   useEffect(() => window.husshuss.onAgents(setAgents), [])
   // A clicked notification (T39).
   useEffect(() => window.husshuss.onOpen((target) => ('agent' in target ? (setSelected(target.agent), setView('chat')) : (setReviewing(undefined), setView('review')))), [])
-  useEffect(() => void window.husshuss.kinds().then(setKinds), [])
+  useEffect(() => void window.husshuss.kinds().then(setClis), [])
   const agent = agents.find((a) => a.id === selected)
   const byID = new Map(agents.map((a) => [a.id, a]))
   const session = agent && rootOf(agent, byID)
@@ -91,7 +94,7 @@ export function App() {
   useEffect(() => window.husshuss.onCommand((command) => commands.current?.(command)), [])
   // New chat asks which CLI when there's more than one, in a native menu.
   const pickNewChat = () =>
-    kinds.length === 1 ? newChat(kinds[0]!) : void window.husshuss.menu(kinds.map((kind) => ({ id: kind, label: KIND_LABEL[kind] }))).then((kind) => kind && newChat(kind as AgentKind))
+    kinds.length === 1 ? newChat(kinds[0]!) : void window.husshuss.menu(kinds.map((kind) => ({ id: kind, label: kindLabel[kind] }))).then((kind) => kind && newChat(kind as AgentKind))
 
   // The project's setup script can take minutes, so the button says it's starting.
   const newChat = (kind: AgentKind) => {
@@ -113,13 +116,13 @@ export function App() {
   return (
     <div className="app">
       {view === 'board' || (view === 'flow' && !flowRoot) ? (
-        <Board agents={agents} kindLabel={KIND_LABEL} open={open} review={review} newChat={newChatButton} error={error} fail={fail} team={team} setTeam={setTeam} flow={showFlow} />
+        <Board agents={agents} kindLabel={kindLabel} open={open} review={review} newChat={newChatButton} error={error} fail={fail} team={team} setTeam={setTeam} flow={showFlow} />
       ) : flowRoot ? (
         <Flow
           root={flowRoot}
           agents={agents}
           log={flowLog}
-          kindLabel={KIND_LABEL}
+          kindLabel={kindLabel}
           back={() => setView('board')}
           messages={() => showTeam(flowRoot.id)}
           tasks={() => showTeam(flowRoot.id, 'tasks')}
@@ -169,7 +172,7 @@ export function App() {
               </button>
             </nav>
             {searching ? (
-              <SearchResults hits={hits} query={query} agents={agents} kindLabel={KIND_LABEL} open={(hit) => (open(hit.agent), setJump({ agent: hit.agent, index: hit.index, n: Date.now() }))} />
+              <SearchResults hits={hits} query={query} agents={agents} kindLabel={kindLabel} open={(hit) => (open(hit.agent), setJump({ agent: hit.agent, index: hit.index, n: Date.now() }))} />
             ) : (
               <nav className="chats">
                 {byProject(conversations(agents).reverse()).map(({ project, rows }) => (
@@ -191,7 +194,7 @@ export function App() {
                             <span className={`dot ${a.requests?.length ? 'waitingInput' : a.status}`} title={word} />
                           </span>
                           <span className="muted sub">
-                            {KIND_LABEL[a.kind]}
+                            {kindLabel[a.kind]}
                             {team > 0 && ` · ${team} agent${team === 1 ? '' : 's'}`} · {word.toLowerCase()}
                           </span>
                         </button>
@@ -208,6 +211,7 @@ export function App() {
           ) : agent ? (
             <AgentsContext.Provider value={byID}>
               <AgentChat
+                kindLabel={kindLabel}
                 key={agent.id}
                 agent={agent}
                 agents={agents}
@@ -229,7 +233,7 @@ export function App() {
           )}
         </div>
       )}
-      {switching && <Switcher agents={agents} labels={{ kind: KIND_LABEL, status: STATUS_LABEL }} open={open} close={() => setSwitching(false)} />}
+      {switching && <Switcher agents={agents} labels={{ kind: kindLabel, status: STATUS_LABEL }} open={open} close={() => setSwitching(false)} />}
     </div>
   )
 }
@@ -237,15 +241,15 @@ export function App() {
 type TextItem = Extract<Item, { kind: 'text' }>
 
 /** Why an agent message can't be forked from, if it can't. */
-function forkBlocked(agent: AgentInfo, item: TextItem): string | undefined {
+function forkBlocked(agent: AgentInfo, item: TextItem, cli: string): string | undefined {
   if (item.open) return 'Still being written'
   if (agent.capabilities.includes('forkAtAnyMessage')) return undefined
-  if (!agent.capabilities.includes('forkAtTurnEnd')) return `${KIND_LABEL[agent.kind]} can't fork`
-  return item.endsTurn ? undefined : `${KIND_LABEL[agent.kind]} forks only from the last message of a finished turn`
+  if (!agent.capabilities.includes('forkAtTurnEnd')) return `${cli} can't fork`
+  return item.endsTurn ? undefined : `${cli} forks only from the last message of a finished turn`
 }
 
 /** `origin`: the chat this one was forked from. */
-function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen, toggleTree, jump }: { agent: AgentInfo; agents: AgentInfo[]; origin?: AgentInfo; select: (agent: string) => void; review: (merge: string) => void; team: (root: string) => void; flow: (root: string) => void; treeOpen: boolean; toggleTree: () => void; jump?: { index: number; n: number } }) {
+function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen, toggleTree, jump, kindLabel }: { kindLabel: Record<AgentKind, string>; agent: AgentInfo; agents: AgentInfo[]; origin?: AgentInfo; select: (agent: string) => void; review: (merge: string) => void; team: (root: string) => void; flow: (root: string) => void; treeOpen: boolean; toggleTree: () => void; jump?: { index: number; n: number } }) {
   const [transcript, dispatch] = useReducer(reduce, emptyTranscript)
   useEffect(() => window.husshuss.watch(agent.id, dispatch), [agent.id])
   const { items, status } = transcript
@@ -302,7 +306,7 @@ function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen
     if (command === 'stop' && turnRunning) window.husshuss.interrupt(agent.id).catch(fail)
     if (command === 'terminal' && agent.attachCommand) setRaw(!raw)
     if (command !== 'fork') return
-    const reply = lastReply(items, (item) => forkBlocked(agent, item))
+    const reply = lastReply(items, (item) => forkBlocked(agent, item, kindLabel[agent.kind]))
     if ('at' in reply) fork(reply.at.key)
     else dispatch({ notice: reply.why })
   }
@@ -334,7 +338,7 @@ function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen
         <div className="heading">
           <span className="title">{agent.parent ? agent.name : chatTitle(agent)}</span>
           <span className="muted">
-            {[agent.parent && `in ${chatTitle(root)}`, agent.project && projectName(agent), KIND_LABEL[agent.kind], root.allowed?.includes('*') && 'tools run without asking'].filter(Boolean).join(' · ')}
+            {[agent.parent && `in ${chatTitle(root)}`, agent.project && projectName(agent), kindLabel[agent.kind], agent.model, root.allowed?.includes('*') && 'tools run without asking'].filter(Boolean).join(' · ')}
             {(agent.branch ?? agent.sessionBranch) && (
               <>
                 {' · '}
@@ -383,10 +387,10 @@ function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen
               // Your message is edited in a fork cut at the agent message before it, or in an empty chat for your first.
               let before: TextItem | undefined
               const show = (item: Item) => {
-                if (item.kind === 'user') return <ChatItem key={item.key} item={item} fork={fork} forkAt={before?.key} forkBlocked={before && forkBlocked(agent, before)} parent={parent} />
+                if (item.kind === 'user') return <ChatItem key={item.key} item={item} fork={fork} forkAt={before?.key} forkBlocked={before && forkBlocked(agent, before, kindLabel[agent.kind])} parent={parent} />
                 if (item.kind !== 'text') return <ChatItem key={item.key} item={item} names={names} />
                 before = item
-                return <ChatItem key={item.key} item={item} {...(!item.open && { fork, forkAt: item.key, forkBlocked: forkBlocked(agent, item) })} />
+                return <ChatItem key={item.key} item={item} {...(!item.open && { fork, forkAt: item.key, forkBlocked: forkBlocked(agent, item, kindLabel[agent.kind]) })} />
               }
               // A run of steps reads as one card (option A).
               return groupSteps(items).map((group) =>
@@ -436,7 +440,7 @@ function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen
       <SessionPanel
         agent={agent}
         agents={agents}
-        kindLabel={KIND_LABEL}
+        kindLabel={kindLabel}
         select={select}
         review={review}
         messages={() => team(root.id)}

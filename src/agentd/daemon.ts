@@ -19,7 +19,7 @@ import {
   canFork,
 } from '../core/agent/interface'
 import { type RunnerHub, reattachRunner } from '../core/agent/runner-link'
-import { type ControlCall, type ControlReply, isAppTool } from '../core/control-protocol'
+import { type ControlCall, type ControlReply, isAppTool, toolsFor } from '../core/control-protocol'
 import { APP_NAME } from '../core/identity'
 import { PaneView } from '../core/tmux/pane-view'
 import { TmuxServer } from '../core/tmux/server'
@@ -355,6 +355,7 @@ export class Agentd {
     if (stored.review) info.review = true
     if (!parent && stored.allowed.length) info.allowed = stored.allowed
     if (stored.forkedFrom) info.forkedFrom = stored.forkedFrom
+    if (stored.model) info.model = stored.model
     if (stored.worktree) Object.assign(info, existsSync(stored.worktree.path) ? { branch: stored.worktree.branch } : { removed: true })
     const first = stored.parentID ? undefined : this.store.firstMessage(stored.id)
     if (first) info.title = titleOf(first)
@@ -407,7 +408,7 @@ export class Agentd {
     try {
       const token = randomBytes(16).toString('hex')
       const history = this.store.entries(info.id).map(({ event }) => event)
-      const config = { agentID: info.id, name: info.name, workingDirectory: info.workingDirectory, readOnly: agent.readOnly, instructions: instructionsFor(agent.readOnly, agent.parent, agent.worktree), agentToken: token, history }
+      const config = { agentID: info.id, name: info.name, workingDirectory: info.workingDirectory, readOnly: agent.readOnly, model: info.model, instructions: instructionsFor(agent.readOnly, agent.parent, agent.worktree), agentToken: token, history }
       const session = await adapter.resume(agent.session.ref, config)
       const window = await this.windowOf(info.id)
       this.store.resumed(info.id, { tmuxWindow: window, sessionRef: session.ref, token })
@@ -572,6 +573,9 @@ export class Agentd {
 
   private async callTool(caller: Agent, tool: string, args: Record<string, unknown>): Promise<string> {
     switch (tool) {
+      case 'tools':
+        // Not a tool itself: the MCP shim's tools/list, with the CLIs installed and their models (T63).
+        return JSON.stringify(toolsFor(this.kinds().map((kind) => ({ kind, label: this.adapters[kind]!.label, models: this.adapters[kind]!.models }))))
       case 'spawn_agent': {
         const task = typeof args.task === 'string' ? args.task.trim() : ''
         if (!task) throw new Error('spawn_agent needs a task')
@@ -580,6 +584,10 @@ export class Agentd {
         const kind = (args.agent_type ?? caller.info.kind) as AgentKind
         if (!this.adapters[kind]) throw new Error(`agent_type must be one of: ${this.kinds().join(', ')}`)
         const writes = args.writes !== false
+        // Any CLI, on any of its models (T63): a CLI that lists its models takes only those.
+        const model = text(args.model) || undefined
+        const { label, models } = this.adapters[kind]!
+        if (model && models && !models.some((m) => m.id === model)) throw new Error(`model for ${label} must be one of: ${models.map((m) => m.id).join(', ')}`)
         // Outside the app's worktrees a writer shares the folder (no git, or a chat from before T23): one at a time there (T29).
         const folder = caller.info.workingDirectory
         const sharing = writes && !this.worktrees?.holds(folder)
@@ -604,7 +612,7 @@ export class Agentd {
           )
         if (todo && (size !== todo.size || reason)) this.store.updateTask(caller.info.id, todo.id, { ...(size && { size }), ...(reason && { reason }) })
         const id = randomUUID()
-        const start = () => this.startChild(caller, id, { kind, name, task, writes, todo })
+        const start = () => this.startChild(caller, id, { kind, name, task, writes, todo, model })
         const after = this.waitsFor(caller, args.after)
         if (!after.length) return start()
         this.held.set(id, { caller, name, writes, after, start })
@@ -719,8 +727,8 @@ export class Agentd {
   }
 
   /** spawn_agent's launch, now or once the writers it waits for are merged. */
-  private async startChild(caller: Agent, id: string, { kind, name, task, writes, todo }: { kind: AgentKind; name: string; task: string; writes: boolean; todo?: Task }): Promise<string> {
-    const child = await this.launch(kind, name, caller.info.workingDirectory, !writes, caller, undefined, id)
+  private async startChild(caller: Agent, id: string, { kind, name, task, writes, todo, model }: { kind: AgentKind; name: string; task: string; writes: boolean; todo?: Task; model?: string }): Promise<string> {
+    const child = await this.launch(kind, name, caller.info.workingDirectory, !writes, caller, undefined, id, model)
     const agent = this.agent(child.id)
     // Stopped while it started: it would outlive the agent it reports to.
     if (caller.stopping || !isRunning(caller)) {
@@ -961,7 +969,7 @@ export class Agentd {
   private async handle(connection: Connection, request: UiRequest): Promise<unknown> {
     switch (request.type) {
       case 'hello':
-        return { stamp: this.stamp, kinds: this.kinds() }
+        return { stamp: this.stamp, kinds: this.kinds(), labels: Object.fromEntries(this.kinds().map((kind) => [kind, this.adapters[kind]!.label])) }
       case 'launch':
         return this.launch(request.kind, request.name, request.workingDirectory, request.readOnly ?? false, undefined, request.git)
       case 'send': {
@@ -1105,7 +1113,7 @@ export class Agentd {
    * and worktree of its own (T24), also when its parent is read-only and shares a worktree itself. One
    * started in your own folder (a chat from before T23, or outside git) shares that folder.
    */
-  private async launch(kind: AgentKind, name: string, folder: string, readOnly: boolean, parent?: Agent, git?: 'ask' | 'init', id: string = randomUUID()): Promise<AgentInfo> {
+  private async launch(kind: AgentKind, name: string, folder: string, readOnly: boolean, parent?: Agent, git?: 'ask' | 'init', id: string = randomUUID(), model?: string): Promise<AgentInfo> {
     const adapter = this.adapters[kind]
     if (!adapter) throw new AgentError('launchFailed', `${kind} is not available`)
     if (!parent && git && this.worktrees && !(await this.worktrees.canBranch(folder))) {
@@ -1120,12 +1128,12 @@ export class Agentd {
     const workingDirectory = tree?.directory ?? folder
     const yours = parent ? this.projectOf(parent) : folder
     const session = await this.startIn(tree, yours, () =>
-      adapter.launch({ agentID: id, name, workingDirectory, readOnly, instructions: instructionsFor(readOnly, parent, own), agentToken: token }),
+      adapter.launch({ agentID: id, name, workingDirectory, readOnly, model, instructions: instructionsFor(readOnly, parent, own), agentToken: token }),
     )
     const sessionBranch = branch && { base: branch.baseBranch, branch: branch.branch, worktree: branch.path }
     const project = parent ? undefined : folder
     const worktree = own && { branch: own.branch, path: own.path }
-    const row = { id, kind, name, workingDirectory, project, sessionBranch, worktree, readOnly, token, parentID: parent?.info.id }
+    const row = { id, kind, name, workingDirectory, project, sessionBranch, worktree, readOnly, model, token, parentID: parent?.info.id }
     return this.register(row, session, adapter, parent, own && { commit: own.startsFrom, uncommitted: own.uncommitted })
   }
 
@@ -1176,11 +1184,12 @@ export class Agentd {
     }
     const workingDirectory = tree?.directory ?? original.info.workingDirectory
     const worktree = place === 'same' ? original.worktree : own && { branch: own.branch, path: own.path }
-    const config = { agentID: id, name, workingDirectory, readOnly, instructions: instructionsFor(readOnly, parent, worktree), agentToken: token, history: entries.map(({ event }) => event) }
+    const { model } = original.info
+    const config = { agentID: id, name, workingDirectory, readOnly, model, instructions: instructionsFor(readOnly, parent, worktree), agentToken: token, history: entries.map(({ event }) => event) }
     const session = await this.startIn(tree, tree ? this.projectOf(original) : '', () =>
       message === undefined ? adapter.launch(config) : adapter.fork(original.session.ref, message, config),
     )
-    const row = { id, kind, name, workingDirectory, project, sessionBranch, worktree, readOnly, token, parentID: parent?.info.id, fork: { agent: original.info.id, message, entries } }
+    const row = { id, kind, name, workingDirectory, project, sessionBranch, worktree, readOnly, model, token, parentID: parent?.info.id, fork: { agent: original.info.id, message, entries } }
     const info = await this.register(row, session, adapter, parent, own && { commit: own.startsFrom, uncommitted: own.uncommitted })
     if (text?.trim()) await session.send({ text, author: 'user' })
     return info
@@ -1211,6 +1220,7 @@ export class Agentd {
     if (sessionBranch) info.sessionBranch = sessionBranch.branch
     if (worktree) info.branch = worktree.branch
     if (row.fork) info.forkedFrom = row.fork.agent
+    if (row.model) info.model = row.model
     this.store.addAgent({ ...row, tmuxWindow: window, sessionRef: session.ref })
     const agent: Agent = {
       ...{ info, session, readOnly, window, parent, project, sessionBranch, worktree, origin },

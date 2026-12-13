@@ -4,6 +4,17 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { APP_NAME } from '../core/identity'
 import { type ControlCall, type ControlReply, MCP_SERVER, TOOLS } from '../core/control-protocol'
 
+/** agentd's tool list, with the CLIs and models it has (T63); the built-in list if it can't say. */
+async function toolList(call: (tool: string, args: Record<string, unknown>) => Promise<ControlReply>): Promise<readonly object[]> {
+  try {
+    const { text, isError } = await call('tools', {})
+    if (!isError) return JSON.parse(text) as object[]
+  } catch {
+    // an agentd from before T63, or none: the built-in list
+  }
+  return TOOLS
+}
+
 // A stdio MCP server (JSON-RPC, one message per line) that forwards tool calls to agentd's control
 // socket. No SDK: the CLIs need only initialize, tools/list, tools/call and ping (spike T04).
 
@@ -26,7 +37,7 @@ export async function answer(message: RpcMessage, call: (tool: string, args: Rec
         serverInfo: { name: MCP_SERVER, title: APP_NAME, version: '0.1.0' },
       })
     case 'tools/list':
-      return reply({ tools: TOOLS })
+      return reply({ tools: await toolList(call) })
     case 'tools/call': {
       const { text, isError } = await call(message.params?.name ?? '', message.params?.arguments ?? {}).catch((error: unknown) => ({
         text: `${APP_NAME} is not reachable: ${error instanceof Error ? error.message : String(error)}`,

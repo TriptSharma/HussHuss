@@ -94,9 +94,10 @@ export function SessionPanel({ agent, agents, kindLabel, select, review, message
               >
                 <span className={`dot ${a.requests?.length ? 'waitingInput' : a.status}`} aria-hidden />
                 <span className="name">{a.name}</span>
-                <span className="muted kind" title={`${kindLabel[a.kind]}${a.parent ? (isWriter(a) ? ' writer' : ' reader') : ''}`}>
+                <span className="muted kind" title={`${kindLabel[a.kind]}${a.model ? ` ${a.model}` : ''}${a.parent ? (isWriter(a) ? ' writer' : ' reader') : ''}`}>
                   {/* A sub-agent's CLI shows only when it isn't the lead's. */}
                   {a.parent ? `${a.kind === root.kind ? '' : `${kindLabel[a.kind]} `}${isWriter(a) ? 'writer' : 'reader'}` : kindLabel[a.kind]}
+                  {a.model && ` · ${a.model}`}
                 </span>
                 {a.spent && (
                   <span className="muted spent" title={spentLine(a.spent).detail}>

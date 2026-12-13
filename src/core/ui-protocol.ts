@@ -61,6 +61,8 @@ export interface AgentInfo {
   sessionBranch?: string
   /** Its own review setting: merges of this agent and the agents under it wait for you. The project has one too, in `ProjectSettings`. */
   review?: boolean
+  /** The model it was started on, when one was picked for it; otherwise its CLI's default (T63). */
+  model?: string
   /** Every model call it made so far, added up (T61). */
   spent?: Spent
   /** On a main chat: the tools you allowed for its whole session, sub-agents included, so they don't ask you; "*" is every tool. */

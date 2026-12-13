@@ -48,6 +48,9 @@ export interface CodexOptions extends RunnerOptions {
 
 export class CodexAdapter implements AgentAdapter {
   readonly kind = 'codex' as const
+  readonly label = 'Codex'
+  // shortcut: no model list, so any model name goes to Codex as given; ask the app-server's model/list once Codex can be signed in and tested (T46).
+  readonly models = undefined
   readonly capabilities: Capabilities = new Set(['forkAtTurnEnd', 'interrupt'] as const)
   private readonly codex: string
 

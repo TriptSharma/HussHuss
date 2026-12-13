@@ -28,7 +28,7 @@ describe('Agentd', () => {
     const lists: AgentInfo[][] = []
     const entries: Entry[] = []
     const client = await UiClient.connect(path, { agents: (a) => lists.push(a), backlog: () => undefined, entry: (_, e) => entries.push(e), closed: () => undefined })
-    expect(await client.call({ type: 'hello' })).toEqual({ stamp: 'stamp-1', kinds: ['fake'] }) // a CLI that isn't installed isn't offered
+    expect(await client.call({ type: 'hello' })).toEqual({ stamp: 'stamp-1', kinds: ['fake'], labels: { fake: 'Fake' } }) // a CLI that isn't installed isn't offered
     await expect(client.call({ type: 'launch', kind: 'codex', name: 'x', workingDirectory: dir.path })).rejects.toMatchObject({ code: 'launchFailed' })
 
     const { id: agent } = (await client.call({ type: 'launch', kind: 'fake', name: 'worker', workingDirectory: dir.path })) as AgentInfo
@@ -487,19 +487,25 @@ describe('Agentd', () => {
       /** Launches held until their promise settles, by agent name; `starting` names those that have reached it. */
       const gates = new Map<string, Promise<void>>()
       const starting = new Set<string>()
+      /** The model each start, resume or fork got, by agent name, in order. */
+      const models = new Map<string, (string | undefined)[]>()
+      const started = (config: LaunchConfig) => {
+        tokens.set(config.name, config.agentToken)
+        models.set(config.name, [...(models.get(config.name) ?? []), config.model])
+      }
       class TokenFake extends FakeAgentAdapter {
         override async launch(config: LaunchConfig): Promise<AgentSession> {
-          tokens.set(config.name, config.agentToken)
+          started(config)
           starting.add(config.name)
           await gates.get(config.name)
           return super.launch(config)
         }
         override fork(session: SessionRef, message: string, config: LaunchConfig): Promise<AgentSession> {
-          tokens.set(config.name, config.agentToken)
+          started(config)
           return super.fork(session, message, config)
         }
         override resume(session: SessionRef, config: LaunchConfig): Promise<AgentSession> {
-          tokens.set(config.name, config.agentToken)
+          started(config)
           return super.resume(session, config)
         }
       }
@@ -538,7 +544,7 @@ describe('Agentd', () => {
         store.close()
         await dir.remove()
       }
-      return { base, repo, lead, store, worktrees, client, listed: () => agents, control, ids, spawn, commit, submit, merge, done, gates, starting, messages, snapshotted }
+      return { base, repo, lead, store, worktrees, client, listed: () => agents, control, ids, spawn, commit, submit, merge, done, gates, starting, messages, snapshotted, models }
     }
 
     it("merges a writer into the session branch with its report, and sends a conflict back to the writer", async () => {
@@ -879,6 +885,26 @@ describe('Agentd', () => {
         ['Fix a typo', 'S', 'isolation'],
         ['Port the parser', 'L', 'parallel'],
       ])
+      await done()
+    })
+
+    it('starts a sub-agent on a model its CLI lists, and keeps that model when it resumes (T63)', async () => {
+      const { client, listed, control, store, models, done } = await setup()
+      const tools = JSON.parse((await control('lead', 'tools', {})).text) as { name: string; inputSchema: { properties: Record<string, { enum?: string[]; description?: string }> } }[]
+      const spawn = tools.find((t) => t.name === 'spawn_agent')!.inputSchema.properties
+      expect(spawn.agent_type?.enum).toEqual(['fake'])
+      expect(spawn.model?.description).toContain('Fake: fake-1, the default; fake-small, for tests of a picked model.')
+      expect((await control('lead', 'spawn_agent', { task: 'reply ok', name: 'big', model: 'gpt-9' })).text).toBe('model for Fake must be one of: fake-1, fake-small')
+      const reply = await control('lead', 'spawn_agent', { task: 'reply ok', name: 'small', model: 'fake-small', writes: false })
+      const id = /agent_id ([\w-]+)/.exec(reply.text)![1]!
+      await control('lead', 'wait_for_agent', { agent_id: id })
+      expect(listed().find((a) => a.id === id)?.model).toBe('fake-small')
+      expect(store.agents().find((a) => a.id === id)?.model).toBe('fake-small')
+      await client.call({ type: 'stop', agent: id })
+      await waitUntil('stopped', () => listed().find((a) => a.id === id)?.status === 'done')
+      await client.call({ type: 'send', agent: id, text: 'reply again' })
+      expect(models.get('small')).toEqual(['fake-small', 'fake-small'])
+      expect(models.get('lead')).toEqual([undefined])
       await done()
     })
 

@@ -150,6 +150,8 @@ const MIGRATIONS = [
   ALTER TABLE task ADD COLUMN size TEXT;
   ALTER TABLE task ADD COLUMN reason TEXT;
   `,
+  // The model it runs, when one was picked for it (T63).
+  `ALTER TABLE agent ADD COLUMN model TEXT`,
 ]
 
 /** The files in an agent's folder at one of its messages: the commit checked out, and a commit of every file then. */
@@ -171,6 +173,8 @@ export interface NewAgent {
   /** For a writing sub-agent: its own branch and worktree (T24). */
   worktree?: WorktreeRow
   readOnly: boolean
+  /** The model it was started on, when not its CLI's default (T63). */
+  model?: string
   tmuxWindow?: string
   sessionRef: SessionRef
   token: string
@@ -283,8 +287,8 @@ export class Store {
       }
       this.db
         .prepare(
-          `INSERT INTO agent (id, session_id, parent_id, depth, kind, name, status, writes, working_directory, branch, worktree_path, tmux_window, cli_session_ref, token_hash, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO agent (id, session_id, parent_id, depth, kind, name, status, writes, working_directory, branch, worktree_path, tmux_window, cli_session_ref, token_hash, created_at, model)
+           VALUES (?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           agent.id,
@@ -301,6 +305,7 @@ export class Store {
           JSON.stringify(agent.sessionRef),
           createHash('sha256').update(agent.token).digest('hex'),
           now,
+          agent.model ?? null,
         )
       const conversation = randomUUID()
       const { fork } = agent
@@ -395,7 +400,7 @@ export class Store {
   agents(): StoredAgent[] {
     const rows = this.db
       .prepare(
-        `SELECT agent.id, kind, agent.name, status, parent_id, writes, working_directory, branch, agent.worktree_path, tmux_window, cli_session_ref, token_hash, unread_json, agent.review_required, session.allowed_tools_json,
+        `SELECT agent.id, kind, agent.name, status, parent_id, writes, working_directory, branch, agent.worktree_path, tmux_window, cli_session_ref, token_hash, unread_json, agent.review_required, session.allowed_tools_json, agent.model,
                 project.path, CASE WHEN session.main_agent_id = agent.id THEN session.session_branch END AS session_branch, base_branch,
                 session.worktree_path AS session_worktree,
                 (SELECT original.agent_id FROM conversation fork JOIN conversation original ON original.id = fork.forked_from_conversation_id
@@ -415,6 +420,7 @@ export class Store {
       sessionBranch: row.session_branch === null ? undefined : { base: String(row.base_branch), branch: String(row.session_branch), worktree: String(row.session_worktree) },
       worktree: row.branch === null ? undefined : { branch: String(row.branch), path: String(row.worktree_path) },
       readOnly: row.writes === 0,
+      ...(row.model === null ? {} : { model: String(row.model) }),
       tmuxWindow: row.tmux_window === null ? undefined : String(row.tmux_window),
       sessionRef: JSON.parse(String(row.cli_session_ref)) as SessionRef,
       tokenHash: String(row.token_hash),

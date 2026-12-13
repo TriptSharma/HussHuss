@@ -65,6 +65,13 @@ export interface ClaudeCodeOptions extends RunnerOptions {
 
 export class ClaudeCodeAdapter implements AgentAdapter {
   readonly kind = 'claude-code' as const
+  readonly label = 'Claude Code'
+  /** The aliases `claude --model` takes, which follow each family's latest model. */
+  readonly models = [
+    { id: 'opus', note: 'most capable, slowest and costliest: hard design, tricky bugs, careful review' },
+    { id: 'sonnet', note: 'balanced: most coding' },
+    { id: 'haiku', note: 'fastest and cheapest: S tasks, searches, summaries' },
+  ]
   readonly capabilities: Capabilities = new Set(['forkAtAnyMessage', 'planApproval', 'builtInQuestions', 'interrupt'] as const)
   private readonly claude: string
 

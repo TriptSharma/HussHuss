@@ -150,8 +150,13 @@ export function serveAgents(window: () => BrowserWindow): void {
     opening = undefined
   })
   // The kinds agentd can run: the CLIs that are installed, and the fake agent in development.
-  const kinds = async () => ((await call({ type: 'hello' })) as { kinds: AgentKind[] }).kinds.filter((kind) => kind !== 'fake' || !app.isPackaged)
-  ipcMain.handle('agents:kinds', kinds)
+  const hello = async () => (await call({ type: 'hello' })) as { kinds: AgentKind[]; labels?: Record<string, string> }
+  const kinds = async () => (await hello()).kinds.filter((kind) => kind !== 'fake' || !app.isPackaged)
+  // Each with its CLI's name from its adapter (T63).
+  ipcMain.handle('agents:kinds', async () => {
+    const { labels } = await hello()
+    return (await kinds()).map((kind) => ({ kind, label: labels?.[kind] ?? kind }))
+  })
   ipcMain.handle('agents:new', async ({ sender }, kind: unknown) => {
     if (!(await kinds()).includes(kind as AgentKind)) throw new Error('Unknown agent kind')
     const window = BrowserWindow.fromWebContents(sender)
