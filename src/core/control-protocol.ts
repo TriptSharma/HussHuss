@@ -160,7 +160,7 @@ export const TOOLS = [
       properties: {
         title: { type: 'string', description: 'What the task is, in a line.' },
         notes: { type: 'string', description: 'Details, if any.' },
-        assignee: { type: 'string', description: 'The agent_id of the agent doing it: you or one of your sub-agents.' },
+        assignee: { type: 'string', description: 'Who does it: "me", or the agent_id of one of your sub-agents.' },
         blocked_by: { type: 'array', items: { type: 'string' }, description: 'The task_ids that must be done before this one can start.' },
         size: { type: 'string', enum: ['S', 'M', 'L'], description: 'How big the task is: S is 1–2 files and about 50 changed lines or fewer; M is 3–6 files, or a module to read first; L is many files or areas, long runs such as tests or builds, or a big read. Do S yourself.' },
       },
@@ -177,7 +177,7 @@ export const TOOLS = [
         status: { type: 'string', enum: ['todo', 'inProgress', 'done', 'failed'] },
         title: { type: 'string' },
         notes: { type: 'string' },
-        assignee: { type: 'string', description: 'An agent_id: you or one of your sub-agents. Empty to unassign.' },
+        assignee: { type: 'string', description: '"me", or the agent_id of one of your sub-agents. Empty to unassign. Moving an unassigned task to inProgress makes it yours.' },
         blocked_by: { type: 'array', items: { type: 'string' }, description: 'Replaces the task_ids it waits for.' },
         size: { type: 'string', enum: ['S', 'M', 'L'] },
       },

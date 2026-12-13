@@ -854,7 +854,10 @@ describe('Agentd', () => {
       }
       await turn('reply before')
       const own = await create('Fix a typo')
-      await control('lead', 'update_task', { task_id: own, assignee: lead.id, status: 'inProgress' })
+      // It doesn't know its own agent_id: starting an unassigned task makes it its own.
+      await control('lead', 'update_task', { task_id: own, status: 'inProgress' })
+      expect(taskList()[2]!.assignee).toBe(lead.id)
+      expect(JSON.parse((await control('lead', 'update_task', { task_id: own, assignee: 'me' })).text).assignee.agent_id).toBe(lead.id)
       await turn('reply fixed')
       await control('lead', 'update_task', { task_id: own, status: 'done' })
       await turn('reply after')

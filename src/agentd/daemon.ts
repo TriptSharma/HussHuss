@@ -122,7 +122,7 @@ const LEAD = [
   'Size bigger work before you act, and look around with a quick search first if you need to. S: 1–2 files, about 50 changed lines or fewer, nothing new to read; do it yourself. ' +
     'M: 3–6 files, or a module to read first; do it yourself unless it can run alongside other M or L work. L: many files or areas, long runs such as tests or builds, or a big read; give it to a sub-agent.',
   "Start a sub-agent only with a reason: parallel, independent sizable pieces at the same time; context, a broad search or review that would fill your context (writes: false); isolation, a risky change kept on its own branch; other-cli, another CLI or model. Give spawn_agent its size and reason.",
-  "For work in parts, plan it in the session's task list with create_task, each with a size, and give a task blocked_by when it needs another's result. Mark a task you do yourself inProgress with you as assignee, then done, so its cost is measured.",
+  "For work in parts, plan it in the session's task list with create_task, each with a size, and give a task blocked_by when it needs another's result. Mark a task you do yourself inProgress, which makes it yours, then done, so its cost is measured.",
   'A writing sub-agent starts from your last commit, and merge_agent needs a clean folder: commit your changes before either.',
   "After starting sub-agents, wait for them with wait_for_agent in the same turn. When a writer hands in its report, check its changes and merge it with merge_agent; if something is wrong, ask it for changes with send_to_agent. A task blocked on writers' work starts with after set to them.",
   'Before you report back, read the result as a whole. Use ask_user only for a decision you cannot make yourself; otherwise decide, and say what you assumed.',
@@ -713,6 +713,9 @@ export class Agentd {
           if (!TASK_STATUSES.includes(args.status as TaskStatus)) throw new Error(`status must be one of: ${TASK_STATUSES.join(', ')}`)
           changes.status = args.status as TaskStatus
         }
+        // An agent doesn't know its own agent_id: starting an unassigned task makes it yours, so its cost is measured (T61).
+        const before = this.store.tasks(caller.info.id).find((t) => t.id === id)
+        if (changes.status === 'inProgress' && args.assignee === undefined && before && !before.assignee) changes.assignee = caller.info.id
         const task = this.store.updateTask(caller.info.id, id, changes)
         if (!task) throw new Error(`no task ${id} in this session's list`)
         this.broadcastAgents()
@@ -939,7 +942,8 @@ export class Agentd {
     const fields: Partial<Pick<Task, 'notes' | 'assignee' | 'blockedBy' | 'size'>> = {}
     if (args.notes !== undefined) fields.notes = text(args.notes) || undefined
     if (args.size !== undefined) fields.size = oneOf(args.size, TASK_SIZES, 'size')
-    if (args.assignee !== undefined) fields.assignee = text(args.assignee) ? (text(args.assignee) === caller.info.id ? caller : this.reach(caller, args.assignee)).info.id : undefined
+    const me = (id: string) => id === caller.info.id || id === 'me'
+    if (args.assignee !== undefined) fields.assignee = text(args.assignee) ? (me(text(args.assignee)) ? caller : this.reach(caller, args.assignee)).info.id : undefined
     if (args.blocked_by !== undefined) {
       if (!Array.isArray(args.blocked_by)) throw new Error('blocked_by must be a list of task ids')
       const tasks = new Map(this.store.tasks(caller.info.id).map((t) => [t.id, t]))
