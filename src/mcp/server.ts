@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { APP_NAME } from '../core/identity'
 import { type ControlCall, type ControlReply, MCP_SERVER, TOOLS } from '../core/control-protocol'
+import { jsonLine } from '../core/json-line'
 
 /** agentd's tool list, with the CLIs and models it has (T63); the built-in list if it can't say. */
 async function toolList(call: (tool: string, args: Record<string, unknown>) => Promise<ControlReply>): Promise<readonly object[]> {
@@ -58,7 +59,7 @@ export function callControl(socket: string, call: ControlCall): Promise<ControlR
   return new Promise((resolve, reject) => {
     const connection = connect(socket)
     connection.once('error', reject)
-    connection.once('connect', () => connection.write(JSON.stringify(call) + '\n'))
+    connection.once('connect', () => connection.write(jsonLine(call)))
     createInterface({ input: connection })
       .once('line', (line) => {
         connection.end()
@@ -98,8 +99,8 @@ export function serve(input: NodeJS.ReadableStream, output: NodeJS.WritableStrea
     try {
       message = JSON.parse(line) as RpcMessage
     } catch {
-      return void output.write(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }) + '\n')
+      return void output.write(jsonLine({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }))
     }
-    void answer(message, call).then((reply) => reply && output.write(JSON.stringify(reply) + '\n'))
+    void answer(message, call).then((reply) => reply && output.write(jsonLine(reply)))
   })
 }

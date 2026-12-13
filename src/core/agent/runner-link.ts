@@ -18,6 +18,7 @@ import {
   AgentError,
   accepts,
 } from './interface'
+import { jsonLine } from '../json-line'
 
 // The link between agentd and the agent-runner in each agent's tmux window (DESIGN.md §3.3). The
 // runner runs the CLI and speaks its protocol; the adapter only builds the command line.
@@ -116,7 +117,7 @@ export class RunnerHub {
       if (!expected) return void socket.destroy() // not (yet) known: the runner retries
       this.expected.delete(agentID)
       const { take: _, ...welcome } = expected
-      socket.write(JSON.stringify(welcome satisfies HubWelcome) + '\n')
+      socket.write(jsonLine(welcome satisfies HubWelcome))
       expected.take({ socket, lines }) // synchronously, so the lines after the hello reach the session
     }
     lines.on('line', hello)
@@ -133,7 +134,7 @@ export function connectHub(path: string, agentID: string, onLine: (line: string)
     const fail = (error: Error) => (socket.destroy(), reject(error))
     socket.on('error', fail)
     socket.once('close', () => reject(new Error('agentd closed the connection')))
-    socket.once('connect', () => socket.write(JSON.stringify({ hello: agentID } satisfies RunnerHello) + '\n'))
+    socket.once('connect', () => socket.write(jsonLine({ hello: agentID } satisfies RunnerHello)))
     const lines = createInterface({ input: socket }).on('error', () => undefined) // readline repeats the socket's errors, and throws if nobody listens
     const welcome = (line: string) => {
       lines.off('line', welcome).on('line', onLine)
@@ -317,7 +318,7 @@ export class RunnerSession implements AgentSession {
   }
 
   private write(command: RunnerCommand): void {
-    const line = JSON.stringify(command) + '\n'
+    const line = jsonLine(command)
     if (this.socket) this.socket.write(line)
     else this.unsent.push(line)
   }

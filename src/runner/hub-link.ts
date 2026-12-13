@@ -1,6 +1,7 @@
 import type { Socket } from 'node:net'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { type HubWelcome, type RunnerCommand, connectHub } from '../core/agent/runner-link'
+import { jsonLine } from '../core/json-line'
 
 /**
  * The runner's connection to agentd's hub. When agentd goes away the runner keeps going: lines are
@@ -28,7 +29,7 @@ export class HubLink {
   }
 
   send(message: object): void {
-    const line = JSON.stringify(message) + '\n'
+    const line = jsonLine(message)
     if (this.socket) this.socket.write(line)
     else this.buffer.push(line)
   }

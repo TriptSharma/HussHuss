@@ -77,3 +77,23 @@ it("counts a runner that doesn't come back as crashed", async () => {
   await waitUntil('ended', () => events.length === 1)
   expect(events).toEqual([{ type: 'ended', end: { type: 'crashed', message: 'The agent runner did not reconnect after agentd restarted.' } }])
 })
+
+it('carries text with Unicode line separators in one piece, both ways', async () => {
+  const commands: RunnerCommand[] = []
+  const hub = await listen()
+  const linked = hub.expect('a2')
+  const runner = new HubLink(path, 'a2', (command) => commands.push(command), () => undefined, 20)
+  await runner.open()
+  const session = new RunnerSession({ kind: 'claude-code', id: 's2' }, new Set(), async () => undefined)
+  session.attach(await linked)
+  const events = collect(session)
+  // A file that tests JSON's line separators: before, the hub got it in pieces and the link dropped.
+  const content = 'assert parse(\'"\u2028\u2029"\') == "\u2028\u2029"'
+  runner.send({ type: 'toolCallStarted', call: { id: 'c1', name: 'Write', summary: 'test_json.py', inputJSON: JSON.stringify({ content }) } })
+  runner.send({ type: 'turnStarted' })
+  await session.send({ text: 'say \u2028 back', author: 'user' })
+  await waitUntil('both events and the command', () => events.length === 2 && commands.length === 1)
+  expect(events[0]).toMatchObject({ call: { inputJSON: JSON.stringify({ content }) } })
+  expect(commands[0]).toMatchObject({ message: { text: 'say \u2028 back' } })
+  await runner.end()
+})

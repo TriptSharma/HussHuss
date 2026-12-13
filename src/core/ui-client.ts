@@ -1,6 +1,7 @@
 import { type Socket, connect } from 'node:net'
 import { createInterface } from 'node:readline'
 import type { AgentInfo, Entry, UiCall, UiPush } from './ui-protocol'
+import { jsonLine } from './json-line'
 
 export class UiError extends Error {
   constructor(
@@ -62,7 +63,7 @@ export class UiClient {
     const id = this.nextID++
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject })
-      this.socket.write(JSON.stringify({ ...call, id }) + '\n')
+      this.socket.write(jsonLine({ ...call, id }))
     })
   }
 

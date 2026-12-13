@@ -27,6 +27,7 @@ import { type AgentInfo, type DiscardInfo, type Entry, type ProjectSettings, SPA
 import { type MergeStatus, type NewAgent, type PendingMerge, type Report, type SessionBranchRow, type Snapshot, type Store, type StoredAgent, TASK_STATUSES, type Task, type WorktreeRow } from './store'
 import { teamLog } from './team'
 import { type Worktree, type WorktreeManager, git, mainCheckout, runSetup, snapshot } from './worktrees'
+import { jsonLine } from '../core/json-line'
 
 interface Agent {
   info: AgentInfo
@@ -527,7 +528,7 @@ export class Agentd {
   }
 
   private accept(socket: Socket): void {
-    const connection: Connection = { send: (push) => void (socket.writable && socket.write(JSON.stringify(push) + '\n')), terminals: new Map() }
+    const connection: Connection = { send: (push) => void (socket.writable && socket.write(jsonLine(push))), terminals: new Map() }
     this.connections.add(connection)
     socket.on('close', () => {
       this.connections.delete(connection)
@@ -555,7 +556,7 @@ export class Agentd {
   /** One tool call per connection from an agent's MCP shim; the token says which agent is calling. */
   private acceptControl(socket: Socket): void {
     lineReader(socket).once('line', (line) => {
-      const reply = (r: ControlReply) => void (socket.writable && socket.end(JSON.stringify(r) + '\n'))
+      const reply = (r: ControlReply) => void (socket.writable && socket.end(jsonLine(r)))
       let call: ControlCall
       try {
         call = JSON.parse(line) as ControlCall

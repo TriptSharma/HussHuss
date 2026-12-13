@@ -1,6 +1,7 @@
 import { relative } from 'node:path'
 import type { AgentEvent, Answer, FileDiff, MessageID, RequestID, RequestKind, TokenUsage, ToolResult, TurnOutcome } from '../interface'
 import type { CliProtocol } from '../runner-link'
+import { jsonLine } from '../../json-line'
 
 // Claude Code's stream-json protocol (`claude -p --input-format stream-json --output-format
 // stream-json --verbose --include-partial-messages --permission-prompt-tool stdio`), as recorded by
@@ -191,7 +192,7 @@ export class ClaudeProtocol implements CliProtocol {
   }
 }
 
-const line = (value: unknown) => JSON.stringify(value) + '\n'
+const line = jsonLine
 
 /** One line for a collapsed tool call or permission card: the command, the file, the pattern. */
 export function summarize(input: Json, cwd: string): string {

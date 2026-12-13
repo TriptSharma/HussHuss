@@ -2,6 +2,7 @@ import { relative } from 'node:path'
 import { MCP_SERVER } from '../../control-protocol'
 import type { AgentEvent, Answer, FileDiff, MessageID, RequestID, TokenUsage, ToolResult, TurnOutcome } from '../interface'
 import type { CliProtocol } from '../runner-link'
+import { jsonLine } from '../../json-line'
 
 // Codex's app-server protocol (`codex app-server`: JSON-RPC, one message per line), as recorded by the
 // spikes in spikes/out/codex-*.jsonl and its schema in spikes/out/codex-schema/. Runs inside agent-runner.
@@ -256,7 +257,7 @@ export class CodexProtocol implements CliProtocol {
 
 const TOOL_ITEMS = new Set(['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch'])
 
-const line = (value: unknown) => JSON.stringify(value) + '\n'
+const line = jsonLine
 
 const toolName = (item: Json): string => (item.type === 'mcpToolCall' ? `${item.server}.${item.tool}` : String(item.type))
 
