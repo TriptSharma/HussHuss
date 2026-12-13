@@ -160,14 +160,16 @@ export function TaskRows({ tasks, agents, select }: { tasks: TaskInfo[]; agents:
       {tasks.map((task) => {
         const assignee = nameOf(task.assignee)
         const spent = taskSpent(task)
+        // The size it was judged to be, next to what it took (T62).
+        const cost = [task.size && `size ${task.size}`, task.reason, spent?.line].filter(Boolean).join(' · ')
         return (
           <li key={task.id} className={`task ${task.status}`} title={task.notes}>
             <span className="task-status">{taskWord(task, tasks)}</span>
             <span className="task-body">
               <span className="task-title">{task.title}</span>
-              {spent && (
-                <span className="task-spent muted" title={spent.detail}>
-                  {spent.line}
+              {cost && (
+                <span className="task-spent muted" title={spent?.detail}>
+                  {cost}
                 </span>
               )}
             </span>

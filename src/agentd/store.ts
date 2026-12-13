@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { AgentKind, AgentStatus, SessionRef } from '../core/agent/interface'
-import type { Entry, SearchHit, TaskInfo, TaskStatus } from '../core/ui-protocol'
+import type { Entry, SearchHit, SpawnReason, TaskInfo, TaskSize, TaskStatus } from '../core/ui-protocol'
 
 // agentd's store (DESIGN.md §5): SQLite through Node's built-in node:sqlite, so the app ships no
 // native modules. The store is the source of truth; tmux only holds running processes.
@@ -144,6 +144,11 @@ const MIGRATIONS = [
   `
   ALTER TABLE task ADD COLUMN started_at INTEGER;
   ALTER TABLE task ADD COLUMN finished_at INTEGER;
+  `,
+  // How big each task was judged to be, and why a sub-agent got it (T62).
+  `
+  ALTER TABLE task ADD COLUMN size TEXT;
+  ALTER TABLE task ADD COLUMN reason TEXT;
   `,
 ]
 
@@ -453,14 +458,14 @@ export class Store {
   }
 
   /** Adds a task to the list of `agent`'s session. */
-  addTask(agent: string, { title, notes, assignee, blockedBy = [] }: Pick<Task, 'title'> & Partial<Pick<Task, 'notes' | 'assignee' | 'blockedBy'>>): Task {
+  addTask(agent: string, { title, notes, assignee, blockedBy = [], size }: Pick<Task, 'title'> & Partial<Pick<Task, 'notes' | 'assignee' | 'blockedBy' | 'size'>>): Task {
     const id = randomUUID()
     const now = Date.now()
     this.db
       .prepare(
-        "INSERT INTO task (id, session_id, title, notes, assignee_agent_id, status, blocked_by_json, created_at, updated_at) SELECT ?, session_id, ?, ?, ?, 'todo', ?, ?, ? FROM agent WHERE id = ?",
+        "INSERT INTO task (id, session_id, title, notes, assignee_agent_id, status, blocked_by_json, created_at, updated_at, size) SELECT ?, session_id, ?, ?, ?, 'todo', ?, ?, ?, ? FROM agent WHERE id = ?",
       )
-      .run(id, title, notes ?? null, assignee ?? null, JSON.stringify(blockedBy), now, now, agent)
+      .run(id, title, notes ?? null, assignee ?? null, JSON.stringify(blockedBy), now, now, size ?? null, agent)
     return this.tasks(agent).find((t) => t.id === id)!
   }
 
@@ -477,8 +482,8 @@ export class Store {
       else delete next.finishedAt
     }
     this.db
-      .prepare('UPDATE task SET title = ?, notes = ?, assignee_agent_id = ?, status = ?, blocked_by_json = ?, updated_at = ?, started_at = ?, finished_at = ? WHERE id = ?')
-      .run(next.title, next.notes ?? null, next.assignee ?? null, next.status, JSON.stringify(next.blockedBy), now, next.startedAt ?? null, next.finishedAt ?? null, id)
+      .prepare('UPDATE task SET title = ?, notes = ?, assignee_agent_id = ?, status = ?, blocked_by_json = ?, updated_at = ?, started_at = ?, finished_at = ?, size = ?, reason = ? WHERE id = ?')
+      .run(next.title, next.notes ?? null, next.assignee ?? null, next.status, JSON.stringify(next.blockedBy), now, next.startedAt ?? null, next.finishedAt ?? null, next.size ?? null, next.reason ?? null, id)
     return next
   }
 
@@ -493,8 +498,8 @@ export class Store {
   /** The task list of `agent`'s session, oldest first. */
   tasks(agent: string): Task[] {
     const rows = this.db
-      .prepare('SELECT id, title, notes, assignee_agent_id, status, blocked_by_json, started_at, finished_at FROM task WHERE session_id = (SELECT session_id FROM agent WHERE id = ?) ORDER BY rowid')
-      .all(agent) as { id: string; title: string; notes: string | null; assignee_agent_id: string | null; status: TaskStatus; blocked_by_json: string; started_at: number | null; finished_at: number | null }[]
+      .prepare('SELECT id, title, notes, assignee_agent_id, status, blocked_by_json, started_at, finished_at, size, reason FROM task WHERE session_id = (SELECT session_id FROM agent WHERE id = ?) ORDER BY rowid')
+      .all(agent) as { id: string; title: string; notes: string | null; assignee_agent_id: string | null; status: TaskStatus; blocked_by_json: string; started_at: number | null; finished_at: number | null; size: TaskSize | null; reason: SpawnReason | null }[]
     return rows.map((r) => ({
       id: r.id,
       title: r.title,
@@ -504,6 +509,8 @@ export class Store {
       blockedBy: JSON.parse(r.blocked_by_json) as string[],
       ...(r.started_at === null ? {} : { startedAt: r.started_at }),
       ...(r.finished_at === null ? {} : { finishedAt: r.finished_at }),
+      ...(r.size === null ? {} : { size: r.size }),
+      ...(r.reason === null ? {} : { reason: r.reason }),
     }))
   }
 

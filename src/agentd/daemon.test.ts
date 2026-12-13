@@ -418,6 +418,10 @@ describe('Agentd', () => {
     const reader = await control('lead', 'spawn_agent', { task: 'tool', name: 'reader', writes: false })
     // Only a writer on its own branch is told to hand in a report.
     expect(notes.get('lead')).toContain('You are the main agent in HussHuss, a coordinator.')
+    // A main agent that writes leads instead: it does small work itself (T62).
+    await client.call({ type: 'launch', kind: 'fake', name: 'doer', workingDirectory: repo, readOnly: false })
+    expect(notes.get('doer')).toContain('Do small or quick work yourself')
+    expect(notes.get('doer')).not.toContain('a coordinator')
     expect(notes.get('writer')).toContain('submit_work')
     expect(notes.get('reader')).toBeUndefined()
     expect(reader.text).toContain('It is read-only.')
@@ -442,7 +446,7 @@ describe('Agentd', () => {
     await second.reattach()
     let agents: AgentInfo[] = []
     const again = await UiClient.connect(join(base, 'ui2.sock'), { agents: (a) => (agents = a), backlog: () => undefined, entry: () => undefined, closed: () => undefined })
-    await waitUntil('agents', () => agents.length === 5)
+    await waitUntil('agents', () => agents.length === 6) // with the doer (T62)
     expect(agents.find((a) => a.id === lead.id)).toMatchObject({ sessionBranch: lead.sessionBranch, workingDirectory: lead.workingDirectory })
     expect(agents.find((a) => a.id === writer)?.workingDirectory).toBe(writerDir)
     expect(agents.find((a) => a.name === 'reader')?.workingDirectory).toBe(lead.workingDirectory)
@@ -853,6 +857,28 @@ describe('Agentd', () => {
       expect(fix.spent?.calls).toBe(inWindow)
       expect(inWindow).toBeGreaterThanOrEqual(1)
       expect(inWindow).toBeLessThan(leadCalls())
+      await done()
+    })
+
+    it('refuses a small writer unless only a sub-agent gives what it needs, and keeps each task\'s size (T62)', async () => {
+      const { lead, listed, control, done } = await setup()
+      const refused = /^Small tasks cost more delegated: a sub-agent adds about 70k tokens and 20 s of fixed steps/
+      expect((await control('lead', 'spawn_agent', { task: 'reply ok', size: 'S' })).text).toMatch(refused)
+      expect((await control('lead', 'spawn_agent', { task: 'reply ok', size: 'S', reason: 'parallel' })).text).toMatch(refused)
+      expect((await control('lead', 'spawn_agent', { task: 'reply ok', size: 'XL' })).text).toBe('size must be one of: S, M, L')
+      // A task's size counts when spawn_agent gives none.
+      const small = JSON.parse((await control('lead', 'create_task', { title: 'Fix a typo', size: 'S' })).text).task_id as string
+      expect((await control('lead', 'spawn_agent', { task: 'reply ok', task_id: small })).text).toMatch(refused)
+      // Reading, a branch of its own, or another CLI are reasons only a sub-agent gives.
+      expect((await control('lead', 'spawn_agent', { task: 'reply ok', size: 'S', writes: false })).text).toMatch(/^Started sub-agent/)
+      expect((await control('lead', 'spawn_agent', { task: 'reply ok', task_id: small, reason: 'isolation' })).text).toMatch(/^Started sub-agent/)
+      const big = JSON.parse((await control('lead', 'create_task', { title: 'Port the parser', size: 'L' })).text).task_id as string
+      expect((await control('lead', 'spawn_agent', { task: 'reply ok', task_id: big, reason: 'parallel' })).text).toMatch(/^Started sub-agent/)
+      await waitUntil('tasks', () => !!listed().find((a) => a.id === lead.id)?.tasks?.every((t) => t.status === 'inProgress'))
+      expect(listed().find((a) => a.id === lead.id)!.tasks!.map((t) => [t.title, t.size, t.reason])).toEqual([
+        ['Fix a typo', 'S', 'isolation'],
+        ['Port the parser', 'L', 'parallel'],
+      ])
       await done()
     })
 

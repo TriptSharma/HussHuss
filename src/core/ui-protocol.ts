@@ -4,6 +4,10 @@ import type { AgentEvent, AgentKind, AgentStatus, Answer, Capability, RequestID,
 // a Unix socket. The window sends requests; agentd replies to each and pushes agent changes.
 
 export type TaskStatus = 'todo' | 'inProgress' | 'done' | 'failed'
+export const TASK_SIZES = ['S', 'M', 'L'] as const
+export type TaskSize = (typeof TASK_SIZES)[number]
+export const SPAWN_REASONS = ['parallel', 'context', 'isolation', 'other-cli'] as const
+export type SpawnReason = (typeof SPAWN_REASONS)[number]
 
 /** Tokens and time spent (T61), over `calls` model calls; `ms` is model time, the sum of those calls. */
 export interface Spent extends TokenUsage {
@@ -28,6 +32,9 @@ export interface TaskInfo {
   status: TaskStatus
   /** Tasks that must be done first. */
   blockedBy: string[]
+  /** How big it was judged to be, and why a sub-agent got it (T62). */
+  size?: TaskSize
+  reason?: SpawnReason
   /** When it first went inProgress, and when it ended done or failed (T61). */
   startedAt?: number
   finishedAt?: number

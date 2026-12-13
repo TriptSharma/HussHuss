@@ -99,6 +99,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const model = config.model ?? this.options.defaultModel
     if (model) args.push('--model', model)
     if (config.readOnly) args.push('--tools', READ_ONLY_TOOLS)
+    // Claude Code's own sub-agents (Task, named Agent in newer versions) are hidden from the app and cost the same tokens: spawn_agent replaces them (T62).
+    else args.push('--disallowedTools', 'Task', 'Agent')
     if (config.instructions) args.push('--append-system-prompt', config.instructions)
     const { mcp } = this.options
     if (mcp) {

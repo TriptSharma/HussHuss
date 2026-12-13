@@ -160,7 +160,7 @@ export function serveAgents(window: () => BrowserWindow): void {
     const folder = picked.filePaths[0]
     if (picked.canceled || !folder) return undefined
     // The main agent coordinates and reads; its sub-agents do the writing (DESIGN.md §6).
-    const launch = (git?: 'ask' | 'init') => call({ type: 'launch', kind: kind as AgentKind, name: basename(folder), workingDirectory: folder, readOnly: true, git })
+    const launch = (git?: 'ask' | 'init') => call({ type: 'launch', kind: kind as AgentKind, name: basename(folder), workingDirectory: folder, readOnly: false, git })
     try {
       return await launch('ask')
     } catch (error) {

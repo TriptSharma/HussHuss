@@ -25,7 +25,9 @@ export const TOOLS = [
     description:
       'Start a sub-agent on a task, in its own terminal window, running at the same time as you. Returns its agent id at once. ' +
       'Its result comes back when it finishes: from wait_for_agent, or as a message to you if you are not waiting. ' +
-      'Limits: sub-agents go at most 3 levels below the main agent, and at most 8 work at once across the app.',
+      'Limits: sub-agents go at most 3 levels below the main agent, and at most 8 work at once across the app. ' +
+      'A sub-agent costs tokens and time before it does any work: it starts with none of your conversation and re-reads what it needs, and a writer commits and hands in a report that you read and merge, ' +
+      'about 70k input tokens and 20 s for a small task. Do small changes yourself. Start one when independent work can run in parallel, or a big read would fill your context.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -45,6 +47,17 @@ export const TOOLS = [
           description:
             'Whether it changes files. Default true: it gets its own git branch and worktree, started from your last commit. Your uncommitted changes are not in it, so commit first anything it needs. ' +
             'False: it runs read-only in your folder, for research or review.',
+        },
+        size: {
+          type: 'string',
+          enum: ['S', 'M', 'L'],
+          description: 'How big the task is: S is 1–2 files and about 50 changed lines or fewer; M is 3–6 files, or a module to read first; L is many files or areas, long runs such as tests or builds, or a big read. A writer of size S is refused unless reason is isolation or other-cli: do it yourself. Default: its task\'s size, if it has one.',
+        },
+        reason: {
+          type: 'string',
+          enum: ['parallel', 'context', 'isolation', 'other-cli'],
+          description:
+            'Why a sub-agent rather than you: parallel, it runs alongside other work; context, a big read kept out of your context; isolation, a risky change kept on its own branch; other-cli, another CLI or model, such as Codex reviewing Claude\'s work.',
         },
       },
       required: ['task'],
@@ -148,6 +161,7 @@ export const TOOLS = [
         notes: { type: 'string', description: 'Details, if any.' },
         assignee: { type: 'string', description: 'The agent_id of the agent doing it: you or one of your sub-agents.' },
         blocked_by: { type: 'array', items: { type: 'string' }, description: 'The task_ids that must be done before this one can start.' },
+        size: { type: 'string', enum: ['S', 'M', 'L'], description: 'How big the task is: S is 1–2 files and about 50 changed lines or fewer; M is 3–6 files, or a module to read first; L is many files or areas, long runs such as tests or builds, or a big read. Do S yourself.' },
       },
       required: ['title'],
     },
@@ -164,6 +178,7 @@ export const TOOLS = [
         notes: { type: 'string' },
         assignee: { type: 'string', description: 'An agent_id: you or one of your sub-agents. Empty to unassign.' },
         blocked_by: { type: 'array', items: { type: 'string' }, description: 'Replaces the task_ids it waits for.' },
+        size: { type: 'string', enum: ['S', 'M', 'L'] },
       },
       required: ['task_id'],
     },

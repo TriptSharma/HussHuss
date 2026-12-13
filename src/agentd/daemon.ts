@@ -23,7 +23,7 @@ import { type ControlCall, type ControlReply, isAppTool } from '../core/control-
 import { APP_NAME } from '../core/identity'
 import { PaneView } from '../core/tmux/pane-view'
 import { TmuxServer } from '../core/tmux/server'
-import { type AgentInfo, type DiscardInfo, type Entry, type ProjectSettings, type Spent, type TaskInfo, type TaskStatus, type UiPush, type UiRequest, addSpent } from '../core/ui-protocol'
+import { type AgentInfo, type DiscardInfo, type Entry, type ProjectSettings, SPAWN_REASONS, type Spent, type SpawnReason, TASK_SIZES, type TaskInfo, type TaskSize, type TaskStatus, type UiPush, type UiRequest, addSpent } from '../core/ui-protocol'
 import { type MergeStatus, type NewAgent, type PendingMerge, type Report, type SessionBranchRow, type Snapshot, type Store, type StoredAgent, TASK_STATUSES, type Task, type WorktreeRow } from './store'
 import { teamLog } from './team'
 import { type Worktree, type WorktreeManager, git, mainCheckout, runSetup, snapshot } from './worktrees'
@@ -111,6 +111,22 @@ const COORDINATOR = [
   'Use ask_user only for a decision you cannot make yourself; otherwise decide, and say what you assumed. Stop work that is no longer needed with stop_agent.',
   "The user brings the session's work into their own checkout with Merge session branch. Delegating is how changes are made here, not a way around your sandbox.",
 ].join(' ')
+/**
+ * A main agent that reads and writes (T62): it does small work itself and starts sub-agents only when they pay,
+ * since each starts with nothing of this conversation and re-reads what it needs.
+ */
+const LEAD = [
+  "You are the main agent in HussHuss. You read and change this project in the session's own git branch and folder; the user brings the work into their checkout with Merge session branch.",
+  'Sub-agents cost tokens and time before they do any work: each starts with nothing of this conversation and re-reads what it needs, and a writer commits and hands in a report that you read and merge, about 70k input tokens and 20 s for a small task.',
+  'Do small or quick work yourself: a fix, a few edits in one or two files, anything about as short to do as to explain. A small request needs no task list.',
+  'Size bigger work before you act, and look around with a quick search first if you need to. S: 1–2 files, about 50 changed lines or fewer, nothing new to read; do it yourself. ' +
+    'M: 3–6 files, or a module to read first; do it yourself unless it can run alongside other M or L work. L: many files or areas, long runs such as tests or builds, or a big read; give it to a sub-agent.',
+  "Start a sub-agent only with a reason: parallel, independent sizable pieces at the same time; context, a broad search or review that would fill your context (writes: false); isolation, a risky change kept on its own branch; other-cli, another CLI or model. Give spawn_agent its size and reason.",
+  "For work in parts, plan it in the session's task list with create_task, each with a size, and give a task blocked_by when it needs another's result. Mark a task you do yourself inProgress with you as assignee, then done, so its cost is measured.",
+  'A writing sub-agent starts from your last commit, and merge_agent needs a clean folder: commit your changes before either.',
+  "After starting sub-agents, wait for them with wait_for_agent in the same turn. When a writer hands in its report, check its changes and merge it with merge_agent; if something is wrong, ask it for changes with send_to_agent. A task blocked on writers' work starts with after set to them.",
+  'Before you report back, read the result as a whole. Use ask_user only for a decision you cannot make yourself; otherwise decide, and say what you assumed.',
+].join(' ')
 /** A writing sub-agent on its own branch: what finishing means. */
 const WORKER = [
   'You are a sub-agent in HussHuss, working on your own git branch in this folder.',
@@ -121,12 +137,18 @@ const WORKER = [
 /** What an agent gets with your message mid-turn (T59): it decides whether the message changes its work or is a new task for a sub-agent. */
 const steerNote = (agent: Agent, text: string): string =>
   (agent.parent
-    ? `The user wrote to you directly while you were working:\n${quote(text)}\n\nDecide what it needs. If it changes or adds to your task, take it into account now. If it's separate work, start a sub-agent of your own for it with spawn_agent, then carry on with your task. Your parent is told the user wrote to you.`
-    : `The user sent this while you were working:\n${quote(text)}\n\nDecide what it needs. If it changes the work in progress, adjust your plan or tell the sub-agents it affects with send_to_agent. If it's a separate task, start a new sub-agent for it with spawn_agent. Then carry on.`)
+    ? `The user wrote to you directly while you were working:\n${quote(text)}\n\nDecide what it needs. If it changes or adds to your task, take it into account now. If it's separate work, ${agent.readOnly ? '' : "do it yourself after your task if it's small, or "}start a sub-agent of your own for it with spawn_agent, then carry on with your task. Your parent is told the user wrote to you.`
+    : `The user sent this while you were working:\n${quote(text)}\n\nDecide what it needs. If it changes the work in progress, adjust your plan or tell the sub-agents it affects with send_to_agent. If it's a separate task, ${agent.readOnly ? '' : "do it yourself after the current work if it's small, or "}start a new sub-agent for it with spawn_agent. Then carry on.`)
 
 const quote = (text: string) => text.replace(/^/gm, '> ')
 
-const instructionsFor = (readOnly: boolean, parent?: Agent, worktree?: WorktreeRow) => (!parent ? (readOnly ? COORDINATOR : undefined) : worktree ? WORKER : undefined)
+/** A tool argument that must be one of `values`. */
+function oneOf<T extends string>(value: unknown, values: readonly T[], name: string): T {
+  if (values.includes(value as T)) return value as T
+  throw new Error(`${name} must be one of: ${values.join(', ')}`)
+}
+
+const instructionsFor = (readOnly: boolean, parent?: Agent, worktree?: WorktreeRow) => (!parent ? (readOnly ? COORDINATOR : LEAD) : worktree ? WORKER : undefined)
 
 /** A report as the parent reads it, with the result. */
 const reportText = (report: Report) =>
@@ -572,6 +594,15 @@ export class Agentd {
         const taskID = text(args.task_id)
         const todo = taskID ? this.store.tasks(caller.info.id).find((t) => t.id === taskID) : undefined
         if (taskID && !todo) throw new Error(`no task ${taskID} in this session's list`)
+        // Delegating costs more than doing a small change yourself (T62): a small writer needs a reason only a sub-agent gives.
+        const size = args.size === undefined ? todo?.size : oneOf(args.size, TASK_SIZES, 'size')
+        const reason = args.reason === undefined ? undefined : oneOf(args.reason, SPAWN_REASONS, 'reason')
+        if (writes && size === 'S' && reason !== 'isolation' && reason !== 'other-cli')
+          throw new Error(
+            'Small tasks cost more delegated: a sub-agent adds about 70k tokens and 20 s of fixed steps (starting, committing, its report, your merge). Do it yourself. ' +
+              'Start one for a small change only to keep it on its own branch (reason: isolation) or to run it on another CLI or model (reason: other-cli).',
+          )
+        if (todo && (size !== todo.size || reason)) this.store.updateTask(caller.info.id, todo.id, { ...(size && { size }), ...(reason && { reason }) })
         const id = randomUUID()
         const start = () => this.startChild(caller, id, { kind, name, task, writes, todo })
         const after = this.waitsFor(caller, args.after)
@@ -895,9 +926,10 @@ export class Agentd {
   }
 
   /** The assignee and blocked_by of create_task and update_task, checked: an agent the caller reaches, and tasks in its list. */
-  private taskFields(caller: Agent, args: Record<string, unknown>, self?: string): Partial<Pick<Task, 'notes' | 'assignee' | 'blockedBy'>> {
-    const fields: Partial<Pick<Task, 'notes' | 'assignee' | 'blockedBy'>> = {}
+  private taskFields(caller: Agent, args: Record<string, unknown>, self?: string): Partial<Pick<Task, 'notes' | 'assignee' | 'blockedBy' | 'size'>> {
+    const fields: Partial<Pick<Task, 'notes' | 'assignee' | 'blockedBy' | 'size'>> = {}
     if (args.notes !== undefined) fields.notes = text(args.notes) || undefined
+    if (args.size !== undefined) fields.size = oneOf(args.size, TASK_SIZES, 'size')
     if (args.assignee !== undefined) fields.assignee = text(args.assignee) ? (text(args.assignee) === caller.info.id ? caller : this.reach(caller, args.assignee)).info.id : undefined
     if (args.blocked_by !== undefined) {
       if (!Array.isArray(args.blocked_by)) throw new Error('blocked_by must be a list of task ids')
