@@ -122,6 +122,8 @@ export interface TeamMessage {
   request?: RequestKind
   answer?: Answer
   toName?: string
+  /** What the receiver's model calls took from this message until the next one it got (T61): the cost of handling it. */
+  spent?: Spent
 }
 
 /** A merge waiting for your review: its branch, the branch it goes into, the agent that asked, and the report it was asked with. */

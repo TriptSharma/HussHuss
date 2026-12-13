@@ -3,6 +3,7 @@ import type { AgentInfo, TeamMessage } from '../preload/api'
 import { sessionTree } from './agent-tree'
 import { badge, chatTitle, isWriter, projectName } from './columns'
 import { clock, heldNames, teamText, who } from './team'
+import { spentLine, tokens } from './transcript'
 
 interface FlowProps {
   root: AgentInfo
@@ -118,8 +119,9 @@ export function Flow({ root, agents, log, kindLabel, back, messages, tasks, open
             return (
               <li key={i} className={`flow-row flow-${tone(m)}`}>
                 <span className="muted time">{clock(m.at)}</span>
-                <span className="flow-label" style={{ left: `${Math.min(a, b)}%`, width: `${Math.abs(a - b)}%` }} title={`${from} → ${to}: ${text}`}>
+                <span className="flow-label" style={{ left: `${Math.min(a, b)}%`, width: `${Math.abs(a - b)}%` }} title={`${from} → ${to}: ${text}${m.spent ? `\n${to} then spent ${spentLine(m.spent).line}` : ''}`}>
                   {text}
+                  {m.spent && <span className="flow-spent"> · {tokens(m.spent.input)} in · {tokens(m.spent.output)} out</span>}
                 </span>
                 <span className={`flow-arrow ${b > a ? 'right' : 'left'}`} style={{ left: `${Math.min(a, b)}%`, width: `${Math.abs(a - b)}%` }} aria-label={`${from} to ${to}`} />
               </li>

@@ -47,4 +47,26 @@ describe('teamLog', () => {
       ['you', 'sub', 'you', 'Use pytest -q'],
     ])
   })
+
+  it("gives each message what its receiver's model calls took until its next message (T61)", () => {
+    const used = (agent: string, input: number) => row(agent, { type: 'usage', usage: { input, cachedInput: 0, output: 10 }, ms: 100 })
+    const log = teamLog(
+      [
+        say('lead', 'user', 'Add mul'),
+        used('lead', 1000),
+        say('mul', 'parent', 'Write mul'),
+        used('lead', 1100), // the lead's call after it spawned mul: still your message's
+        used('mul', 500),
+        used('mul', 600),
+        ...call('lead', 'w1', 'wait_for_agent', { agent_id: 'mul' }, 'mul done'),
+        used('lead', 1200),
+      ],
+      members,
+    )
+    expect(log.map(({ from, to, spent }) => [from, to, spent && [spent.input, spent.output, spent.calls]])).toEqual([
+      ['you', 'lead', [2100, 20, 2]],
+      ['lead', 'mul', [1100, 20, 2]],
+      ['mul', 'lead', [1200, 10, 1]],
+    ])
+  })
 })

@@ -5,6 +5,7 @@ import { sessionTree } from './agent-tree'
 import { badge, chatTitle, projectName } from './columns'
 import { TaskRows } from './SessionPanel'
 import { clock, filters, foldAnswers, heldNames, matches, tag, talks, teamText, who } from './team'
+import { spentLine } from './transcript'
 
 export type TeamTab = 'messages' | 'tasks'
 
@@ -125,6 +126,11 @@ export function TeamDrawer({ root, agents, log, kindLabel, tab, setTab, flow, op
                         </>
                       ) : null}
                     </p>
+                    {m.spent && (
+                      <p className="muted spent-line" title={spentLine(m.spent).detail}>
+                        {who(m.to, byID, held)} then spent {spentLine(m.spent).line}
+                      </p>
+                    )}
                   </div>
                 </li>
               )

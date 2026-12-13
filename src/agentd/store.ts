@@ -577,7 +577,7 @@ export class Store {
       .prepare(
         `SELECT c.agent_id AS agent, m.created_at AS at, m.content_json FROM message m JOIN conversation c ON c.id = m.conversation_id
          WHERE c.rowid IN (SELECT max(rowid) FROM conversation WHERE agent_id IN (${agents.map(() => '?').join(',')}) GROUP BY agent_id)
-           AND json_extract(m.content_json, '$.event.type') IN ('userMessage', 'toolCallStarted', 'toolCallFinished', 'request', 'requestResolved')
+           AND json_extract(m.content_json, '$.event.type') IN ('userMessage', 'toolCallStarted', 'toolCallFinished', 'request', 'requestResolved', 'usage')
          ORDER BY m.created_at, m.seq`,
       )
       .all(...agents) as { agent: string; at: number; content_json: string }[]
