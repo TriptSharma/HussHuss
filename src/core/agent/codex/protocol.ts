@@ -33,6 +33,8 @@ export class CodexProtocol implements CliProtocol {
   /** The thread's token totals, now and when the running turn started. */
   private total: TokenUsage = { input: 0, cachedInput: 0, output: 0 }
   private turnStart: TokenUsage = this.total
+  /** When the thread's totals last changed, or the turn started: a model call's time runs from there (T61). */
+  private callStart = 0
   private turnStartCall = 0
   /** Message id of each open agent message, by item id. */
   private openText = new Map<string, MessageID>()
@@ -148,11 +150,17 @@ export class CodexProtocol implements CliProtocol {
       case 'turn/started':
         this.turnNamed(params.turn?.id)
         this.turnStart = this.total
+        this.callStart = Date.now()
         return []
       case 'thread/tokenUsage/updated': {
         const total = params.tokenUsage?.total ?? {}
+        const before = this.total
         this.total = { input: total.inputTokens ?? 0, cachedInput: total.cachedInputTokens ?? 0, output: total.outputTokens ?? 0 }
-        return []
+        // Each update follows a model call (T61). shortcut: untested on a signed-in Codex (T46); check one update comes per call.
+        const usage = { input: this.total.input - before.input, cachedInput: this.total.cachedInput - before.cachedInput, output: this.total.output - before.output }
+        const ms = Date.now() - this.callStart
+        this.callStart = Date.now()
+        return usage.input || usage.output ? [{ type: 'usage', usage, ms }] : []
       }
       case 'item/started':
         return this.itemStarted(params.item ?? {}, params.turnId ?? this.turnID)

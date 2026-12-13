@@ -140,6 +140,11 @@ const MIGRATIONS = [
   `,
   // The tools you allowed for the whole session, so their permission requests are answered for you; ["*"] is every tool.
   `ALTER TABLE session ADD COLUMN allowed_tools_json TEXT NOT NULL DEFAULT '[]'`,
+  // When each task first went inProgress, and when it ended done or failed, for its time (T61).
+  `
+  ALTER TABLE task ADD COLUMN started_at INTEGER;
+  ALTER TABLE task ADD COLUMN finished_at INTEGER;
+  `,
 ]
 
 /** The files in an agent's folder at one of its messages: the commit checked out, and a commit of every file then. */
@@ -362,14 +367,14 @@ export class Store {
   }
 
   private record(agent: string, conversation: string, entry: Entry, now: number): void {
-    const { event, status, ...content } = entry
+    const { event, status, at = now, ...content } = entry
     const author = event.type !== 'userMessage' ? 'agent' : event.message.author === 'user' ? 'me' : event.message.author
     this.db
       .prepare(
         `INSERT INTO message (conversation_id, seq, author, content_json, status, created_at)
          VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM message WHERE conversation_id = ?), ?, ?, ?, ?)`,
       )
-      .run(conversation, conversation, author, JSON.stringify({ event, ...content }), status, now)
+      .run(conversation, conversation, author, JSON.stringify({ event, ...content }), status, at)
     if (event.type === 'request') {
       this.db
         .prepare("INSERT INTO request (agent_id, id, kind, payload_json, status, created_at) VALUES (?, ?, ?, ?, 'open', ?)")
@@ -463,10 +468,17 @@ export class Store {
   updateTask(agent: string, id: string, changes: Partial<Omit<Task, 'id'>>): Task | undefined {
     const task = this.tasks(agent).find((t) => t.id === id)
     if (!task) return undefined
-    const next = { ...task, ...changes }
+    const now = Date.now()
+    const ended = changes.status === 'done' || changes.status === 'failed'
+    const next: Task = { ...task, ...changes }
+    if (changes.status === 'inProgress' && next.startedAt === undefined) next.startedAt = now
+    if (changes.status && ended !== (task.finishedAt !== undefined)) {
+      if (ended) next.finishedAt = now
+      else delete next.finishedAt
+    }
     this.db
-      .prepare('UPDATE task SET title = ?, notes = ?, assignee_agent_id = ?, status = ?, blocked_by_json = ?, updated_at = ? WHERE id = ?')
-      .run(next.title, next.notes ?? null, next.assignee ?? null, next.status, JSON.stringify(next.blockedBy), Date.now(), id)
+      .prepare('UPDATE task SET title = ?, notes = ?, assignee_agent_id = ?, status = ?, blocked_by_json = ?, updated_at = ?, started_at = ?, finished_at = ? WHERE id = ?')
+      .run(next.title, next.notes ?? null, next.assignee ?? null, next.status, JSON.stringify(next.blockedBy), now, next.startedAt ?? null, next.finishedAt ?? null, id)
     return next
   }
 
@@ -481,8 +493,8 @@ export class Store {
   /** The task list of `agent`'s session, oldest first. */
   tasks(agent: string): Task[] {
     const rows = this.db
-      .prepare('SELECT id, title, notes, assignee_agent_id, status, blocked_by_json FROM task WHERE session_id = (SELECT session_id FROM agent WHERE id = ?) ORDER BY rowid')
-      .all(agent) as { id: string; title: string; notes: string | null; assignee_agent_id: string | null; status: TaskStatus; blocked_by_json: string }[]
+      .prepare('SELECT id, title, notes, assignee_agent_id, status, blocked_by_json, started_at, finished_at FROM task WHERE session_id = (SELECT session_id FROM agent WHERE id = ?) ORDER BY rowid')
+      .all(agent) as { id: string; title: string; notes: string | null; assignee_agent_id: string | null; status: TaskStatus; blocked_by_json: string; started_at: number | null; finished_at: number | null }[]
     return rows.map((r) => ({
       id: r.id,
       title: r.title,
@@ -490,6 +502,8 @@ export class Store {
       ...(r.assignee_agent_id === null ? {} : { assignee: r.assignee_agent_id }),
       status: r.status,
       blockedBy: JSON.parse(r.blocked_by_json) as string[],
+      ...(r.started_at === null ? {} : { startedAt: r.started_at }),
+      ...(r.finished_at === null ? {} : { finishedAt: r.finished_at }),
     }))
   }
 
@@ -560,12 +574,12 @@ export class Store {
   entries(agent: string): Entry[] {
     const rows = this.db
       .prepare(
-        `SELECT content_json, status FROM message
+        `SELECT content_json, status, created_at FROM message
          WHERE conversation_id = (SELECT id FROM conversation WHERE agent_id = ? ORDER BY rowid DESC LIMIT 1)
          ORDER BY seq`,
       )
-      .all(agent) as { content_json: string; status: AgentStatus }[]
-    return rows.map((row) => ({ ...(JSON.parse(row.content_json) as Omit<Entry, 'status'>), status: row.status }))
+      .all(agent) as { content_json: string; status: AgentStatus; created_at: number }[]
+    return rows.map((row) => ({ ...(JSON.parse(row.content_json) as Omit<Entry, 'status'>), status: row.status, at: row.created_at }))
   }
 
   /**

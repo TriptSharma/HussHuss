@@ -110,6 +110,15 @@ describe('ClaudeProtocol', () => {
     ])
   })
 
+  it('reports each model call with its tokens, time and model (T61)', () => {
+    const p = new ClaudeProtocol(cwd)
+    const usage = { input_tokens: 2, cache_creation_input_tokens: 8357, cache_read_input_tokens: 9451, output_tokens: 5 }
+    p.read(stream({ type: 'message_start', message: { id: 'msg_1', model: 'claude-haiku-5-5', usage: { ...usage, output_tokens: 1 } } }))
+    expect(p.read(stream({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage }))).toEqual([
+      { type: 'usage', usage: { input: 17810, cachedInput: 9451, output: 5 }, ms: expect.any(Number), model: 'claude-haiku-5-5' },
+    ])
+  })
+
   it('ignores sub-agent traffic and lines that are not JSON', () => {
     const p = new ClaudeProtocol(cwd)
     const sub = JSON.stringify({ type: 'assistant', parent_tool_use_id: 'task1', message: { content: [{ type: 'tool_use', id: 'x', name: 'Bash', input: {} }] } })

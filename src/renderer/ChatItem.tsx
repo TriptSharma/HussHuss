@@ -7,7 +7,7 @@ import type { AgentInfo } from '../preload/api'
 import { badge } from './columns'
 import { diffLineKind, diffLines, diffStats } from './diff'
 import { toolPhrase } from './tool-phrase'
-import { type Item, answerSummary, requestTitle } from './transcript'
+import { type Item, answerSummary, requestTitle, spentLine } from './transcript'
 
 /** Starts a chat forked at agent message `message` (or empty, without one) and sends it `text`, if given. */
 export type Fork = (message?: string, text?: string) => void
@@ -43,6 +43,14 @@ export const ChatItem = memo(function ChatItem({ item, fork, forkAt, forkBlocked
       return <RequestLine item={item} />
     case 'notice':
       return <p className={item.error ? 'notice error' : 'notice'}>{item.text}</p>
+    case 'stats': {
+      const { line, detail } = spentLine(item.spent, item.wall)
+      return (
+        <p className="turn-stats" title={detail}>
+          {line}
+        </p>
+      )
+    }
   }
 })
 

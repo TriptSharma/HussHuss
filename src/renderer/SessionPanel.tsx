@@ -3,6 +3,8 @@ import type { AgentInfo, TaskInfo } from '../preload/api'
 import { rootOf, sessionTree } from './agent-tree'
 import { badge, isWriter, projectName, taskWord } from './columns'
 import { RequestCard, allowTool } from './RequestCard'
+import { addSpent } from '../core/ui-protocol'
+import { spentLine, taskSpent, tokens } from './transcript'
 
 interface SessionPanelProps {
   /** The open chat. */
@@ -25,6 +27,7 @@ interface SessionPanelProps {
 export function SessionPanel({ agent, agents, kindLabel, select, review, messages, flow, merge, fail }: SessionPanelProps) {
   const root = rootOf(agent, new Map(agents.map((a) => [a.id, a])))
   const tree = sessionTree(agents, agent)
+  const total = addSpent(...tree.map(({ agent: a }) => a.spent))
   const asking = tree.map((row) => row.agent).filter((a) => a.id !== agent.id && a.requests?.length)
   const merges = tree.map((row) => row.agent).filter((a) => a.pendingMerge)
   const tasks = root.tasks ?? []
@@ -69,7 +72,14 @@ export function SessionPanel({ agent, agents, kindLabel, select, review, message
         </section>
       )}
       <section>
-        <h2>Agents · {tree.length}</h2>
+        <h2>
+          Agents · {tree.length}
+          {total.input > 0 && (
+            <span className="muted" title={spentLine(total).detail}>
+              {spentLine(total).line}
+            </span>
+          )}
+        </h2>
         <nav className="panel-agents" aria-label="Agents in this session">
           {tree.map(({ agent: a, depth }) => {
             const chip = badge(a, a === root)
@@ -88,6 +98,11 @@ export function SessionPanel({ agent, agents, kindLabel, select, review, message
                   {/* A sub-agent's CLI shows only when it isn't the lead's. */}
                   {a.parent ? `${a.kind === root.kind ? '' : `${kindLabel[a.kind]} `}${isWriter(a) ? 'writer' : 'reader'}` : kindLabel[a.kind]}
                 </span>
+                {a.spent && (
+                  <span className="muted spent" title={spentLine(a.spent).detail}>
+                    {tokens(a.spent.input)}
+                  </span>
+                )}
                 <span className={`chip ${chip.tone}`}>{chip.word}</span>
               </button>
             )
@@ -144,10 +159,18 @@ export function TaskRows({ tasks, agents, select }: { tasks: TaskInfo[]; agents:
     <ul className="panel-tasks">
       {tasks.map((task) => {
         const assignee = nameOf(task.assignee)
+        const spent = taskSpent(task)
         return (
           <li key={task.id} className={`task ${task.status}`} title={task.notes}>
             <span className="task-status">{taskWord(task, tasks)}</span>
-            <span className="task-title">{task.title}</span>
+            <span className="task-body">
+              <span className="task-title">{task.title}</span>
+              {spent && (
+                <span className="task-spent muted" title={spent.detail}>
+                  {spent.line}
+                </span>
+              )}
+            </span>
             {assignee && assignee.name !== task.title && (
               <button type="button" className="link muted" onClick={() => select(assignee.id)}>
                 {assignee.name}

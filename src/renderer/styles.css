@@ -48,6 +48,7 @@ button:focus-visible { outline: 2px solid color-mix(in srgb, currentColor 45%, t
 .text th, .text td { border: 1px solid var(--border); padding: 4px 8px; }
 .notice, .request { margin: 0; }
 .notice { opacity: 0.55; font-style: italic; }
+.turn-stats { margin: 0; font-size: 11px; opacity: 0.5; font-variant-numeric: tabular-nums; }
 .notice.error { opacity: 1; color: var(--failed); white-space: pre-wrap; overflow-wrap: anywhere; }
 .request.open { color: var(--waiting); }
 
@@ -256,6 +257,9 @@ button.chip:disabled { opacity: 1; }
 .panel-tasks { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
 .panel-tasks .task-status { min-width: 70px; }
 .panel-tasks .task.done .task-status { color: var(--added); opacity: 1; }
+.task-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.task-spent, .panel-agents .spent { font-size: 11px; font-variant-numeric: tabular-nums; }
+.task.done .task-spent { text-decoration: none; }
 .panel-tasks .task.inProgress .task-status { color: var(--waiting); }
 .session-panel .progress > div { background: var(--added); }
 .merge-session { margin-top: auto; padding: 7px 10px; }

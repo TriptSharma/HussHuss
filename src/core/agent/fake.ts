@@ -180,6 +180,8 @@ class FakeSession implements AgentSession {
     const last = this.history.findLast((entry) => entry.messageID !== undefined)
     if (last) last.endsTurn = true
     this.save(this.history)
+    // One model call's worth, so the app's token counts can be tested (T61).
+    if (outcome.type === 'completed') this.emit({ type: 'usage', usage: { input: 1000, cachedInput: 800, output: 50 }, ms: 5, model: 'fake-1' })
     this.emit({ type: 'turnFinished', outcome })
     this.turn = undefined
     this.startNextTurn()

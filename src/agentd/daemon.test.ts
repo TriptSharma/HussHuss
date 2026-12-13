@@ -180,7 +180,7 @@ describe('Agentd', () => {
     ])
     await again.call({ type: 'watch', agent: lead })
     expect(backlog.slice(0, -1)).toEqual(entries) // the history, then why it ended
-    expect(backlog.at(-1)).toEqual({ event: { type: 'ended', end: { type: 'stopped' } }, status: 'done' })
+    expect(backlog.at(-1)).toEqual({ event: { type: 'ended', end: { type: 'stopped' } }, status: 'done', at: expect.any(Number) })
     // Your message resumes it first.
     await again.call({ type: 'send', agent: lead, text: 'recall' })
     await waitUntil('reply', () => after.some((e) => e.event.type === 'turnFinished'))
@@ -308,7 +308,10 @@ describe('Agentd', () => {
     expect(fork).toMatchObject({ name: 'lead (fork)', kind: 'fake', status: 'idle', workingDirectory: dir.path })
     expect(fork.id).not.toBe(lead)
     await client.call({ type: 'watch', agent: fork.id })
-    expect(backlog).toEqual(firstTurn) // cut after the message, its turn closed
+    // Cut after the message, its turn closed: the model call's usage after it stays out, and the close gets the cut's time.
+    const cutAt = firstTurn.findIndex((e) => e.event.type === 'messageFinished')
+    const cutTurn = [...firstTurn.slice(0, cutAt + 1), { ...firstTurn.at(-1)!, at: firstTurn[cutAt]!.at }]
+    expect(backlog).toEqual(cutTurn)
     await client.call({ type: 'send', agent: fork.id, text: 'recall' })
     await waitUntil('fork reply', () => turns(fork.id) === 1)
     const reply = entries.get(fork.id)!.filter((e) => e.event.type === 'textDelta').map((e) => (e.event as { text: string }).text).join('')
@@ -329,8 +332,8 @@ describe('Agentd', () => {
     const edited = (await client.call({ type: 'fork', agent: lead, message, text: 'remember plum' })) as AgentInfo
     await waitUntil('edited message answered', () => finished(edited.id) === 2)
     const editedHistory = store.entries(edited.id)
-    expect(editedHistory.slice(0, firstTurn.length)).toEqual(firstTurn)
-    expect(editedHistory[firstTurn.length]!.event).toEqual({ type: 'userMessage', message: { text: 'remember plum', author: 'user' } })
+    expect(editedHistory.slice(0, cutTurn.length)).toEqual(cutTurn)
+    expect(editedHistory[cutTurn.length]!.event).toEqual({ type: 'userMessage', message: { text: 'remember plum', author: 'user' } })
     const words = await recall(edited.id)
     expect(words).toContain('apple')
     expect(words).toContain('plum')
@@ -793,7 +796,7 @@ describe('Agentd', () => {
     })
 
     it('shows the task list on the main agent, and moves each task with its work (T34)', async () => {
-      const { base, lead, client, listed, control, ids, commit, submit, merge, done } = await setup()
+      const { base, lead, client, listed, control, ids, commit, submit, merge, done, store } = await setup()
       const tasks = () => listed().find((a) => a.id === lead.id)?.tasks?.map((t) => [t.title, t.status, t.assignee && listed().find((a) => a.id === t.assignee)?.name])
       const create = async (title: string) => (JSON.parse((await control('lead', 'create_task', { title })).text) as { task_id: string }).task_id
       const start = async (name: string, task_id: string) => {
@@ -825,6 +828,31 @@ describe('Agentd', () => {
       await waitUntil('failed', () => tasks()?.[1]?.[1] === 'failed')
       expect(tasks()).toEqual([['Add mul', 'done', 'adder'], ['Add sub', 'failed', 'subber']])
       expect(listed().filter((a) => a.tasks).map((a) => a.id)).toEqual([lead.id])
+
+      // What each task's work spent (T61): its sub-agent's model calls, from when it started to when it ended.
+      const taskList = () => listed().find((a) => a.id === lead.id)!.tasks!
+      const [mulTask] = taskList()
+      expect(mulTask!.spent).toEqual({ input: 1000, cachedInput: 800, output: 50, calls: 1, ms: 5 })
+      expect(mulTask!.finishedAt! >= mulTask!.startedAt!).toBe(true)
+      expect(listed().find((a) => a.id === ids.get('adder'))?.spent).toMatchObject({ calls: 1 })
+      // A task the main agent does itself counts only its calls while the task ran.
+      const leadCalls = () => listed().find((a) => a.id === lead.id)?.spent?.calls ?? 0
+      const turn = async (text: string) => {
+        const before = leadCalls()
+        await client.call({ type: 'send', agent: lead.id, text })
+        await waitUntil(text, () => leadCalls() > before)
+      }
+      await turn('reply before')
+      const own = await create('Fix a typo')
+      await control('lead', 'update_task', { task_id: own, assignee: lead.id, status: 'inProgress' })
+      await turn('reply fixed')
+      await control('lead', 'update_task', { task_id: own, status: 'done' })
+      await turn('reply after')
+      const fix = taskList()[2]!
+      const inWindow = store.entries(lead.id).filter((e) => e.event.type === 'usage' && e.at! >= fix.startedAt! && e.at! <= fix.finishedAt!).length
+      expect(fix.spent?.calls).toBe(inWindow)
+      expect(inWindow).toBeGreaterThanOrEqual(1)
+      expect(inWindow).toBeLessThan(leadCalls())
       await done()
     })
 

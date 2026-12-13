@@ -45,7 +45,7 @@ describe('Store', () => {
     store.close()
 
     const reopened = Store.open(path)
-    expect(reopened.entries('a1')).toEqual(log)
+    expect(reopened.entries('a1')).toEqual(log.map((e) => ({ ...e, at: expect.any(Number) }))) // with when each was stored (T61)
     expect(reopened.entries('nobody')).toEqual([])
     expect(reopened.agents().map(({ id, status, unread, tmuxWindow }) => ({ id, status, unread, tmuxWindow }))).toEqual([
       { id: 'a1', status: 'idle', unread: [['a2', 'a2 finished']], tmuxWindow: '@3' },
@@ -54,7 +54,7 @@ describe('Store', () => {
     reopened.close()
 
     const db = new DatabaseSync(path)
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 10 })
     expect(db.prepare('SELECT count(*) n FROM project').get()).toEqual({ n: 1 }) // one project for one folder
     expect(db.prepare('SELECT count(*) n FROM session').get()).toEqual({ n: 2 })
     expect(db.prepare("SELECT status, token_hash FROM agent WHERE id = 'a1'").get()).toEqual({

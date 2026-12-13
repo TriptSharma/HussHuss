@@ -1,5 +1,5 @@
 import { relative } from 'node:path'
-import type { AgentEvent, Answer, FileDiff, MessageID, RequestID, RequestKind, ToolResult, TurnOutcome } from '../interface'
+import type { AgentEvent, Answer, FileDiff, MessageID, RequestID, RequestKind, TokenUsage, ToolResult, TurnOutcome } from '../interface'
 import type { CliProtocol } from '../runner-link'
 
 // Claude Code's stream-json protocol (`claude -p --input-format stream-json --output-format
@@ -16,6 +16,8 @@ export class ClaudeProtocol implements CliProtocol {
   /** Message id (`<api message id>:<content block index>`) of each streaming text block, by index. */
   private openText = new Map<number, MessageID>()
   private apiMessageID = ''
+  /** The model call now streaming: since when its input was ready (your message, the last tool result or call), and its model. */
+  private call = { at: 0, model: undefined as string | undefined }
   private hiddenCalls = new Set<string>()
   /** Raw tool input of each open request: answers echo it back. */
   private requests = new Map<RequestID, Json>()
@@ -50,6 +52,7 @@ export class ClaudeProtocol implements CliProtocol {
   }
 
   user(text: string): string {
+    this.call.at = Date.now()
     return line({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, session_id: '' })
   }
 
@@ -89,7 +92,15 @@ export class ClaudeProtocol implements CliProtocol {
     switch (event.type) {
       case 'message_start':
         this.apiMessageID = event.message?.id ?? crypto.randomUUID()
+        this.call = { at: this.call.at || Date.now(), model: event.message?.model }
         return []
+      // The call's last event, with its whole usage (T61).
+      case 'message_delta': {
+        if (!event.usage) return []
+        const { model, at } = this.call
+        this.call = { at: Date.now(), model: undefined } // a call that follows at once, with no tool between, starts now
+        return [{ type: 'usage', usage: tokens(event.usage), ms: Date.now() - at, ...(model ? { model } : {}) }]
+      }
       case 'content_block_start': {
         if (event.content_block?.type !== 'text') return []
         const id = `${this.apiMessageID}:${event.index}`
@@ -125,6 +136,7 @@ export class ClaudeProtocol implements CliProtocol {
   private toolResults(msg: Json): AgentEvent[] {
     const content = msg.message?.content
     if (!Array.isArray(content)) return []
+    this.call.at = Date.now() // the next model call starts from the tool's result, not from the wait for it
     return content
       .filter((block: Json) => block.type === 'tool_result' && !this.hiddenCalls.delete(block.tool_use_id))
       .map((block: Json): AgentEvent => {
@@ -162,16 +174,12 @@ export class ClaudeProtocol implements CliProtocol {
     const events: AgentEvent[] = [...this.openText.values()].map((id) => ({ type: 'messageFinished', id }))
     this.openText.clear()
     this.requests.clear()
+    this.call = { at: 0, model: undefined } // a turn the CLI starts by itself times its first call from message_start
     this.hiddenCalls.clear()
     const interrupted = this.interrupting
     this.interrupting = false
     // API errors (an expired login, overload) end as subtype "success" with is_error set and the error as the result.
-    const u = msg.usage
-    const usage = u && {
-      input: (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0),
-      cachedInput: u.cache_read_input_tokens ?? 0,
-      output: u.output_tokens ?? 0,
-    }
+    const usage = msg.usage && tokens(msg.usage)
     const finished = (outcome: TurnOutcome): AgentEvent => (usage ? { type: 'turnFinished', outcome, usage } : { type: 'turnFinished', outcome })
     if (msg.subtype === 'success' && !msg.is_error) events.push(finished({ type: 'completed' }))
     else if (interrupted) events.push(finished({ type: 'interrupted' }))
@@ -218,4 +226,13 @@ export function diffOf(result: unknown, cwd: string): FileDiff | undefined {
     return { path, unified: `@@ -0,0 +1,${lines.length} @@\n${lines.map((l: string) => '+' + l).join('\n')}\n` }
   }
   return undefined
+}
+
+/** The API's usage as a TokenUsage: `input` counts every input token, cache writes and reads included. */
+function tokens(u: Json): TokenUsage {
+  return {
+    input: (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0),
+    cachedInput: u.cache_read_input_tokens ?? 0,
+    output: u.output_tokens ?? 0,
+  }
 }

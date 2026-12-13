@@ -14,7 +14,7 @@ import { SessionPanel } from './SessionPanel'
 import type { TeamTab } from './TeamDrawer'
 import { useTeam } from './team'
 import { TerminalView } from './TerminalView'
-import { type Item, emptyTranscript, groupSteps, reduce } from './transcript'
+import { type Item, emptyTranscript, groupSteps, reduce, taskSpent } from './transcript'
 
 const STATUS_LABEL: Record<AgentStatus, string> = {
   idle: 'Idle',
@@ -489,7 +489,7 @@ function TaskChips({ agent, agents, select }: { agent: AgentInfo; agents: AgentI
         const assignee = task.assignee ? byID.get(task.assignee) : undefined
         const word = taskWord(task, tasks)
         return (
-          <button key={task.id} type="button" className={`chip task-${task.status}`} title={task.title} disabled={!assignee} onClick={() => assignee && select(assignee.id)}>
+          <button key={task.id} type="button" className={`chip task-${task.status}`} title={[task.title, taskSpent(task)?.line].filter(Boolean).join('\n')} disabled={!assignee} onClick={() => assignee && select(assignee.id)}>
             {assignee?.name ?? task.title} · {word.toLowerCase()}
           </button>
         )

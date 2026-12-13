@@ -23,7 +23,7 @@ import { type ControlCall, type ControlReply, isAppTool } from '../core/control-
 import { APP_NAME } from '../core/identity'
 import { PaneView } from '../core/tmux/pane-view'
 import { TmuxServer } from '../core/tmux/server'
-import type { AgentInfo, DiscardInfo, Entry, ProjectSettings, TaskStatus, UiPush, UiRequest } from '../core/ui-protocol'
+import { type AgentInfo, type DiscardInfo, type Entry, type ProjectSettings, type Spent, type TaskInfo, type TaskStatus, type UiPush, type UiRequest, addSpent } from '../core/ui-protocol'
 import { type MergeStatus, type NewAgent, type PendingMerge, type Report, type SessionBranchRow, type Snapshot, type Store, type StoredAgent, TASK_STATUSES, type Task, type WorktreeRow } from './store'
 import { teamLog } from './team'
 import { type Worktree, type WorktreeManager, git, mainCheckout, runSetup, snapshot } from './worktrees'
@@ -35,6 +35,10 @@ interface Agent {
   watchers: Set<Connection>
   /** Answers given here, until their `requestResolved` records them. */
   answers: Map<string, Answer>
+  /** Each model call it made, with when it ended (T61), for its tasks' share. */
+  calls: { at: number; spent: Spent }[]
+  /** Model calls reported in the running turn: none means the turn's total stands for them. */
+  turnCalls?: number
   /** The agent's tmux window id, when it runs in tmux. */
   window?: string
   /** The agent that spawned this one through `spawn_agent`. */
@@ -164,6 +168,18 @@ const STATUS_MEANING: Record<AgentStatus, string> = {
 const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '')
 const depth = (agent: Agent): number => (agent.parent ? depth(agent.parent) + 1 : 0)
 const rootOf = (agent: Agent): Agent => (agent.parent ? rootOf(agent.parent) : agent)
+const isUnder = (agent: Agent, ancestor: Agent): boolean => !!agent.parent && (agent.parent === ancestor || isUnder(agent.parent, ancestor))
+
+/** Records a model call (T61). A turn whose CLI reported only its total counts as one record with no calls. */
+function trackSpent(agent: Agent, event: AgentEvent, at: number): void {
+  if (event.type === 'turnStarted') agent.turnCalls = 0
+  if (event.type === 'usage') agent.turnCalls = (agent.turnCalls ?? 0) + 1
+  const spent: Spent | undefined =
+    event.type === 'usage' ? { ...event.usage, calls: 1, ms: event.ms } : event.type === 'turnFinished' && event.usage && !agent.turnCalls ? { ...event.usage, calls: 0, ms: 0 } : undefined
+  if (!spent) return
+  agent.calls.push({ at, spent })
+  agent.info.spent = addSpent(agent.info.spent, spent)
+}
 /** How far below the main agent a sub-agent may be (T35): one at this depth starts none. */
 const MAX_DEPTH = 3
 /** How many sub-agents may work at once across the app (T35). */
@@ -179,7 +195,7 @@ function cut(entries: Entry[], message: string): Entry[] {
   if (end < 0) throw new AgentError('unknownMessage', message)
   const kept = entries.slice(0, end + 1)
   const open = kept.findLastIndex(({ event }) => event.type === 'turnStarted') > kept.findLastIndex(({ event }) => event.type === 'turnFinished')
-  return open ? [...kept, { event: { type: 'turnFinished', outcome: { type: 'completed' } }, status: 'idle' }] : kept
+  return open ? [...kept, { event: { type: 'turnFinished', outcome: { type: 'completed' } }, status: 'idle', at: kept.at(-1)?.at }] : kept
 }
 
 /** The branch an agent owns, which merge_agent merges into: a main agent's session branch, or a writer's own. A reader owns none. */
@@ -328,6 +344,7 @@ export class Agentd {
       answers: new Map(),
       parent,
       turnText: new Map(),
+      calls: [],
       waiters: new Set(),
       unread: new Map(stored.unread),
       project: stored.project,
@@ -336,7 +353,8 @@ export class Agentd {
       tracker,
       asks: new Map(),
     }
-    for (const { event } of this.store.entries(stored.id)) {
+    for (const { event, at = 0 } of this.store.entries(stored.id)) {
+      trackSpent(agent, event, at)
       if (event.type === 'ended') agent.cutOff = cutsOff(event.end, tracker.status)
       tracker.apply(event)
       this.trackResult(agent, event, false)
@@ -1164,8 +1182,10 @@ export class Agentd {
     this.store.addAgent({ ...row, tmuxWindow: window, sessionRef: session.ref })
     const agent: Agent = {
       ...{ info, session, readOnly, window, parent, project, sessionBranch, worktree, origin },
-      ...{ watchers: new Set(), answers: new Map(), turnText: new Map(), waiters: new Set(), unread: new Map(), tracker: new AgentStatusTracker(), asks: new Map() },
+      ...{ watchers: new Set(), answers: new Map(), turnText: new Map(), calls: [], waiters: new Set(), unread: new Map(), tracker: new AgentStatusTracker(), asks: new Map() },
     }
+    // A fork counts the conversation it starts with, as it will after a restart, when that comes from the store.
+    for (const { event, at = 0 } of row.fork?.entries ?? []) trackSpent(agent, event, at)
     this.agents.set(id, agent)
     this.byToken.set(hash(token), agent)
     this.broadcastAgents()
@@ -1422,7 +1442,8 @@ export class Agentd {
     // A permission you allowed for the session is answered at once, so it never waits for you.
     const auto = event.type === 'request' && this.autoAllow(agent, event.request)
     if (!auto) agent.tracker.apply(event)
-    const entry: Entry = { event, status: agent.tracker.status }
+    const entry: Entry = { event, status: agent.tracker.status, at: Date.now() }
+    trackSpent(agent, event, entry.at!)
     if (event.type === 'requestResolved' && agent.answers.has(event.id)) {
       entry.answer = agent.answers.get(event.id)
       agent.answers.delete(event.id)
@@ -1557,9 +1578,23 @@ export class Agentd {
       const { info, parent } = agent
       let root = agent
       while (root.parent) root = root.parent
-      const tasks = parent ? [] : this.store.tasks(info.id)
+      const tasks = parent ? [] : this.store.tasks(info.id).map((task) => this.withSpent(task))
       return { ...info, ...(root.project && { project: root.project }), ...(tasks.length && { tasks }) }
     })
+  }
+
+  /**
+   * What a task's work spent (T61): its assignee's calls and its sub-agents', or, when the main agent does it
+   * itself, the main agent's calls while it ran.
+   */
+  private withSpent(task: TaskInfo): TaskInfo {
+    const assignee = task.assignee ? this.agents.get(task.assignee) : undefined
+    if (!assignee || task.startedAt === undefined) return task
+    const end = task.finishedAt ?? Infinity
+    const calls = assignee.parent
+      ? [...this.agents.values()].filter((a) => a === assignee || isUnder(a, assignee)).flatMap((a) => a.calls)
+      : assignee.calls.filter(({ at }) => at >= task.startedAt! && at <= end)
+    return calls.length ? { ...task, spent: addSpent(...calls.map(({ spent }) => spent)) } : task
   }
 
   /** The agent's open tasks follow its work (T34): done when its branch merges, failed when it crashes or is discarded. */

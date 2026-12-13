@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { AgentEvent, AgentStatus } from '../core/agent/interface'
 import type { Entry } from '../preload/api'
 import { diffLineKind, diffLines, diffStats } from './diff'
-import { type Item, type Transcript, answerSummary, emptyTranscript, groupSteps, reduce } from './transcript'
+import { type Item, type Transcript, answerSummary, duration, emptyTranscript, groupSteps, reduce, spentLine, tokens } from './transcript'
 
 const entry = (event: AgentEvent, status: AgentStatus = 'running'): Entry => ({ event, status })
 const play = (events: AgentEvent[], from: Transcript = emptyTranscript) =>
@@ -105,10 +105,24 @@ describe('transcript', () => {
     expect(new Set(t.items.map((item) => item.key)).size).toBe(2)
   })
 
+  it("adds up a turn's model calls into one line after it (T61)", () => {
+    const at = (event: AgentEvent, ms: number): Entry => ({ event, status: 'running', at: ms })
+    const call = (input: number, output: number): AgentEvent => ({ type: 'usage', usage: { input, cachedInput: input / 2, output }, ms: 2000 })
+    const done: AgentEvent = { type: 'turnFinished', outcome: { type: 'completed' } }
+    const t = [at({ type: 'turnStarted' }, 1000), at(call(12000, 300), 3000), at(call(14000, 900), 9000), at(done, 73000)].reduce((s, entry) => reduce(s, { entry }), emptyTranscript)
+    const stats = t.items.at(-1)
+    expect(stats).toEqual({ kind: 'stats', key: 's0', spent: { input: 26000, cachedInput: 13000, output: 1200, calls: 2, ms: 4000 }, wall: 72000 })
+    expect(spentLine((stats as Extract<Item, { kind: 'stats' }>).spent, 72000).line).toBe('26.0k tokens in · 1.2k out · 2 calls · 1m 12s')
+    // A turn with only the CLI's total (Codex, chats from before T61) still gets a line; one with neither gets none.
+    expect(play([{ type: 'turnStarted' }, { ...done, usage: { input: 900, cachedInput: 0, output: 30 } }]).items.at(-1)).toMatchObject({ kind: 'stats', spent: { input: 900, calls: 0 } })
+    expect(play([{ type: 'turnStarted' }, done]).items).toEqual([])
+    expect([tokens(830), tokens(12_400), tokens(1_200_000), duration(12_000), duration(65_000)]).toEqual(['830', '12.4k', '1.2M', '12s', '1m 05s'])
+  })
+
   it('takes the status from each entry and rebuilds from a backlog', () => {
     const backlog = [entry({ type: 'userMessage', message: { text: 'a', author: 'user' } }), entry({ type: 'turnStarted' }, 'running')]
     const stale = play([{ type: 'messageStarted', id: 'old' }])
-    expect(reduce(stale, { backlog })).toEqual({ items: [{ kind: 'user', key: 'u0', message: { text: 'a', author: 'user' } }], status: 'running' })
+    expect(reduce(stale, { backlog })).toMatchObject({ items: [{ kind: 'user', key: 'u0', message: { text: 'a', author: 'user' } }], status: 'running' })
     expect(reduce(stale, { entry: entry({ type: 'turnFinished', outcome: { type: 'completed' } }, 'idle') }).status).toBe('idle')
   })
 

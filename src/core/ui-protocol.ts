@@ -1,9 +1,22 @@
-import type { AgentEvent, AgentKind, AgentStatus, Answer, Capability, RequestID, RequestKind, UserRequest } from './agent/interface'
+import type { AgentEvent, AgentKind, AgentStatus, Answer, Capability, RequestID, RequestKind, TokenUsage, UserRequest } from './agent/interface'
 
 // The UI protocol between the app window and agentd (DESIGN.md §3.1): one JSON object per line over
 // a Unix socket. The window sends requests; agentd replies to each and pushes agent changes.
 
 export type TaskStatus = 'todo' | 'inProgress' | 'done' | 'failed'
+
+/** Tokens and time spent (T61), over `calls` model calls; `ms` is model time, the sum of those calls. */
+export interface Spent extends TokenUsage {
+  calls: number
+  ms: number
+}
+
+/** Adds up what was spent. */
+export function addSpent(...all: (Spent | undefined)[]): Spent {
+  const sum: Spent = { input: 0, cachedInput: 0, output: 0, calls: 0, ms: 0 }
+  for (const s of all) if (s) for (const k of Object.keys(sum) as (keyof Spent)[]) sum[k] += s[k]
+  return sum
+}
 
 /** A task in a session's list (T33, T34). */
 export interface TaskInfo {
@@ -15,6 +28,11 @@ export interface TaskInfo {
   status: TaskStatus
   /** Tasks that must be done first. */
   blockedBy: string[]
+  /** When it first went inProgress, and when it ended done or failed (T61). */
+  startedAt?: number
+  finishedAt?: number
+  /** What its work spent (T61): its assignee's, with the assignee's sub-agents; for a task the main agent does itself, its calls while the task ran. */
+  spent?: Spent
 }
 
 export interface AgentInfo {
@@ -36,6 +54,8 @@ export interface AgentInfo {
   sessionBranch?: string
   /** Its own review setting: merges of this agent and the agents under it wait for you. The project has one too, in `ProjectSettings`. */
   review?: boolean
+  /** Every model call it made so far, added up (T61). */
+  spent?: Spent
   /** On a main chat: the tools you allowed for its whole session, sub-agents included, so they don't ask you; "*" is every tool. */
   allowed?: string[]
   /** Its branch's merge, waiting for your review. */
@@ -118,6 +138,8 @@ export interface ProjectSettings {
 export interface Entry {
   event: AgentEvent
   status: AgentStatus
+  /** When agentd got it, in ms since 1970 (T61). */
+  at?: number
   /** On a `requestResolved` answered through HussHuss: the answer given. */
   answer?: Answer
 }

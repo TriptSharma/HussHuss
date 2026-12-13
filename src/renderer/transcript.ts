@@ -1,7 +1,8 @@
 // The chat transcript: agent events folded into display items. Pure, so React can replay it.
 import type { AgentEvent, AgentStatus, Answer, OutgoingMessage, RequestKind, ToolCall, ToolResult, UserRequest } from '../core/agent/interface'
 import { isAppTool } from '../core/control-protocol'
-import type { Update } from '../preload/api'
+import { addSpent } from '../core/ui-protocol'
+import type { Spent, Update } from '../preload/api'
 
 /** `open`: the text is still streaming, the tool still running, the request still unanswered. A closed request's `answer` is the one given here. */
 export type Item =
@@ -11,10 +12,14 @@ export type Item =
   | { kind: 'tool'; key: string; call: ToolCall; result?: ToolResult; open: boolean }
   | { kind: 'request'; key: string; request: UserRequest; open: boolean; answer?: Answer }
   | { kind: 'notice'; key: string; text: string; error: boolean }
+  /** What a finished turn spent (T61); `wall` is the turn's own time, tool runs and waits included. */
+  | { kind: 'stats'; key: string; spent: Spent; wall?: number }
 
 export interface Transcript {
   items: Item[]
   status: AgentStatus
+  /** The running turn's model calls so far, and when it started. */
+  turn?: Spent & { startedAt?: number }
 }
 
 export const emptyTranscript: Transcript = { items: [], status: 'idle' }
@@ -24,7 +29,41 @@ export function reduce(state: Transcript, update: Update | { error: string } | {
   if ('backlog' in update) return update.backlog.reduce((t, entry) => reduce(t, { entry }), emptyTranscript)
   if ('error' in update) return { ...state, items: [...state.items, notice(state.items, update.error, true)] }
   if ('notice' in update) return { ...state, items: [...state.items, notice(state.items, update.notice, false)] }
-  return { items: apply(state.items, update.entry.event, update.entry.answer), status: update.entry.status }
+  const { event, at, answer, status } = update.entry
+  const items = apply(state.items, event, answer)
+  if (event.type === 'turnStarted') return { items, status, turn: { ...addSpent(), startedAt: at } }
+  if (event.type === 'usage') return { items, status, turn: { ...state.turn, ...addSpent(state.turn, { ...event.usage, calls: 1, ms: event.ms }) } }
+  if (event.type !== 'turnFinished') return { items, status, turn: state.turn }
+  // Without per-call usage (Codex untested, chats from before T61), the turn's own total.
+  const spent = state.turn?.calls ? addSpent(state.turn) : event.usage && { ...event.usage, calls: 0, ms: 0 }
+  const wall = at !== undefined && state.turn?.startedAt !== undefined ? at - state.turn.startedAt : undefined
+  return { items: spent ? [...items, { kind: 'stats', key: `s${items.length}`, spent, ...(wall !== undefined ? { wall } : {}) }] : items, status }
+}
+
+/** A token count as 830, 12.4k or 1.2M. */
+export function tokens(n: number): string {
+  return n < 1000 ? String(n) : n < 1e6 ? `${(n / 1e3).toFixed(1)}k` : `${(n / 1e6).toFixed(1)}M`
+}
+
+/** A duration as 12s or 1m 05s. */
+export function duration(ms: number): string {
+  const s = Math.round(ms / 1000)
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`
+}
+
+/** What a task's work spent, with its time from start to end (or to now while it runs). */
+export function taskSpent(task: { spent?: Spent; startedAt?: number; finishedAt?: number }, now = Date.now()): { line: string; detail: string } | undefined {
+  if (!task.spent) return undefined
+  return spentLine(task.spent, task.startedAt === undefined ? undefined : (task.finishedAt ?? now) - task.startedAt)
+}
+
+/** One line on what was spent, and its detail for a tooltip. */
+export function spentLine(spent: Spent, wall?: number): { line: string; detail: string } {
+  const parts = [`${tokens(spent.input)} tokens in`, `${tokens(spent.output)} out`]
+  if (spent.calls) parts.push(`${spent.calls} call${spent.calls === 1 ? '' : 's'}`)
+  if (wall !== undefined || spent.ms) parts.push(duration(wall ?? spent.ms))
+  const detail = `Input ${spent.input.toLocaleString()} tokens, ${spent.cachedInput.toLocaleString()} of them cached · output ${spent.output.toLocaleString()}` + (spent.ms ? ` · model time ${duration(spent.ms)}` : '')
+  return { line: parts.join(' · '), detail }
 }
 
 function apply(items: Item[], event: AgentEvent, answer?: Answer): Item[] {
@@ -42,6 +81,8 @@ function apply(items: Item[], event: AgentEvent, answer?: Answer): Item[] {
       return [...items, { kind: 'tool', key: event.call.id, call: event.call, open: true }]
     case 'toolCallFinished':
       return update(items, event.id, (item) => (item.kind === 'tool' ? { ...item, result: event.result, open: false } : item))
+    case 'usage':
+      return items
     case 'request':
       return [...items, { kind: 'request', key: event.request.id, request: event.request, open: true }]
     case 'requestResolved':

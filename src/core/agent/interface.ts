@@ -116,6 +116,8 @@ export type AgentEvent =
   | { type: 'request'; request: UserRequest }
   /** Answered here or in the pane, or withdrawn by the agent (e.g. on interrupt). */
   | { type: 'requestResolved'; id: RequestID }
+  /** One model call ended (T61): its tokens, how long it took, and its model when the CLI says. */
+  | { type: 'usage'; usage: TokenUsage; ms: number; model?: string }
   /** `usage` is the turn's tokens, when the CLI reports them (T47). */
   | { type: 'turnFinished'; outcome: TurnOutcome; usage?: TokenUsage }
   /** Always the last event. */
