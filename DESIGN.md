@@ -6,7 +6,7 @@
 
 ## 1. Summary
 
-A Mac app (Electron, React and TypeScript) for running Claude Code and Codex agents, with every agent process inside tmux. You talk to one main agent. It is a read-only coordinator: it splits work into tasks and hands each task to a sub-agent. Every sub-agent that changes code works in its own git worktree. Before its work is merged, a worker hands in a completion report: goal, approach and assumptions. Questions and permission prompts appear as cards in the chat. Any conversation can be forked from any message.
+A Mac app (Electron, React and TypeScript) for running Claude Code and Codex agents, with every agent process inside tmux. You talk to one main agent. It reads and writes in the session's own branch, does small work itself, and splits bigger work into tasks for sub-agents when that pays for their cost (T62). Any agent can start a sub-agent on any installed CLI and model (T63). Every sub-agent that changes code works in its own git worktree. Before its work is merged, a worker hands in a completion report: goal, approach and assumptions. Questions and permission prompts appear as cards in the chat. Any conversation can be forked from any message.
 
 ## 2. Decisions already made
 
@@ -17,7 +17,7 @@ A Mac app (Electron, React and TypeScript) for running Claude Code and Codex age
 | Agents | Claude Code and Codex from v1, both behind one common agent interface. |
 | Process host | Each agent runs in its own window on a dedicated tmux server (`tmux -L <app-name>`, own config via `-f`). Agents keep running when the app quits. The in-app Terminal and each Copy Attach Command terminal get their own session grouped with `agents`, removed when they detach, so each follows its own agent (T45). |
 | Background helper | `agentd` (the final name follows the app name) owns tmux, the store, the worktrees and the control socket. The app window is only a client, so agents keep full function while it's closed. |
-| Main agent | Coordinator only. Read-only, never edits files. Keeps the task list. |
+| Main agent | Reads and writes in the session's worktree (T62). Does small work itself and sizes bigger work S, M or L; starts a sub-agent only to run work in parallel, keep a big read out of its context, isolate a risky change, or use another CLI or model. Keeps the task list. Chats started before T62 stay read-only coordinators. |
 | Hierarchy | Any agent can start sub-agents. Max depth 3 below the main agent, and max 8 sub-agents working at once across the app (mid-turn, or not yet through their first turn). You can message any sub-agent directly. |
 | Worktrees | Every writing agent gets its own worktree and branch. A session branch collects merged work. Your checkout doesn't change until you merge the session branch. |
 | Merging | The parent reviews the report and diff, then merges. An optional review setting makes merges wait for you. |
@@ -188,6 +188,9 @@ Changes from the v1 sketch, settled while building T10:
 | `interrupt` | `interrupt` control request, sent once the turn's first event arrives: one sent earlier is answered and dropped (T48) | `turn/interrupt` with the turn's id, sent once `turn/started` arrives: Codex refuses it earlier, even after `turn/start`'s reply names the turn (T48) |
 | `turnFinished` | `result` event | `turn/completed` (status completed or interrupted) |
 | Read-only | `--tools Read,Grep,Glob,AskUserQuestion`, plus the app's MCP tools | `sandbox: read-only`, `approvalPolicy: never` |
+| Own sub-agents | Off: a writable agent runs with `--disallowedTools Task Agent`, so its sub-agents go through `spawn_agent`, where the app sees them and their cost (T62) | Off: `agents.enabled = false` |
+| Model | `--model opus\|sonnet\|haiku`, the aliases that follow each family's latest model | `model` in the thread's config, any name (no list until Codex is signed in, T46) |
+| Tokens per model call (T61) | `message_start` and `message_delta` usage, timed from when the call's input was sent | `thread/tokenUsage/updated`, the change since the last one (untested, T46) |
 | App MCP tools | `--mcp-config <json> --strict-mcp-config` | `mcp_servers` in the thread's `config` (JSON; `-c` splits keys at every dot), with `env_vars = ["AGENT_TOKEN"]` so the token stays off command lines; auto-accept the `mcpServer/elicitation/request` approvals for the app's own server |
 | `resume` | `--resume <id>` | `thread/resume` |
 | `fork` | `--resume <id> --resume-session-at <message-uuid> --fork-session` (hidden flag); fallback: a cut-down transcript copy | `thread/fork` with `lastTurnId` |
@@ -206,11 +209,11 @@ Changes from the v1 sketch, settled while building T10:
 |---|---|
 | `project` | id, path, name, is_git, setup_script, review_required, proof_required |
 | `session` | id, project_id, main_agent_id, base_branch, session_branch, worktree_path |
-| `agent` | id, session_id, parent_id, kind, name, status, writes, depth, branch, worktree_path, tmux_window, cli_session_ref, token_hash, review_required (covers the agents under it too) |
+| `agent` | id, session_id, parent_id, kind, name, status, writes, depth, branch, worktree_path, tmux_window, cli_session_ref, token_hash, review_required (covers the agents under it too), model (T63) |
 | `conversation` | id, agent_id, forked_from_conversation_id, forked_at_message_id |
 | `message` | conversation_id, seq, author (me, agent, parent, system), content_json (one agent event and the answer it carried, as the UI protocol's `Entry`), status (the agent's status after it), created_at |
 | `request` | id, agent_id, kind, payload_json, status (open, answered), answer_json, created_at, answered_at |
-| `task` | id, session_id, title, assignee_agent_id, status (to do, in progress, in review, merged, failed), branch |
+| `task` | id, session_id, title, assignee_agent_id, status (to do, in progress, in review, merged, failed), branch, size and reason (T62), started_at and finished_at (T61) |
 | `report` | id, agent_id, task_id, goal, approach, assumptions_json (each with a verdict), proof_json, submitted_at |
 | `merge` | id, child_agent_id, target_branch, status (pending review, merged, conflict, rejected), reviewer (parent or me), commit_sha, by_agent_id (who asked), report_id (the report reviewed), feedback (the changes asked for) |
 | `permission_rule` | id, scope (agent or project), scope_id, pattern, decision. Backs "Always allow". |
@@ -219,7 +222,7 @@ The store is the source of truth. tmux holds only running processes, so everythi
 
 ## 6. Key flows
 
-**Start a session.** Pick a project. agentd creates the session branch from your current branch, plus a worktree for it. It starts the main agent read-only in that worktree, in tmux window `main`.
+**Start a session.** Pick a project. agentd creates the session branch from your current branch, plus a worktree for it. It starts the main agent in that worktree, in tmux window `main`. It can write there; your checkout is untouched until Merge session branch.
 
 **Spawn a sub-agent.** The main agent calls `spawn_agent(task, agent_type, writes)`. ControlServer checks the token, the depth limit (an agent 3 levels below the main agent starts none) and the concurrency limit (8 sub-agents working at once across the app; finished ones waiting to be merged don't count, and a launch held with `after` is checked when it's asked for, not when it starts). If `writes` is set, WorktreeManager creates a branch and worktree from the last commit on the parent's branch, and runs the setup script. Nothing is committed for it: the parent commits what the worker needs first, and the spawn result says if uncommitted changes were left out. The adapter then launches the agent in a new tmux window, and a task row links the agent to the task.
 
@@ -251,6 +254,22 @@ A forked reader shares its folder. A forked writer stays under the original's pa
 - **The chat is told in one system message.** It names the sub-agents resumed, any that couldn't be, and the ones that had finished, followed by any results held for it. Results that arrive while the sub-agents are being resumed wait until after the note.
 - **The parent can bring back a finished one:** `list_agents` and `get_agent_status` give each ended agent `ended: finished` or `cut off`, and `send_to_agent` resumes it, with the same sub-agents and note.
 
+**Cost (T61, T62).** Every model call is logged with its tokens (input, cached, output), its model and its time. Those calls add up per turn, per agent, per task, and per team message: what the receiver spent until its next message.
+
+- **Every call resends the whole conversation.** The first call is mostly Claude Code's own instructions and tool definitions: about 10.9k tokens for a read-only lead, and 15.8k for one that writes, since the writing tools add about 4.8k. The cache covers most of it, at about a tenth of the price.
+- **What a sub-agent costs.** A sub-agent starts with none of the conversation, then re-reads what it needs, commits and reports. Its parent spawns it, waits, reads its work and merges. Measured on the small and medium requests below, that's about 60k–160k more input tokens and 15–30 s more than doing the work directly.
+- **The lead delegates only when it pays.** Measured on Claude Code:
+
+  | Request | Read-only lead (input, calls, wall time) | Lead that writes |
+  |---|---|---|
+  | One file | 125k, 9 calls, 19 s | 32k, 2 calls, 4 s |
+  | Two functions with tests | 229k, 15 calls, 42 s | 66k, 4 calls, 12 s |
+  | Three small modules | 171k, 12 calls, 45 s | 107k, 6 calls, 29 s |
+  | Three large modules | 999k, 36 calls, 267 s | 1,010k, 30 calls, 299 s |
+
+  On large work both leads give each module to a sub-agent and only coordinate.
+- **Where a lead's tokens go.** A lead's context only grows, so its own long turn is the biggest cost. In the first version, the writing lead wrote one large module itself while coordinating the other two. Its 21 calls grew from 15.9k to 48.5k input each, 786k in all, against 159k for a sub-agent doing the same module. The run cost 1.53M. So `LEAD` now says: when work is split into parallel pieces, give every M or L piece to a sub-agent. The chat's Show Model Calls (in the More menu, off by default) lists a turn's calls one by one.
+
 ## 7. Control socket and MCP
 
 - Each agent gets a random token in its environment when it launches. The MCP shim sends that token with every call, and agentd stores only its hash.
@@ -263,7 +282,9 @@ A forked reader shares its folder. A forked writer stays under the original's pa
   - `spawn_agent` takes a `task_id`: the new agent becomes the task's assignee and the task goes `inProgress`. Statuses then follow the work: merging the assignee's branch marks its tasks `done`, and discarding it, or its crash, marks them `failed`. The app shows the list above the composer in every chat of the session.
   - `spawn_agent` takes `after`: writers the caller started, or launches it holds, whose work the new one builds on (T55). The launch is held until each is merged into the caller's branch, then starts from there, and that merge's result says so. A discard or crash of one cancels it, and the launches held on it in turn; so does stopping it or its caller. Held launches live in agentd's memory, so a restart drops them.
   - A merge's result lists the caller's writers still at work (no report yet) whose branches don't have the merge. The caller decides whether each needs it, and tells it to `git merge` the caller's branch with `send_to_agent`.
-  - The main agent's instructions tell it to plan the tasks first, give `blocked_by` to a task that needs another's result, start ready tasks together, wait for them with `wait_for_agent` in the same turn (T47), check and merge each writer, and start a blocked task with `after` so it starts once what it waits for is merged.
+  - The main agent's instructions (T62) tell it to do small work itself, size bigger work S, M or L, and start a sub-agent only with a reason: `parallel`, `context`, `isolation` or `other-cli`. For work in parts it plans the tasks first, gives `blocked_by` to a task that needs another's result, starts ready tasks together, waits for them with `wait_for_agent` in the same turn (T47), checks and merges each writer, and starts a blocked task with `after`. It commits before starting a writer or merging, and marks a task it does itself inProgress then done, so the task's cost is measured. A read-only main agent from before T62 keeps the coordinator instructions.
+  - `create_task` and `spawn_agent` take a `size` (S, M or L), and `spawn_agent` a `reason`; both are kept with the task. `spawn_agent` refuses a writer of size S from a caller that can write, unless its reason is `isolation` or `other-cli`: a sub-agent adds about 70k input tokens and 20 s of fixed steps. A read-only caller can't do the work itself, so it isn't refused.
+  - `spawn_agent` takes a `model`. A CLI that lists its models (Claude Code: opus, sonnet, haiku) takes only those; the agent keeps its model through restarts, resumes and forks. The MCP shim gets its tool list from agentd with a `tools` control call, so `agent_type` offers only the CLIs installed, and the models with a note on when each fits. An agentd from before T63 gives the built-in list.
 - Socket: `~/Library/Application Support/<app-name>/control.sock`, mode 0600.
 - Results: a sub-agent's result is the last message of its turn, or its completion report if it submitted one in that turn. It goes to the parent's `wait_for_agent` call if one is waiting. Otherwise it arrives as a message: at once if the parent is idle, or at the end of the parent's current turn, unless the parent picks it up with `wait_for_agent` before then.
 
