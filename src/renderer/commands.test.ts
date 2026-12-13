@@ -6,9 +6,11 @@ import type { Item } from './transcript'
 test("the More menu offers each chat's own actions, and forks cut at the last finished reply (T41)", () => {
   const ids = (agent: Partial<AgentInfo>) => chatMenu(agent as AgentInfo).map((item) => (item ? `${item.id}${item.checked ? '✓' : ''}` : '-'))
   // A main agent with a session branch and a terminal; a writer sub-agent with review on; a reader sub-agent.
-  expect(ids({ sessionBranch: 'husshuss/session-1', attachCommand: 'tmux attach' })).toEqual(['merge', 'review', 'ask✓', 'project', '-', 'copy'])
-  expect(ids({ parent: 'lead', branch: 'husshuss/w-1', review: true })).toEqual(['review✓', 'ask✓', 'discard'])
-  expect(ids({ parent: 'lead' })).toEqual(['review', 'ask✓'])
+  expect(ids({ sessionBranch: 'husshuss/session-1', attachCommand: 'tmux attach' })).toEqual(['merge', 'review', 'ask✓', 'project', '-', 'copy', '-', 'calls'])
+  expect(ids({ parent: 'lead', branch: 'husshuss/w-1', review: true })).toEqual(['review✓', 'ask✓', 'discard', '-', 'calls'])
+  expect(ids({ parent: 'lead' })).toEqual(['review', 'ask✓', '-', 'calls'])
+  // The model calls flag (T61) shows its state.
+  expect(chatMenu({} as AgentInfo, [], true).at(-1)).toMatchObject({ id: 'calls', label: 'Show Model Calls', checked: true })
   // The session's tools run without asking, or all but the ones you allowed still ask.
   expect(chatMenu({} as AgentInfo, ['*']).find((item) => item?.id === 'ask')).toMatchObject({ checked: false })
   expect(chatMenu({} as AgentInfo, ['Bash'])[1]).toMatchObject({ label: 'Ask Before Tools Run, Except Bash', checked: true })

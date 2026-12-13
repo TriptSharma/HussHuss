@@ -252,6 +252,7 @@ function forkBlocked(agent: AgentInfo, item: TextItem, cli: string): string | un
 function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen, toggleTree, jump, kindLabel }: { kindLabel: Record<AgentKind, string>; agent: AgentInfo; agents: AgentInfo[]; origin?: AgentInfo; select: (agent: string) => void; review: (merge: string) => void; team: (root: string) => void; flow: (root: string) => void; treeOpen: boolean; toggleTree: () => void; jump?: { index: number; n: number } }) {
   const [transcript, dispatch] = useReducer(reduce, emptyTranscript)
   useEffect(() => window.husshuss.watch(agent.id, dispatch), [agent.id])
+  const [showCalls, setShowCalls] = useState(() => localStorage.getItem(MODEL_CALLS) === '1')
   const { items, status } = transcript
   const turnRunning = status === 'running' || status === 'waitingInput' || status === 'waitingPermission'
   const ended = agent.status === 'done' || agent.status === 'failed'
@@ -289,7 +290,11 @@ function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen
 
   // The title bar's More menu, and the app menu's Stop, Fork and Terminal (T41).
   const more = async () => {
-    const choice = await window.husshuss.menu(chatMenu(agent, root.allowed))
+    const choice = await window.husshuss.menu(chatMenu(agent, root.allowed, showCalls))
+    if (choice === 'calls') {
+      localStorage.setItem(MODEL_CALLS, showCalls ? '0' : '1')
+      setShowCalls(!showCalls)
+    }
     if (choice === 'ask') window.husshuss.allowTools(agent.id, root.allowed?.includes('*') ? [] : ['*']).catch(fail)
     if (choice === 'merge') window.husshuss.mergeSession(agent.id).then((notice) => dispatch({ notice }), fail)
     if (choice === 'review') window.husshuss.setReview(agent.id, !agent.review).catch(fail)
@@ -388,7 +393,7 @@ function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen
               let before: TextItem | undefined
               const show = (item: Item) => {
                 if (item.kind === 'user') return <ChatItem key={item.key} item={item} fork={fork} forkAt={before?.key} forkBlocked={before && forkBlocked(agent, before, kindLabel[agent.kind])} parent={parent} />
-                if (item.kind !== 'text') return <ChatItem key={item.key} item={item} names={names} />
+                if (item.kind !== 'text') return <ChatItem key={item.key} item={item} names={names} showCalls={showCalls} />
                 before = item
                 return <ChatItem key={item.key} item={item} {...(!item.open && { fork, forkAt: item.key, forkBlocked: forkBlocked(agent, item, kindLabel[agent.kind]) })} />
               }
@@ -454,6 +459,8 @@ function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen
 }
 
 const TREE_OPEN = 'agentTreeOpen'
+/** The "Show Model Calls" flag (T61), off by default. */
+const MODEL_CALLS = 'showModelCalls'
 
 /** The session's other chats waiting for your answer (T36): their questions and permission prompts come to you, not their parent. */
 function WaitingForYou({ agent, agents, select }: { agent: AgentInfo; agents: AgentInfo[]; select: (agent: string) => void }) {

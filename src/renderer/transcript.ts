@@ -1,5 +1,5 @@
 // The chat transcript: agent events folded into display items. Pure, so React can replay it.
-import type { AgentEvent, AgentStatus, Answer, OutgoingMessage, RequestKind, ToolCall, ToolResult, UserRequest } from '../core/agent/interface'
+import type { AgentEvent, AgentStatus, Answer, OutgoingMessage, RequestKind, TokenUsage, ToolCall, ToolResult, UserRequest } from '../core/agent/interface'
 import { isAppTool } from '../core/control-protocol'
 import { addSpent } from '../core/ui-protocol'
 import type { Spent, Update } from '../preload/api'
@@ -13,13 +13,22 @@ export type Item =
   | { kind: 'request'; key: string; request: UserRequest; open: boolean; answer?: Answer }
   | { kind: 'notice'; key: string; text: string; error: boolean }
   /** What a finished turn spent (T61); `wall` is the turn's own time, tool runs and waits included. */
-  | { kind: 'stats'; key: string; spent: Spent; wall?: number }
+  | { kind: 'stats'; key: string; spent: Spent; wall?: number; calls?: ModelCall[] }
+
+/** One model call of a turn (T61): its tokens and time, and what the model did in it. */
+export interface ModelCall {
+  usage: TokenUsage
+  ms: number
+  model?: string
+  /** The tools it called and the text it wrote, in a few words each. */
+  did: string[]
+}
 
 export interface Transcript {
   items: Item[]
   status: AgentStatus
-  /** The running turn's model calls so far, and when it started. */
-  turn?: Spent & { startedAt?: number }
+  /** The running turn's model calls so far, each one's details, what the current call has done, and when the turn started. */
+  turn?: Spent & { startedAt?: number; log?: ModelCall[]; did?: string[]; wrote?: number }
 }
 
 export const emptyTranscript: Transcript = { items: [], status: 'idle' }
@@ -31,14 +40,24 @@ export function reduce(state: Transcript, update: Update | { error: string } | {
   if ('notice' in update) return { ...state, items: [...state.items, notice(state.items, update.notice, false)] }
   const { event, at, answer, status } = update.entry
   const items = apply(state.items, event, answer)
+  const { turn } = state
   if (event.type === 'turnStarted') return { items, status, turn: { ...addSpent(), startedAt: at } }
-  if (event.type === 'usage') return { items, status, turn: { ...state.turn, ...addSpent(state.turn, { ...event.usage, calls: 1, ms: event.ms }) } }
-  if (event.type !== 'turnFinished') return { items, status, turn: state.turn }
+  if (event.type === 'toolCallStarted') return { items, status, turn: turn && { ...turn, did: [...(turn.did ?? []), clip(`${event.call.name.replace(/^mcp__husshuss__/, '')} ${event.call.summary}`.trim())] } }
+  if (event.type === 'textDelta') return { items, status, turn: turn && { ...turn, wrote: (turn.wrote ?? 0) + event.text.length } }
+  if (event.type === 'usage') {
+    const did = [...(turn?.wrote ? [`wrote ${turn.wrote} characters`] : []), ...(turn?.did ?? [])]
+    const call: ModelCall = { usage: event.usage, ms: event.ms, ...(event.model ? { model: event.model } : {}), did }
+    return { items, status, turn: { ...turn, ...addSpent(turn, { ...event.usage, calls: 1, ms: event.ms }), log: [...(turn?.log ?? []), call], did: [], wrote: 0 } }
+  }
+  if (event.type !== 'turnFinished') return { items, status, turn }
   // Without per-call usage (Codex untested, chats from before T61), the turn's own total.
-  const spent = state.turn?.calls ? addSpent(state.turn) : event.usage && { ...event.usage, calls: 0, ms: 0 }
-  const wall = at !== undefined && state.turn?.startedAt !== undefined ? at - state.turn.startedAt : undefined
-  return { items: spent ? [...items, { kind: 'stats', key: `s${items.length}`, spent, ...(wall !== undefined ? { wall } : {}) }] : items, status }
+  const spent = turn?.calls ? addSpent(turn) : event.usage && { ...event.usage, calls: 0, ms: 0 }
+  const wall = at !== undefined && turn?.startedAt !== undefined ? at - turn.startedAt : undefined
+  const stats: Item | undefined = spent && { kind: 'stats', key: `s${items.length}`, spent, ...(wall !== undefined ? { wall } : {}), ...(turn?.log?.length ? { calls: turn.log } : {}) }
+  return { items: stats ? [...items, stats] : items, status }
 }
+
+const clip = (text: string, max = 100) => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
 
 /** A token count as 830, 12.4k or 1.2M. */
 export function tokens(n: number): string {

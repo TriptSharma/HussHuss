@@ -7,7 +7,7 @@ import type { AgentInfo } from '../preload/api'
 import { badge } from './columns'
 import { diffLineKind, diffLines, diffStats } from './diff'
 import { toolPhrase } from './tool-phrase'
-import { type Item, answerSummary, requestTitle, spentLine } from './transcript'
+import { type Item, type ModelCall, answerSummary, duration, requestTitle, spentLine, tokens } from './transcript'
 
 /** Starts a chat forked at agent message `message` (or empty, without one) and sends it `text`, if given. */
 export type Fork = (message?: string, text?: string) => void
@@ -17,7 +17,7 @@ export type Fork = (message?: string, text?: string) => void
  * `fork` (stable) offers "Fork from here" on an agent message, and "Edit and fork" on one of yours: forked
  * at `forkAt`, the agent message before it, or empty when there's none. `forkBlocked` says why it's off.
  */
-export const ChatItem = memo(function ChatItem({ item, fork, forkAt, forkBlocked, names, parent }: { item: Item; fork?: Fork; forkAt?: string; forkBlocked?: string; names?: Names; parent?: string }) {
+export const ChatItem = memo(function ChatItem({ item, fork, forkAt, forkBlocked, names, parent, showCalls }: { item: Item; fork?: Fork; forkAt?: string; forkBlocked?: string; names?: Names; parent?: string; showCalls?: boolean }) {
   switch (item.kind) {
     case 'user':
       if (item.message.author === 'system') return <EventLine text={item.message.text} />
@@ -45,6 +45,14 @@ export const ChatItem = memo(function ChatItem({ item, fork, forkAt, forkBlocked
       return <p className={item.error ? 'notice error' : 'notice'}>{item.text}</p>
     case 'stats': {
       const { line, detail } = spentLine(item.spent, item.wall)
+      // Behind the "Show Model Calls" flag: the line opens a table of the turn's model calls.
+      if (showCalls && item.calls?.length)
+        return (
+          <details className="turn-stats">
+            <summary title={detail}>{line}</summary>
+            <ModelCalls calls={item.calls} />
+          </details>
+        )
       return (
         <p className="turn-stats" title={detail}>
           {line}
@@ -275,4 +283,46 @@ export function prettyJSON(json: string): string {
   } catch {
     return json
   }
+}
+
+/** A turn's model calls: each re-sends the whole conversation, so its input is what came before plus what's new since the call before. */
+function ModelCalls({ calls }: { calls: ModelCall[] }) {
+  const models = [...new Set(calls.flatMap((c) => (c.model ? [c.model] : [])))]
+  return (
+    <>
+      {models.length === 1 && <p className="muted model-calls-note">Model: {models[0]}</p>}
+      <table className="model-calls">
+        <thead>
+          <tr>
+            <th>Call</th>
+            <th>Input</th>
+            <th>Cached</th>
+            <th>Grew</th>
+            <th>Output</th>
+            <th>Time</th>
+            <th>What it did</th>
+          </tr>
+        </thead>
+        <tbody>
+          {calls.map((call, i) => (
+            <tr key={i}>
+              <td>
+                {i + 1}
+                {models.length > 1 && call.model && <span className="muted"> {call.model}</span>}
+              </td>
+              <td title={call.usage.input.toLocaleString()}>{tokens(call.usage.input)}</td>
+              <td title={call.usage.cachedInput.toLocaleString()}>{tokens(call.usage.cachedInput)}</td>
+              <td>{i === 0 ? 'start' : `+${tokens(call.usage.input - calls[i - 1]!.usage.input)}`}</td>
+              <td>{tokens(call.usage.output)}</td>
+              <td>{duration(call.ms)}</td>
+              <td className="did">{call.did.join(' · ') || '—'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="muted model-calls-note">
+        Each call re-sends the whole conversation. The first call&apos;s input is mostly the CLI&apos;s own instructions and tool definitions, plus the agent&apos;s role and the message it got. Grew is what the conversation added since the call before: tool results, and what the model wrote. Cached input costs about a tenth of new input.
+      </p>
+    </>
+  )
 }

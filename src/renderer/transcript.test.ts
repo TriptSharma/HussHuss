@@ -111,12 +111,29 @@ describe('transcript', () => {
     const done: AgentEvent = { type: 'turnFinished', outcome: { type: 'completed' } }
     const t = [at({ type: 'turnStarted' }, 1000), at(call(12000, 300), 3000), at(call(14000, 900), 9000), at(done, 73000)].reduce((s, entry) => reduce(s, { entry }), emptyTranscript)
     const stats = t.items.at(-1)
-    expect(stats).toEqual({ kind: 'stats', key: 's0', spent: { input: 26000, cachedInput: 13000, output: 1200, calls: 2, ms: 4000 }, wall: 72000 })
+    expect(stats).toMatchObject({ kind: 'stats', key: 's0', spent: { input: 26000, cachedInput: 13000, output: 1200, calls: 2, ms: 4000 }, wall: 72000 })
     expect(spentLine((stats as Extract<Item, { kind: 'stats' }>).spent, 72000).line).toBe('26.0k tokens in · 1.2k out · 2 calls · 1m 12s')
     // A turn with only the CLI's total (Codex, chats from before T61) still gets a line; one with neither gets none.
     expect(play([{ type: 'turnStarted' }, { ...done, usage: { input: 900, cachedInput: 0, output: 30 } }]).items.at(-1)).toMatchObject({ kind: 'stats', spent: { input: 900, calls: 0 } })
     expect(play([{ type: 'turnStarted' }, done]).items).toEqual([])
     expect([tokens(830), tokens(12_400), tokens(1_200_000), duration(12_000), duration(65_000)]).toEqual(['830', '12.4k', '1.2M', '12s', '1m 05s'])
+  })
+
+  it('keeps each model call of a turn with what the model did in it (T61)', () => {
+    const t = play([
+      { type: 'turnStarted' },
+      { type: 'toolCallStarted', call: { id: 'c1', name: 'Bash', summary: 'ls', inputJSON: '{}' } },
+      { type: 'usage', usage: { input: 15763, cachedInput: 11497, output: 97 }, ms: 2061, model: 'claude-x' },
+      { type: 'toolCallFinished', id: 'c1', result: { output: 'calc.py', isError: false } },
+      { type: 'textDelta', id: 'm1', text: 'Done.' },
+      { type: 'toolCallStarted', call: { id: 'c2', name: 'mcp__husshuss__spawn_agent', summary: 'helper', inputJSON: '{}' } },
+      { type: 'usage', usage: { input: 16179, cachedInput: 15761, output: 494 }, ms: 4372 },
+      { type: 'turnFinished', outcome: { type: 'completed' } },
+    ])
+    expect((t.items.at(-1) as Extract<Item, { kind: 'stats' }>).calls).toEqual([
+      { usage: { input: 15763, cachedInput: 11497, output: 97 }, ms: 2061, model: 'claude-x', did: ['Bash ls'] },
+      { usage: { input: 16179, cachedInput: 15761, output: 494 }, ms: 4372, did: ['wrote 5 characters', 'spawn_agent helper'] },
+    ])
   })
 
   it('takes the status from each entry and rebuilds from a backlog', () => {
