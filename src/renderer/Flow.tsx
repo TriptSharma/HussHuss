@@ -120,8 +120,8 @@ export function Flow({ root, agents, log, kindLabel, back, messages, tasks, open
               <li key={i} className={`flow-row flow-${tone(m)}`}>
                 <span className="muted time">{clock(m.at)}</span>
                 <span className="flow-label" style={{ left: `${Math.min(a, b)}%`, width: `${Math.abs(a - b)}%` }} title={`${from} → ${to}: ${text}${m.spent ? `\n${to} then spent ${spentLine(m.spent).line}` : ''}`}>
-                  {text}
-                  {m.spent && <span className="flow-spent"> · {tokens(m.spent.input)} in · {tokens(m.spent.output)} out</span>}
+                  <span className="flow-text">{text}</span>
+                  {m.spent && <span className="flow-spent">· {tokens(m.spent.input)} in · {tokens(m.spent.output)} out</span>}
                 </span>
                 <span className={`flow-arrow ${b > a ? 'right' : 'left'}`} style={{ left: `${Math.min(a, b)}%`, width: `${Math.abs(a - b)}%` }} aria-label={`${from} to ${to}`} />
               </li>

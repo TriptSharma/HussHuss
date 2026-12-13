@@ -337,7 +337,8 @@ button.chip:disabled { opacity: 1; }
 .flow-rows { position: relative; margin: 0; padding: 4px 0 12px; list-style: none; }
 .flow-row { position: relative; height: 46px; }
 .flow-row .time { position: absolute; left: calc(-1 * var(--gutter)); bottom: 2px; font-size: 11px; }
-.flow-label { position: absolute; top: 6px; padding: 0 8px; box-sizing: border-box; text-align: center; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.flow-label { position: absolute; top: 6px; padding: 0 8px; box-sizing: border-box; display: flex; justify-content: center; gap: 4px; font-size: 12px; white-space: nowrap; }
+.flow-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .flow-arrow { position: absolute; bottom: 8px; border-top: 2px solid var(--c); }
 .flow-held .flow-arrow { border-top-style: dashed; }
 .flow-arrow::after { content: ''; position: absolute; top: -6px; border: 5px solid transparent; }
@@ -364,7 +365,7 @@ button.chip:disabled { opacity: 1; }
 .count { min-width: 18px; padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, currentColor 12%, transparent); font-size: 11px; font-weight: 600; text-align: center; box-sizing: border-box; }
 .count.needs { background: color-mix(in srgb, var(--waiting) 16%, transparent); color: var(--waiting); }
 .team-message .spent-line { margin: 2px 0 0; font-size: 11px; font-variant-numeric: tabular-nums; }
-.flow-spent { opacity: 0.6; font-variant-numeric: tabular-nums; }
+.flow-spent { flex-shrink: 0; opacity: 0.6; font-variant-numeric: tabular-nums; }
 details.turn-stats summary { cursor: pointer; }
 details.turn-stats[open] { opacity: 0.9; }
 .model-calls { margin-top: 6px; border-collapse: collapse; font-size: 11px; font-variant-numeric: tabular-nums; }
