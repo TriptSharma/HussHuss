@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { TMUX_SOCKET } from '../identity'
-import { bundledTerminfo } from '../tools/bundled'
+import { bundledTerminfoDirs } from '../tools/bundled'
 import { currentTools, locateTool, missingToolError, toolSearchPath } from '../tools/current'
 
 /** tmux as tool discovery found it (src/core/tools): your path for it, the bundled one, or the one on your PATH. */
@@ -9,17 +9,15 @@ export function locateTmux(): string | undefined {
 }
 
 /**
- * The terminfo folder to put first in TERMINFO_DIRS: the one shipped beside the bundled tmux (I3), when
- * that's the tmux in use, so `tmux-256color` is there even on a macOS without it. Looked up once per path.
+ * TERMINFO_DIRS with the terminfo shipped beside the bundled tmux (I3), when that's the tmux in use, so
+ * `tmux-256color` is there even on a macOS without it. Looked up once per path.
  */
 const terminfoFor = new Map<string, string | undefined>()
-function bundledTerminfoDirs(): string | undefined {
+function terminfoDirs(): string | undefined {
   const tmux = currentTools()?.tools.tmux
   if (tmux?.source !== 'bundled' || !tmux.path) return undefined
-  if (!terminfoFor.has(tmux.path)) terminfoFor.set(tmux.path, bundledTerminfo(tmux.path))
-  const folder = terminfoFor.get(tmux.path)
-  // The empty entry after it stands for the system's own folder, still searched for every other terminal.
-  return folder && `${folder}:`
+  if (!terminfoFor.has(tmux.path)) terminfoFor.set(tmux.path, bundledTerminfoDirs(tmux.path))
+  return terminfoFor.get(tmux.path)
 }
 
 /**
@@ -37,7 +35,7 @@ export function cleanEnvironment(env: NodeJS.ProcessEnv = process.env): Record<s
     const value = env[key]
     if (value) clean[key] = value
   }
-  const terminfo = bundledTerminfoDirs()
+  const terminfo = terminfoDirs()
   if (terminfo) clean.TERMINFO_DIRS = terminfo
   return clean
 }

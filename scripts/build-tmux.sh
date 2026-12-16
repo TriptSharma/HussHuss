@@ -5,19 +5,24 @@
 # scripts/tmux-sources.sh (the pinned sources) changes.
 #
 # Usage: scripts/build-tmux.sh [--force]
-# Output (git-ignored): vendor/tmux/dist/{bin/tmux,terminfo/,licenses/}, copied to Contents/Resources/.
+# Output (git-ignored): vendor/tmux/dist/{bin/tmux,terminfo/,terminfo-extended/,licenses/}, copied to Contents/Resources/.
 #
 # Needs only the Xcode command-line tools (clang, make, yacc) and curl: no Homebrew, no pkg-config.
 # Runs as is on a GitHub Actions `macos-14` (arm64) runner:
 #   - run: scripts/build-tmux.sh
 # To cache it there: actions/cache with path vendor/tmux, key tmux-${{ hashFiles('scripts/build-tmux.sh', 'scripts/tmux-sources.sh') }}.
 #
-# Terminfo: ncurses reads ~/.terminfo, $TERMINFO, $TERMINFO_DIRS and then the system's /usr/share/terminfo.
-# The app ships $TERMINFO_ENTRIES (tmux-sources.sh) in Resources/terminfo and puts that folder first in
-# TERMINFO_DIRS for tmux and its panes (cleanEnvironment), so tmux-256color is there even on a macOS
-# without it. They're compiled with macOS's own /usr/bin/tic, in the classic format that both macOS's
-# ncurses (used by the shells and tools in the panes) and this ncurses 6.6 read: ncurses 6's own tic
-# would write the 32-bit format for pairs#0x10000, which older ncurses can't read.
+# Terminfo: the app ships its own terminal descriptions (tmux-sources.sh) and, with the bundled tmux, gives
+# the tmux server and its panes TERMINFO_DIRS=<Resources/terminfo>::<Resources/terminfo-extended>
+# (cleanEnvironment; the empty entry is the system's /usr/share/terminfo). ncurses can't be built to
+# search them itself: the app's location isn't known at build time.
+# - Resources/terminfo ($TERMINFO_ENTRIES, tmux-256color first) is compiled with macOS's own /usr/bin/tic,
+#   in the classic format. Both macOS's ncurses 6.0, used by the shells and tools in the panes, and this
+#   ncurses 6.6 read it. ncurses 6.6's tic would write the 256-colour entries in the extended-number
+#   format (pairs#0x10000), which macOS's ncurses silently skips.
+# - Resources/terminfo-extended ($TERMINFO_EXTENDED_ENTRIES) is compiled with this ncurses 6.6's own tic:
+#   xterm-256color with its extended capabilities is too big for the classic format. It comes after the
+#   system's folder, so it's used only where the system has no such entry.
 
 set -euo pipefail
 
@@ -105,10 +110,10 @@ step libevent make -j"$JOBS"
 step libevent make install
 
 echo "build-tmux: ncurses $NCURSES_VERSION"
-# Wide-character library only, no programs and no terminfo database: tmux reads the system's.
+# Wide-character library, and its tic and infocmp for the build (not shipped); no terminfo database.
 step ncurses ./configure --prefix="$PREFIX" CFLAGS="$FLAGS" \
   --enable-widec --without-shared --with-normal --without-debug --without-profile \
-  --without-cxx --without-cxx-binding --without-ada --without-manpages --without-progs \
+  --without-cxx --without-cxx-binding --without-ada --without-manpages \
   --without-tests --disable-db-install --without-pkg-config --enable-pc-files=no \
   --with-default-terminfo-dir=/usr/share/terminfo --with-terminfo-dirs=/usr/share/terminfo
 step ncurses make -j"$JOBS"
@@ -148,19 +153,33 @@ otool -l "$BIN" | grep -A3 LC_BUILD_VERSION | grep -q "minos $MACOSX_DEPLOYMENT_
   { echo "build-tmux: $BIN does not target macOS $MACOSX_DEPLOYMENT_TARGET" >&2; exit 1; }
 "$BIN" -V | grep -qx "tmux $TMUX_VERSION" || { echo "build-tmux: $BIN -V says '$("$BIN" -V)'" >&2; exit 1; }
 
-# The terminal descriptions, one tic call each (it stops at the first entry it can't write when given a list).
-TERMINFO_OUT="$WORK/terminfo"
-mkdir -p "$TERMINFO_OUT"
+# The terminal descriptions, one tic call each (macOS's tic stops at the first entry it can't write).
+DEFAULT_TERMINAL="$(awk '$1=="set" && $3=="default-terminal" {gsub(/"/, "", $4); print $4}' "$ROOT/config/tmux.conf")"
+[[ " $TERMINFO_ENTRIES " == *" $DEFAULT_TERMINAL "* ]] ||
+  { echo "build-tmux: config/tmux.conf's default-terminal '$DEFAULT_TERMINAL' isn't in TERMINFO_ENTRIES" >&2; exit 1; }
+NCURSES_TIC="$WORK/src/ncurses/progs/tic" NCURSES_INFOCMP="$WORK/src/ncurses/progs/infocmp"
+TERMINFO_OUT="$WORK/terminfo" TERMINFO_EXTENDED_OUT="$WORK/terminfo-extended"
+mkdir -p "$TERMINFO_OUT" "$TERMINFO_EXTENDED_OUT"
+# from <infocmp> <dirs> <entry>: the file infocmp read the entry from ("Reconstructed via infocmp from file: …").
+from() { TERMINFO_DIRS="$2" "$1" -x "$3" 2>/dev/null | sed -n 's/^#.*from file: //p' | sed 's|/\./|/|'; }
 for entry in $TERMINFO_ENTRIES; do
   step ncurses /usr/bin/tic -x -o "$TERMINFO_OUT" -e "$entry" misc/terminfo.src
-  # Readable by macOS's ncurses with only this folder to look in.
-  TERMINFO_DIRS="$TERMINFO_OUT" /usr/bin/infocmp "$entry" >/dev/null ||
-    { echo "build-tmux: macOS's ncurses can't read the compiled $entry" >&2; exit 1; }
+  # Both ncurses read it from this folder, not the system's (which they fall back to).
+  for infocmp in /usr/bin/infocmp "$NCURSES_INFOCMP"; do
+    [[ "$(from "$infocmp" "$TERMINFO_OUT" "$entry")" == "$TERMINFO_OUT/"* ]] ||
+      { echo "build-tmux: $infocmp doesn't read the bundled $entry" >&2; exit 1; }
+  done
+done
+for entry in $TERMINFO_EXTENDED_ENTRIES; do
+  step ncurses "$NCURSES_TIC" -x -o "$TERMINFO_EXTENDED_OUT" -e "$entry" misc/terminfo.src
+  [[ "$(from "$NCURSES_INFOCMP" "$TERMINFO_EXTENDED_OUT" "$entry")" == "$TERMINFO_EXTENDED_OUT/"* ]] ||
+    { echo "build-tmux: the bundled ncurses doesn't read the bundled $entry" >&2; exit 1; }
 done
 
 rm -rf "$DIST"
 mkdir -p "$DIST/bin" "$DIST/licenses"
 cp -R "$TERMINFO_OUT" "$DIST/terminfo"
+cp -R "$TERMINFO_EXTENDED_OUT" "$DIST/terminfo-extended"
 cp "$BIN" "$DIST/bin/tmux"
 strip -x "$DIST/bin/tmux"
 chmod 755 "$DIST/bin/tmux"
@@ -174,7 +193,8 @@ cp "$WORK/src/jemalloc/COPYING" "$DIST/licenses/jemalloc-COPYING"
 cat >"$DIST/licenses/README" <<EOF
 HussHuss ships a tmux binary (Contents/Resources/bin/tmux) built from these sources by
 scripts/build-tmux.sh, with the libraries linked statically, and terminal descriptions
-(Contents/Resources/terminfo: $TERMINFO_ENTRIES) compiled from ncurses's terminfo.src:
+(Contents/Resources/terminfo: $TERMINFO_ENTRIES; terminfo-extended: $TERMINFO_EXTENDED_ENTRIES)
+compiled from ncurses's terminfo.src:
 
   tmux $TMUX_VERSION          $TMUX_URL          (ISC)
   libevent $LIBEVENT_VERSION  $LIBEVENT_URL  (3-clause BSD)

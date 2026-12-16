@@ -22,8 +22,11 @@ JEMALLOC_URL="https://github.com/jemalloc/jemalloc/releases/download/$JEMALLOC_V
 JEMALLOC_SHA256=200776fac271093e7c2f21edd6d62657ecd2be578d9328633f2a86bfa6ef4f1d
 
 
-# Terminal descriptions shipped in Resources/terminfo, compiled from ncurses's misc/terminfo.src: the
-# TERM inside the panes (config/tmux.conf) and its relatives. Not xterm-256color: every macOS has it,
-# and with its extended capabilities it's too big for the classic format (build-tmux.sh), so ours would
-# be a cut-down copy shadowing the system's.
+# Terminal descriptions shipped with the app, compiled from ncurses's misc/terminfo.src (build-tmux.sh):
+# - Resources/terminfo, searched before the system's: the TERM inside the panes (config/tmux.conf's
+#   default-terminal) and its relatives, in the classic format every ncurses reads.
 TERMINFO_ENTRIES="tmux-256color tmux screen-256color"
+# - Resources/terminfo-extended, searched after the system's, so only where the system lacks them: entries
+#   that only fit ncurses 6's extended format, which macOS's own ncurses can't read. Every macOS has
+#   xterm-256color with these capabilities, so this is a fallback, not a replacement.
+TERMINFO_EXTENDED_ENTRIES="xterm-256color"

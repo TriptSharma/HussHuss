@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { tempDir } from '../../test/helpers'
 import { cleanEnvironment } from '../tmux/tmux'
-import { bundledTerminfo, bundledTool } from './bundled'
+import { bundledTerminfoDirs, bundledTool } from './bundled'
 import { setCurrentTools } from './current'
 import { type DiscoveryHost, platformFor } from './platform'
 import type { ToolReport, ToolStatus } from './types'
@@ -26,9 +26,11 @@ describe('bundledTool', () => {
     expect(bundledTool('tmux', '/App/Resources', exe, host(['/App/Resources/bin/tmux.exe']))).toBe('/App/Resources/bin/tmux.exe')
   })
 
-  it('finds the terminfo folder beside it, when it has entries', () => {
-    expect(bundledTerminfo('/App/Resources/bin/tmux', host([], { '/App/Resources/terminfo': ['74'] }))).toBe('/App/Resources/terminfo')
-    expect(bundledTerminfo('/App/Resources/bin/tmux', host([]))).toBeUndefined()
+  it('puts the terminfo beside it before the system’s, and the extended one after, when they have entries', () => {
+    const tmux = '/App/Resources/bin/tmux'
+    expect(bundledTerminfoDirs(tmux, host([], { '/App/Resources/terminfo': ['74'], '/App/Resources/terminfo-extended': ['78'] }))).toBe('/App/Resources/terminfo::/App/Resources/terminfo-extended')
+    expect(bundledTerminfoDirs(tmux, host([], { '/App/Resources/terminfo': ['74'] }))).toBe('/App/Resources/terminfo:')
+    expect(bundledTerminfoDirs(tmux, host([]))).toBeUndefined()
   })
 })
 
@@ -52,9 +54,10 @@ describe('cleanEnvironment and the bundled terminfo', () => {
       writeFileSync(tmux, '')
       chmodSync(tmux, 0o755)
       mkdirSync(join(dir.path, 'terminfo', '74'), { recursive: true })
+      mkdirSync(join(dir.path, 'terminfo-extended', '78'), { recursive: true })
 
       setCurrentTools(report({ path: tmux, source: 'bundled' }))
-      expect(cleanEnvironment({}).TERMINFO_DIRS).toBe(`${join(dir.path, 'terminfo')}:`)
+      expect(cleanEnvironment({}).TERMINFO_DIRS).toBe(`${join(dir.path, 'terminfo')}::${join(dir.path, 'terminfo-extended')}`)
       setCurrentTools(report({ path: '/opt/homebrew/bin/tmux', source: 'known' }))
       expect(cleanEnvironment({}).TERMINFO_DIRS).toBeUndefined()
     } finally {
