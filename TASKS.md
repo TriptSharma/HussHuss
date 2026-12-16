@@ -139,6 +139,32 @@ These spikes are throwaway scripts, not app code.
 - [x] **T64** Faster teams: no limit on how deep sub-agents go or how many work at once; a sub-agent may split a big task among sub-agents of its own; a parent plans split work as a graph (`blocked_by`), and a blocked task's sub-agent is held until what it needs is merged; the session panel shows the plan's steps; a parent's messages and sub-agents' results reach a busy Claude Code agent mid-turn, ending its wait (`reports/T64-teams.md`).
 - [x] **T42** Run every acceptance check in improved-prompt.md and fix what fails. **⏸ Stop and show me the results.** _Needs: T01–T41, T45, T46, T48, T52, T53_ _Done 2026-12-08: all 11 checks pass on Claude Code and Codex. Fixed along the way: the flaky T33 daemon test, error notices. Report: `reports/T42.md`. Commit 8867a1a._
 
+## Install and distribution
+
+Unsigned (no Apple Developer ID), through GitHub Releases, Apple Silicon only for now, with tmux inside the app. Linux and Windows come later; [docs/PLATFORMS.md](docs/PLATFORMS.md) lists what to keep platform-neutral now (its §6).
+
+- [ ] **I1** Find tools reliably: tmux, git, Claude Code and Codex. Use the PATH from your login shell, run interactive as well (`$SHELL -l -i -c`, with markers around the output), because nvm and similar tools set PATH in `~/.zshrc`, which a non-interactive login shell skips. Then try the known install folders: nvm, Volta, fnm, `~/.local/bin` and npm's global prefix. Settings take a manual path for each tool. One module replaces `SEARCH_PATH` and the per-CLI `locate*` functions, with platform tables (PLATFORMS.md §6). _In progress._
+- [ ] **I2** First-run setup screen: a checklist for tmux, Claude Code, Codex, git and sign-in, each with Install, Sign in, a copyable command and Check again. At least one CLI is required. The checks come from an agentd `doctor` request, which setup.sh also uses. On macOS it also catches:
+  - a `/usr/bin/git` with no Command Line Tools, which pops up Apple's installer;
+  - an app running outside Applications (App Translocation), which it offers to move with `app.moveToApplicationsFolder()` before starting agentd (PLATFORMS.md §3.1).
+  - _Needs: I1, I3_
+- [ ] **I3** Ship a pinned static tmux (arm64) inside the app, ad-hoc signed, with the terminfo it needs (`tmux-256color`). The attach command uses the bundled tmux. Decide `-L` vs `-S <path>` for the socket before release (PLATFORMS.md §2.4). _In progress._
+- [ ] **I4** Release an unsigned arm64 DMG and zip on GitHub Releases, plus `install.sh` (`curl -fsSL … | bash`). curl doesn't add the quarantine attribute, so Gatekeeper never asks. The script checks the SHA-256, unpacks with `ditto` and installs to `/Applications` or `~/Applications`. A GitHub Actions release workflow on macos-14 builds them, written as a one-entry matrix, and publishes `SHA256SUMS`. No Homebrew cask until there's a Developer ID (PLATFORMS.md §3.3). _Needs: I3_
+- [ ] **I5** In-app updater for unsigned builds (Squirrel.Mac needs a signed app):
+  - check GitHub Releases, download with Node's `fetch` (not Chromium's downloader, which may quarantine), and verify the SHA-256, ideally plus an ed25519 signature;
+  - replace the app, keeping the old bundle until no runner uses it;
+  - replace agentd only while no agents run. Today the window replaces an agentd from another build at once and relies on T20's reattach, so add a runner-protocol version: only a matching agentd is swapped while agents run.
+  - _Needs: I4_
+- [ ] **I7** User README: what HussHuss is, install, first run, Gatekeeper steps (Open Anyway in System Settings › Privacy & Security, or `xattr -dr com.apple.quarantine`, for the DMG), and troubleshooting. Split setup.sh into a user check (uses the `doctor` request) and a developer check. _Needs: I2, I4_
+- [ ] **I8** Fresh-machine test on a clean macOS user account (no Homebrew, no CLIs, no Command Line Tools), and again with Codex installed through nvm. Measure the time to the first chat. Also check:
+  - `xattr -l` on the app installed by `install.sh` and on one updated by I5 (no quarantine);
+  - the DMG's Gatekeeper path;
+  - that the bundled tmux finds its terminfo.
+  - _Needs: I5, I7_
+- [x] **P1** Platform plan for Linux and Windows: [docs/PLATFORMS.md](docs/PLATFORMS.md). Lists every macOS-specific assumption in the code. Covers Linux packaging, static tmux and a systemd user service, Windows options with a recommendation (WSL2 first, a ConPTY session host later), and unsigned macOS distribution. Says what I1–I5 should make platform-neutral now. _Done 2026-12-15. Report: `reports/P1.md`._
+- [ ] **L1** Linux port. Placeholder: see [docs/PLATFORMS.md](docs/PLATFORMS.md) §4. _Needs: I8_
+- [ ] **W1** Windows port. Placeholder: see [docs/PLATFORMS.md](docs/PLATFORMS.md) §5 (WSL2 first, native later). _Needs: I8_
+
 ## Experimental
 
 - [ ] **T43** Proof of completion in reports, behind a per-project setting. When it's on, a missing or failing proof blocks the merge. _Needs: T26_
