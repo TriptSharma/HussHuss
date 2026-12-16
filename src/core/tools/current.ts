@@ -48,5 +48,5 @@ export function toolCommand(tool: ToolName): string {
 
 /** A clear error for a tool that isn't there: it names the tool and where HussHuss looked. */
 export function missingToolError(tool: ToolName): Error {
-  return new Error(current?.tools[tool].error ?? `${tool} isn't installed, or HussHuss can't find it. Looked in ${toolSearchPath().split(':').join(', ')}.`)
+  return new Error(current?.tools[tool].error ?? `${tool} isn't installed, or HussHuss can't find it. Looked in ${toolSearchPath().split(platformFor().pathDelimiter).join(', ')}.`)
 }
