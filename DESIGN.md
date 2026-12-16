@@ -109,7 +109,8 @@ Example of an attached pane:
 - **One session, `agents`,** with a placeholder `home` window, so the session survives when the last agent window closes. One window per agent.
 - **Windows are tracked by tmux window id** (`@3`, stored as `agent.tmux_window`). Each window also carries its agent's id in the `@agent` window option, so agentd can match windows to agents after a restart.
 - **Commands run with `exec`** and every argument single-quoted. The pane's process is then the runner itself, and with `remain-on-exit` a dead pane keeps its exit status.
-- **Clean environment:** every tmux call runs with HOME, USER, LOGNAME, a fixed PATH, LANG, SHELL and TERM only, so the server and its agents inherit nothing from the app. Per-agent variables such as `AGENT_TOKEN` go in with `new-window -e`. The packaged app runs its own tmux, `Contents/Resources/bin/tmux` (I3), passed to agentd as `--tmux`; `npm run dev` finds the system's tmux on the fixed PATH, because an app started from Finder has no Homebrew in its PATH.
+- **Clean environment:** every tmux call runs with HOME, USER, LOGNAME, the discovered PATH, LANG, SHELL and TERM only, so the server and its agents inherit nothing else from the app. Per-agent variables such as `AGENT_TOKEN` go in with `new-window -e`. A packaged app uses its bundled tmux (`Contents/Resources/bin/tmux`), passed to agentd as `--bundled-tmux`.
+- **Finding tools (I1):** `src/core/tools` checks saved overrides, bundled tmux, the login shell's PATH, known install folders, then system paths. The UI's `tools`, `rescanTools` and `setToolOverride` requests show and change the results.
 - **Control mode** attaches with `-f no-output,ignore-size`, so only lifecycle notifications arrive: window added, closed and renamed, and server exit. tmux has no pane-died notification, so the client subscribes to `#{pane_dead} #{pane_dead_status}` with `refresh-client -B`, which reports each death with its exit status.
 - **Input** goes through a uniquely named paste buffer with `paste-buffer -p` (bracketed when the program asks for it), then `send-keys Enter`.
 - **Config file:** the packaged app ships `tmux.conf` in `Contents/Resources`; in development it's `config/tmux.conf`.
@@ -197,8 +198,8 @@ Changes from the v1 sketch, settled while building T10:
 
 ### 4.2 Launch rules (from the spikes)
 
-- **Clean environment.** Start every agent with an explicit environment: HOME, USER, a fixed PATH, LANG and TERM, plus `AGENT_TOKEN`. Never pass on the helper's or app's own variables.
-- **No stray MCP servers.** Use `--strict-mcp-config` for Claude Code. For Codex, agents run with the app's own `CODEX_HOME`, which holds none of your servers (§9 Q7), and start with `--disable apps --disable plugins` (built-in apps and plugins bring servers of their own). Whether to keep the user's own servers is open (§9).
+- **Clean environment.** Start every agent with HOME, USER, the PATH tool discovery builds, LANG and TERM, plus `AGENT_TOKEN`. Never pass on the helper's or app's other variables.
+- **No stray MCP servers.** Use `--strict-mcp-config` for Claude Code. Codex agents run with the app's own `CODEX_HOME` (§9 Q7), start with `--disable apps --disable plugins`, and have configured MCP servers turned off. This keeps the app's agents isolated from the user's CLI setup.
 - **Quote everything.** Every path passed to tmux is shell-quoted, because the app's folders live under "Application Support".
 - **Raw keyboard.** The runner reads pane input in raw mode with bracketed paste (`ESC[?2004h`), because terminal line mode drops anything past 1024 bytes. Keep OPOST on so output newlines still work, decode UTF-8 incrementally, buffer escape sequences split across reads, and restore the terminal on exit and on SIGTERM/SIGHUP. The runner reports `runner_started` when it's ready for input.
 - **MCP shim.** Answer unknown methods such as `server/discover` with "method not found", so clients fall back to `initialize`.

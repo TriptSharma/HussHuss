@@ -1,4 +1,7 @@
 import type { AgentEvent, AgentKind, AgentStatus, Answer, Capability, RequestID, RequestKind, TokenUsage, UserRequest } from './agent/interface'
+import type { ToolName } from './tools/types'
+
+export type { ToolName, ToolReport, ToolSource, ToolStatus } from './tools/types'
 
 // The UI protocol between the app window and agentd (DESIGN.md §3.1): one JSON object per line over
 // a Unix socket. The window sends requests; agentd replies to each and pushes agent changes.
@@ -203,6 +206,15 @@ export type UiCall =
   | { type: 'terminalInput'; agent: string; data: string }
   | { type: 'resizeTerminal'; agent: string; cols: number; rows: number }
   | { type: 'closeTerminal'; agent: string }
+  /** Where agentd found tmux, Claude Code, Codex and git (I1). Resolves with the last scan's `ToolReport`. */
+  | { type: 'tools' }
+  /** Looks for the tools again, reading your login shell's PATH afresh. Resolves with the new `ToolReport`. */
+  | { type: 'rescanTools' }
+  /**
+   * Uses `path` for the tool ahead of anything found, or with null goes back to finding it, then scans again. Resolves with
+   * the new `ToolReport`. A path that isn't an executable file is refused. A new tmux path takes effect when agentd restarts.
+   */
+  | { type: 'setToolOverride'; tool: ToolName; path: string | null }
   /** Exits agentd. Its agents keep running in tmux, and the next agentd reattaches them. */
   | { type: 'quit' }
 

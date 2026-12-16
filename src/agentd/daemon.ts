@@ -27,6 +27,7 @@ import { shellQuote } from '../core/tmux/tmux'
 import { type AgentInfo, type DiscardInfo, type Entry, type ProjectSettings, SPAWN_REASONS, type Spent, type SpawnReason, TASK_SIZES, type TaskInfo, type TaskSize, type TaskStatus, type UiPush, type UiRequest, addSpent } from '../core/ui-protocol'
 import { type MergeStatus, type NewAgent, type PendingMerge, type Report, type SessionBranchRow, type Snapshot, type Store, type StoredAgent, TASK_STATUSES, type Task, type WorktreeRow } from './store'
 import { teamLog } from './team'
+import type { ToolsHost } from './tools'
 import { type Worktree, type WorktreeManager, git, mainCheckout, runSetup, snapshot } from './worktrees'
 import { jsonLine } from '../core/json-line'
 
@@ -309,6 +310,8 @@ export interface AgentdOptions {
   hub?: RunnerHub
   /** Gives each session its own branch; without it, main agents run in the project folder. */
   worktrees?: WorktreeManager
+  /** Where tmux and the CLIs were found, and the paths you set for them (I1). */
+  tools?: ToolsHost
 }
 
 /** agentd's core: owns the agents and serves the UI protocol (DESIGN.md §3.1). */
@@ -325,13 +328,14 @@ export class Agentd {
   /** spawn_agent calls waiting for merges before they start, by the agent id they will have (T55). Kept in memory only. */
   private readonly held = new Map<string, Held>()
 
-  private readonly adapters: AgentdOptions['adapters']
+  private adapters: AgentdOptions['adapters']
   private readonly stamp: string
   private readonly onQuit: () => void
   private readonly store: Store
-  private readonly tmux?: TmuxServer
+  private tmux?: TmuxServer
   private readonly hub?: RunnerHub
   private readonly worktrees?: WorktreeManager
+  private readonly tools?: ToolsHost
 
   constructor(options: AgentdOptions) {
     this.adapters = options.adapters
@@ -341,6 +345,16 @@ export class Agentd {
     this.tmux = options.tmux
     this.hub = options.hub
     this.worktrees = options.worktrees
+    this.tools = options.tools
+  }
+
+  /**
+   * After a tool scan: the adapters for the CLIs found now, for new chats, resumes and forks; running agents keep theirs.
+   * A tmux found only now is used from now on. One that replaces a tmux in use waits for agentd to restart, since its agents live on the old one's server.
+   */
+  useTools(adapters: AgentdOptions['adapters'], tmux?: TmuxServer): void {
+    this.adapters = { ...this.adapters, ...adapters }
+    if (!this.tmux && tmux) this.tmux = tmux
   }
 
   /**
@@ -1158,6 +1172,12 @@ export class Agentd {
         connection.terminals.delete(request.agent)
         return view?.close()
       }
+      case 'tools':
+        return this.toolsHost().report()
+      case 'rescanTools':
+        return this.toolsHost().rescan()
+      case 'setToolOverride':
+        return this.toolsHost().setOverride(request.tool, request.path === null || request.path === undefined || request.path === '' ? null : String(request.path))
       case 'quit':
         // The agents keep running in tmux; the next agentd reattaches them.
         setImmediate(this.onQuit)
@@ -1688,6 +1708,11 @@ export class Agentd {
     const busy = agent.info.status !== 'idle'
     if (agent.restoring || (busy && !steers(agent))) return void (agent.unread.set(key, text), this.saveUnread(agent))
     agent.session.send({ text, author: 'system', ...(busy && { steer: newsNote(text) }) }).catch(() => undefined) // it ended meanwhile
+  }
+
+  private toolsHost(): ToolsHost {
+    if (!this.tools) throw new AgentError('notSupported', "this agentd doesn't look for tools")
+    return this.tools
   }
 
   /** The kinds it can run: an adapter is missing when its CLI isn't installed. */

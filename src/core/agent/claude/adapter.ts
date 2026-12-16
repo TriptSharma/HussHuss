@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { accessSync, constants, existsSync, readdirSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { CONTROL_SOCKET_ENV, MCP_SERVER } from '../../control-protocol'
-import { SEARCH_PATH } from '../../tmux/tmux'
+import { locateTool, missingToolError } from '../../tools/current'
 import {
   type AgentAdapter,
   type AgentSession,
@@ -42,16 +42,9 @@ const ISOLATION = JSON.stringify({ autoMemoryEnabled: false, claudeMdExcludes: [
 /** Removes the write tools entirely (spike T04); asking the user writes nothing. */
 const READ_ONLY_TOOLS = 'Read,Grep,Glob,AskUserQuestion'
 
+/** claude as tool discovery found it (src/core/tools), including ~/.local/bin, ~/.claude/local and npm installs. */
 export function locateClaude(): string | undefined {
-  for (const dir of [...SEARCH_PATH, join(homedir(), '.local/bin'), join(homedir(), '.claude/local')]) {
-    try {
-      accessSync(join(dir, 'claude'), constants.X_OK)
-      return join(dir, 'claude')
-    } catch {
-      // not here
-    }
-  }
-  return undefined
+  return locateTool('claude')
 }
 
 export interface ClaudeCodeOptions extends RunnerOptions {
@@ -77,7 +70,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
   constructor(private readonly options: ClaudeCodeOptions) {
     const claude = options.claude ?? locateClaude()
-    if (!claude) throw new Error('Claude Code is not installed')
+    if (!claude) throw missingToolError('claude')
     this.claude = claude
   }
 
