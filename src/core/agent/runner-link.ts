@@ -3,6 +3,7 @@ import { type Server, type Socket, connect, createServer } from 'node:net'
 import { type Interface, createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { AsyncQueue } from '../async-queue'
+import { toolSearchPath } from '../tools/current'
 import type { TmuxServer } from '../tmux/server'
 import {
   type AgentEvent,
@@ -167,7 +168,8 @@ export async function startRunner(
       name: config.name,
       directory: config.workingDirectory,
       command: [process.execPath, options.script, '--hub', hub.path, '--agent', config.agentID, '--protocol', ref.kind, ...(start ? ['--start', JSON.stringify(start)] : []), '--', ...cli],
-      environment: { ELECTRON_RUN_AS_NODE: '1', ...environment },
+      // PATH per window: the tmux server keeps the environment it started with, from before a re-scan.
+      environment: { ELECTRON_RUN_AS_NODE: '1', PATH: toolSearchPath(), ...environment },
     })
     const link = await Promise.race([linked, sleep(15_000).then(() => Promise.reject(new Error('the runner did not connect')))])
     // With a handshake, the runner reports the id even when it is known (resume): it is ready only then.

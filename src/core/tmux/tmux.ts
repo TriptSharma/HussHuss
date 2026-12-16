@@ -1,28 +1,16 @@
 import { spawn } from 'node:child_process'
-import { accessSync, constants } from 'node:fs'
-import { join } from 'node:path'
 import { TMUX_SOCKET } from '../identity'
+import { locateTool, missingToolError, toolSearchPath } from '../tools/current'
 
-/** Fixed search path: an app started from Finder has no Homebrew directories in its PATH. */
-export const SEARCH_PATH = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin']
-
+/** tmux as tool discovery found it (src/core/tools): your path for it, the bundled one, or the one on your PATH. */
 export function locateTmux(): string | undefined {
-  for (const dir of SEARCH_PATH) {
-    const path = join(dir, 'tmux')
-    try {
-      accessSync(path, constants.X_OK)
-      return path
-    } catch {
-      // not in this directory
-    }
-  }
-  return undefined
+  return locateTool('tmux')
 }
 
-/** Who the user is, a fixed PATH and a UTF-8 locale. Nothing else from the app's environment (DESIGN.md §4.2). */
+/** Who the user is, the PATH tool discovery built (the found tools' folders and your login shell's PATH) and a UTF-8 locale. Nothing else from the app's environment (DESIGN.md §4.2). */
 export function cleanEnvironment(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const clean: Record<string, string> = {
-    PATH: SEARCH_PATH.join(':'),
+    PATH: toolSearchPath(),
     LANG: 'en_US.UTF-8',
     SHELL: '/bin/zsh',
     TERM: 'xterm-256color',
@@ -65,7 +53,7 @@ export class Tmux {
     readonly socket: string = TMUX_SOCKET,
     executable: string | undefined = locateTmux(),
   ) {
-    if (!executable) throw new Error('tmux is not installed')
+    if (!executable) throw missingToolError('tmux')
     this.executable = executable
   }
 

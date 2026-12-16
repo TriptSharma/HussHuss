@@ -5,6 +5,7 @@ import { userInfo } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
 import { APP_NAME } from '../core/identity'
 import { cleanEnvironment } from '../core/tmux/tmux'
+import { missingToolError, toolCommand } from '../core/tools/current'
 import type { Snapshot } from './store'
 
 // Git worktrees for agents that change files (DESIGN.md §6): each gets its own branch, named
@@ -37,10 +38,15 @@ export class GitError extends Error {
   }
 }
 
+/** git's own error, or, when git couldn't start at all, which tool is missing and where HussHuss looked. */
+function gitError(args: string[], error: { code?: string | number | null; message: string }, stderr: string): Error {
+  return error.code === 'ENOENT' && !stderr ? missingToolError('git') : new GitError(args, stderr || error.message)
+}
+
 /** Runs git in `cwd` with agentd's clean environment and resolves with its trimmed stdout. */
 export function git(cwd: string, args: string[], env: Record<string, string> = {}): Promise<string> {
   return new Promise((resolve, reject) =>
-    execFile('git', args, { cwd, env: { ...cleanEnvironment(), ...env } }, (error, stdout, stderr) => (error ? reject(new GitError(args, stderr || error.message)) : resolve(stdout.trim()))),
+    execFile(toolCommand('git'), args, { cwd, env: { ...cleanEnvironment(), ...env } }, (error, stdout, stderr) => (error ? reject(gitError(args, error, stderr)) : resolve(stdout.trim()))),
   )
 }
 
@@ -173,12 +179,12 @@ export class WorktreeManager {
   conflicts(folder: string, into: string, branch: string): Promise<string[] | undefined> {
     const args = ['merge-tree', '--write-tree', '--name-only', '--no-messages', into, branch]
     return new Promise((resolve, reject) =>
-      execFile('git', args, { cwd: folder, env: cleanEnvironment() }, (error, stdout, stderr) => {
+      execFile(toolCommand('git'), args, { cwd: folder, env: cleanEnvironment() }, (error, stdout, stderr) => {
         if (!error) return resolve([])
         // Exit 1: conflicts, listed after the merged tree's id. Anything else from an older git: its usage error.
         if (error.code === 1 && stdout) return resolve(stdout.trim().split('\n').slice(1).filter(Boolean))
         if (/usage: git merge-tree|unknown option/.test(stderr)) return resolve(undefined)
-        reject(new GitError(args, stderr || error.message))
+        reject(gitError(args, error, stderr))
       }),
     )
   }

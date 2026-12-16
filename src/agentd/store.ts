@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { AgentKind, AgentStatus, SessionRef } from '../core/agent/interface'
+import { TOOL_NAMES, type ToolName } from '../core/tools/types'
 import type { Entry, SearchHit, SpawnReason, TaskInfo, TaskSize, TaskStatus } from '../core/ui-protocol'
 
 // agentd's store (DESIGN.md §5): SQLite through Node's built-in node:sqlite, so the app ships no
@@ -152,6 +153,13 @@ const MIGRATIONS = [
   `,
   // The model it runs, when one was picked for it (T63).
   `ALTER TABLE agent ADD COLUMN model TEXT`,
+  // App-wide settings, one value per key (I1): the tool paths you set, as `tool_override.<tool>`.
+  `
+  CREATE TABLE app_setting (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+  `,
 ]
 
 /** The files in an agent's folder at one of its messages: the commit checked out, and a commit of every file then. */
@@ -340,6 +348,18 @@ export class Store {
 
   setSetupScript(project: string, script: string): void {
     this.db.prepare('UPDATE project SET setup_script = ? WHERE path = ?').run(script.trim() ? script : null, project)
+  }
+
+  /** The tool paths you set in HussHuss (I1), used ahead of anything found. */
+  toolOverrides(): Partial<Record<ToolName, string>> {
+    const rows = this.db.prepare("SELECT key, value FROM app_setting WHERE key LIKE 'tool_override.%'").all() as { key: string; value: string }[]
+    return Object.fromEntries(rows.map((r) => [r.key.slice('tool_override.'.length), r.value]).filter(([tool]) => (TOOL_NAMES as string[]).includes(tool!)))
+  }
+
+  /** Sets the path to use for a tool, or with null goes back to finding it. */
+  setToolOverride(tool: ToolName, path: string | null): void {
+    if (path === null) this.db.prepare('DELETE FROM app_setting WHERE key = ?').run(`tool_override.${tool}`)
+    else this.db.prepare('INSERT INTO app_setting (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(`tool_override.${tool}`, path)
   }
 
   /** Whether every merge in the project waits for the user's review. */

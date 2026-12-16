@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { CONTROL_SOCKET_ENV, MCP_SERVER } from '../../control-protocol'
-import { SEARCH_PATH } from '../../tmux/tmux'
+import { locateTool, missingToolError } from '../../tools/current'
 import { type AgentAdapter, type AgentSession, type Capabilities, type LaunchConfig, type MessageID, type SessionRef, AgentError } from '../interface'
 import { type RunnerOptions, startRunner } from '../runner-link'
 import { type CodexStart, MID_TURN } from './protocol'
@@ -12,16 +12,9 @@ import { type CodexStart, MID_TURN } from './protocol'
 // Codex through agent-runner, speaking `codex app-server` (spike T05, spikes/FINDINGS.md). The runner
 // speaks the protocol (./protocol.ts); this file builds the command line and how the thread opens.
 
+/** codex as tool discovery found it (src/core/tools), including npm installs under nvm, Volta or fnm. */
 export function locateCodex(): string | undefined {
-  for (const dir of SEARCH_PATH) {
-    try {
-      accessSync(join(dir, 'codex'), constants.X_OK)
-      return join(dir, 'codex')
-    } catch {
-      // not here
-    }
-  }
-  return undefined
+  return locateTool('codex')
 }
 
 /**
@@ -56,7 +49,7 @@ export class CodexAdapter implements AgentAdapter {
 
   constructor(private readonly options: CodexOptions) {
     const codex = options.codex ?? locateCodex()
-    if (!codex) throw new Error('Codex is not installed')
+    if (!codex) throw missingToolError('codex')
     this.codex = codex
   }
 
