@@ -105,7 +105,8 @@ async function connect(): Promise<UiClient> {
     stdio: ['ignore', log, log],
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
   }).unref()
-  for (let attempt = 0; attempt < 50; attempt++) {
+  // agentd looks for its tools before it listens (I1): your login shell may take up to 5s, twice, to print its PATH.
+  for (let attempt = 0; attempt < 200; attempt++) {
     await sleep(100)
     const started = await UiClient.connect(uiSocketPath(), handlers).catch(() => undefined)
     if (started) return adopt(started)
