@@ -1,29 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { tempDir, waitUntil } from '../../test/helpers'
 import { TMUX_SOCKET } from '../identity'
 import { type TmuxEvent, TmuxControlClient, TmuxControlParser } from './control'
 import { TmuxServer } from './server'
-import { Tmux, bundledTmux, locateTmux, shellCommand } from './tmux'
-
-describe('bundledTmux', () => {
-  it('finds an executable bin/tmux in the resources folder, and nothing else', async () => {
-    const dir = await tempDir('resources')
-    try {
-      expect(bundledTmux(dir.path)).toBeUndefined()
-      mkdirSync(join(dir.path, 'bin'))
-      const tmux = join(dir.path, 'bin', 'tmux')
-      writeFileSync(tmux, '#!/bin/sh\n')
-      expect(bundledTmux(dir.path)).toBeUndefined() // not executable
-      chmodSync(tmux, 0o755)
-      expect(bundledTmux(dir.path)).toBe(tmux)
-    } finally {
-      await dir.remove()
-    }
-  })
-})
+import { Tmux, locateTmux, shellCommand } from './tmux'
 
 describe('TmuxControlParser', () => {
   it('reads lifecycle notifications and skips command replies', () => {

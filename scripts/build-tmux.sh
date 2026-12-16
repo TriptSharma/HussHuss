@@ -1,44 +1,33 @@
 #!/bin/bash
-# Builds the tmux that ships inside HussHuss.app (I3): tmux with libevent, ncurses and utf8proc linked
-# statically, so the binary needs only macOS's own libraries. Safe to run more than once: the result is
-# cached and rebuilt only when this script changes.
+# Builds the tmux that ships inside HussHuss.app (I3): tmux with libevent, ncurses, utf8proc and jemalloc
+# linked statically, so the binary needs only macOS's own libraries, plus the terminfo entries it needs.
+# Safe to run more than once: the result is cached and rebuilt only when this script or
+# scripts/tmux-sources.sh (the pinned sources) changes.
 #
 # Usage: scripts/build-tmux.sh [--force]
-# Output (git-ignored): vendor/tmux/dist/bin/tmux and vendor/tmux/dist/licenses/
+# Output (git-ignored): vendor/tmux/dist/{bin/tmux,terminfo/,licenses/}, copied to Contents/Resources/.
 #
 # Needs only the Xcode command-line tools (clang, make, yacc) and curl: no Homebrew, no pkg-config.
 # Runs as is on a GitHub Actions `macos-14` (arm64) runner:
 #   - run: scripts/build-tmux.sh
-# To cache it there, key actions/cache on this file's hash: path vendor/tmux, key tmux-${{ hashFiles('scripts/build-tmux.sh') }}.
+# To cache it there: actions/cache with path vendor/tmux, key tmux-${{ hashFiles('scripts/build-tmux.sh', 'scripts/tmux-sources.sh') }}.
 #
-# Terminfo: ncurses is built to read the system's database (/usr/share/terminfo, plus ~/.terminfo and
-# $TERMINFO / $TERMINFO_DIRS as usual), so no terminfo files are bundled. macOS's database has
-# xterm-256color and tmux-256color.
+# Terminfo: ncurses reads ~/.terminfo, $TERMINFO, $TERMINFO_DIRS and then the system's /usr/share/terminfo.
+# The app ships $TERMINFO_ENTRIES (tmux-sources.sh) in Resources/terminfo and puts that folder first in
+# TERMINFO_DIRS for tmux and its panes (cleanEnvironment), so tmux-256color is there even on a macOS
+# without it. They're compiled with macOS's own /usr/bin/tic, in the classic format that both macOS's
+# ncurses (used by the shells and tools in the panes) and this ncurses 6.6 read: ncurses 6's own tic
+# would write the 32-bit format for pairs#0x10000, which older ncurses can't read.
 
 set -euo pipefail
 
-# Pinned sources. The SHA-256 sums were checked against Homebrew's formulae, an independent source.
-TMUX_VERSION=3.8a
-TMUX_URL="https://github.com/tmux/tmux/releases/download/$TMUX_VERSION/tmux-$TMUX_VERSION.tar.gz"
-TMUX_SHA256=fabf29af2d69e2760f3d07aed912f281907290a25ec4459e31e4b8cff154d0c9
-LIBEVENT_VERSION=2.1.13-stable
-LIBEVENT_URL="https://github.com/libevent/libevent/releases/download/release-$LIBEVENT_VERSION/libevent-$LIBEVENT_VERSION.tar.gz"
-LIBEVENT_SHA256=f7e9383b8c0baa81b687e5b5eecc01beefaf1b19b64151d95ed61647fe7a315c
-NCURSES_VERSION=6.6
-NCURSES_URL="https://invisible-island.net/archives/ncurses/ncurses-$NCURSES_VERSION.tar.gz"
-NCURSES_SHA256=355b4cbbed880b0381a04c46617b7656e362585d52e9cf84a67e2009b749ff11
-UTF8PROC_VERSION=2.12.0
-UTF8PROC_URL="https://github.com/JuliaStrings/utf8proc/archive/refs/tags/v$UTF8PROC_VERSION.tar.gz"
-UTF8PROC_SHA256=f564011d38b2888d583d510b08e69ffa15aa117155db1b9b49ef1dfe1fa25111
-# tmux's own advice on macOS since 3.7c: its calloc doesn't always zero memory (tmux issue 5385).
-JEMALLOC_VERSION=5.4.0
-JEMALLOC_URL="https://github.com/jemalloc/jemalloc/releases/download/$JEMALLOC_VERSION/jemalloc-$JEMALLOC_VERSION.tar.bz2"
-JEMALLOC_SHA256=200776fac271093e7c2f21edd6d62657ecd2be578d9328633f2a86bfa6ef4f1d
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# Pinned versions, URLs and SHA-256 sums: shared with a later Linux build.
+source "$ROOT/scripts/tmux-sources.sh"
 
 ARCH=arm64                      # Apple Silicon only for now
 export MACOSX_DEPLOYMENT_TARGET=13.0
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SCRIPT="$ROOT/scripts/build-tmux.sh"
 VENDOR="$ROOT/vendor/tmux"
 DOWNLOADS="$VENDOR/downloads"   # verified tarballs, kept between runs
@@ -53,7 +42,7 @@ unset CPPFLAGS LDFLAGS LIBS CFLAGS PKG_CONFIG_PATH TERMINFO TERMINFO_DIRS
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == "$ARCH" ]] || { echo "build-tmux: builds on $ARCH macOS only" >&2; exit 1; }
 xcrun --find clang >/dev/null 2>&1 || { echo "build-tmux: install the Xcode command-line tools: xcode-select --install" >&2; exit 1; }
 
-key="$(shasum -a 256 "$SCRIPT" | cut -d' ' -f1)"
+key="$(cat "$SCRIPT" "$ROOT/scripts/tmux-sources.sh" | shasum -a 256 | cut -d' ' -f1)"
 if [[ "${1:-}" != --force && -x "$DIST/bin/tmux" && "$(cat "$STAMP" 2>/dev/null)" == "$key" ]]; then
   echo "build-tmux: up to date ($DIST/bin/tmux)"
   exit 0
@@ -159,8 +148,19 @@ otool -l "$BIN" | grep -A3 LC_BUILD_VERSION | grep -q "minos $MACOSX_DEPLOYMENT_
   { echo "build-tmux: $BIN does not target macOS $MACOSX_DEPLOYMENT_TARGET" >&2; exit 1; }
 "$BIN" -V | grep -qx "tmux $TMUX_VERSION" || { echo "build-tmux: $BIN -V says '$("$BIN" -V)'" >&2; exit 1; }
 
+# The terminal descriptions, one tic call each (it stops at the first entry it can't write when given a list).
+TERMINFO_OUT="$WORK/terminfo"
+mkdir -p "$TERMINFO_OUT"
+for entry in $TERMINFO_ENTRIES; do
+  step ncurses /usr/bin/tic -x -o "$TERMINFO_OUT" -e "$entry" misc/terminfo.src
+  # Readable by macOS's ncurses with only this folder to look in.
+  TERMINFO_DIRS="$TERMINFO_OUT" /usr/bin/infocmp "$entry" >/dev/null ||
+    { echo "build-tmux: macOS's ncurses can't read the compiled $entry" >&2; exit 1; }
+done
+
 rm -rf "$DIST"
 mkdir -p "$DIST/bin" "$DIST/licenses"
+cp -R "$TERMINFO_OUT" "$DIST/terminfo"
 cp "$BIN" "$DIST/bin/tmux"
 strip -x "$DIST/bin/tmux"
 chmod 755 "$DIST/bin/tmux"
@@ -173,7 +173,8 @@ cp "$WORK/src/utf8proc/LICENSE.md" "$DIST/licenses/utf8proc-LICENSE.md"
 cp "$WORK/src/jemalloc/COPYING" "$DIST/licenses/jemalloc-COPYING"
 cat >"$DIST/licenses/README" <<EOF
 HussHuss ships a tmux binary (Contents/Resources/bin/tmux) built from these sources by
-scripts/build-tmux.sh, with the libraries linked statically:
+scripts/build-tmux.sh, with the libraries linked statically, and terminal descriptions
+(Contents/Resources/terminfo: $TERMINFO_ENTRIES) compiled from ncurses's terminfo.src:
 
   tmux $TMUX_VERSION          $TMUX_URL          (ISC)
   libevent $LIBEVENT_VERSION  $LIBEVENT_URL  (3-clause BSD)

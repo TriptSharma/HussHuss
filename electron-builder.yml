@@ -16,6 +16,8 @@ extraResources:
   # The app's own tmux (I3), built by scripts/build-tmux.sh, which `npm run package` runs first.
   - from: vendor/tmux/dist/bin/tmux
     to: bin/tmux
+  - from: vendor/tmux/dist/terminfo
+    to: terminfo
   - from: vendor/tmux/dist/licenses
     to: licenses
 npmRebuild: false

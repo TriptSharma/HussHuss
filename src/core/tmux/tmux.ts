@@ -1,8 +1,7 @@
 import { spawn } from 'node:child_process'
-import { accessSync, constants } from 'node:fs'
-import { join } from 'node:path'
 import { TMUX_SOCKET } from '../identity'
-import { locateTool, missingToolError, toolSearchPath } from '../tools/current'
+import { bundledTerminfo } from '../tools/bundled'
+import { currentTools, locateTool, missingToolError, toolSearchPath } from '../tools/current'
 
 /** tmux as tool discovery found it (src/core/tools): your path for it, the bundled one, or the one on your PATH. */
 export function locateTmux(): string | undefined {
@@ -10,22 +9,23 @@ export function locateTmux(): string | undefined {
 }
 
 /**
- * The tmux built into the packaged app (I3, scripts/build-tmux.sh), `<resources>/bin/tmux`, preferred
- * over the system's: then the server and every client (the copied attach command too) are one version.
- * The window process finds it from `process.resourcesPath` and passes it to agentd as `--tmux`.
- * Undefined when the app has none, as under `npm run dev`, which uses the system's tmux.
+ * The terminfo folder to put first in TERMINFO_DIRS: the one shipped beside the bundled tmux (I3), when
+ * that's the tmux in use, so `tmux-256color` is there even on a macOS without it. Looked up once per path.
  */
-export function bundledTmux(resources: string): string | undefined {
-  const path = join(resources, 'bin', 'tmux')
-  try {
-    accessSync(path, constants.X_OK)
-    return path
-  } catch {
-    return undefined
-  }
+const terminfoFor = new Map<string, string | undefined>()
+function bundledTerminfoDirs(): string | undefined {
+  const tmux = currentTools()?.tools.tmux
+  if (tmux?.source !== 'bundled' || !tmux.path) return undefined
+  if (!terminfoFor.has(tmux.path)) terminfoFor.set(tmux.path, bundledTerminfo(tmux.path))
+  const folder = terminfoFor.get(tmux.path)
+  // The empty entry after it stands for the system's own folder, still searched for every other terminal.
+  return folder && `${folder}:`
 }
 
-/** Who the user is, the PATH tool discovery built (the found tools' folders and your login shell's PATH) and a UTF-8 locale. Nothing else from the app's environment (DESIGN.md §4.2). */
+/**
+ * Who the user is, the PATH tool discovery built (the found tools' folders and your login shell's PATH), a UTF-8 locale and,
+ * with the bundled tmux, its terminfo. Nothing else from the app's environment (DESIGN.md §4.2).
+ */
 export function cleanEnvironment(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const clean: Record<string, string> = {
     PATH: toolSearchPath(),
@@ -37,6 +37,8 @@ export function cleanEnvironment(env: NodeJS.ProcessEnv = process.env): Record<s
     const value = env[key]
     if (value) clean[key] = value
   }
+  const terminfo = bundledTerminfoDirs()
+  if (terminfo) clean.TERMINFO_DIRS = terminfo
   return clean
 }
 
