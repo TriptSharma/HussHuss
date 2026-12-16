@@ -11,3 +11,6 @@ spikes/out/
 
 # Python bytecode from the spikes
 __pycache__/
+
+# Bundled tmux build (scripts/build-tmux.sh)
+vendor/

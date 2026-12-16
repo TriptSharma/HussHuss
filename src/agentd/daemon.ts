@@ -23,6 +23,7 @@ import { type ControlCall, type ControlReply, isAppTool, toolsFor } from '../cor
 import { APP_NAME } from '../core/identity'
 import { PaneView } from '../core/tmux/pane-view'
 import { TmuxServer } from '../core/tmux/server'
+import { shellQuote } from '../core/tmux/tmux'
 import { type AgentInfo, type DiscardInfo, type Entry, type ProjectSettings, SPAWN_REASONS, type Spent, type SpawnReason, TASK_SIZES, type TaskInfo, type TaskSize, type TaskStatus, type UiPush, type UiRequest, addSpent } from '../core/ui-protocol'
 import { type MergeStatus, type NewAgent, type PendingMerge, type Report, type SessionBranchRow, type Snapshot, type Store, type StoredAgent, TASK_STATUSES, type Task, type WorktreeRow } from './store'
 import { teamLog } from './team'
@@ -513,9 +514,13 @@ export class Agentd {
     return this.tmux && (await this.tmux.windows()).find((w) => w.agentID === agentID)?.id
   }
 
-  /** Each terminal gets its own session grouped with the agents' (like the in-app view), gone when it detaches, so switching windows there moves no other terminal (T45). */
+  /**
+   * Each terminal gets its own session grouped with the agents' (like the in-app view), gone when it detaches, so switching windows there moves no other terminal (T45).
+   * By the server's own tmux's full path (the app's, when packaged: I3), so your tmux, maybe another version, never attaches; quoted if it has spaces.
+   */
   private attachCommand(window: string): string {
-    return `${this.tmux!.tmux.executable} -L ${this.tmux!.tmux.socket} new-session -t ${TmuxServer.session} \\; set destroy-unattached on \\; select-window -t ${window}`
+    const executable = this.tmux!.tmux.executable
+    return `${/^[\w/.+:@%=-]+$/.test(executable) ? executable : shellQuote(executable)} -L ${this.tmux!.tmux.socket} new-session -t ${TmuxServer.session} \\; set destroy-unattached on \\; select-window -t ${window}`
   }
 
   /** Held sub-agent results survive agentd restarting. */

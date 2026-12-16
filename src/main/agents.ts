@@ -6,6 +6,7 @@ import { BrowserWindow, Menu, Notification, app, dialog, ipcMain } from 'electro
 import type { AgentKind, Answer } from '../core/agent/interface'
 import { UiClient, UiError } from '../core/ui-client'
 import { supportDir, uiSocketPath } from '../core/paths'
+import { bundledTmux } from '../core/tmux/tmux'
 import type { AgentInfo, UiCall } from '../core/ui-protocol'
 import type { OpenTarget } from '../preload/api'
 import { notifier } from './notifier'
@@ -15,6 +16,8 @@ import { notifier } from './notifier'
 
 const agentdScript = join(__dirname, 'agentd.js')
 const tmuxConfig = app.isPackaged ? join(process.resourcesPath, 'tmux.conf') : join(app.getAppPath(), 'config/tmux.conf')
+/** The tmux inside the packaged app (I3); `npm run dev` has none and agentd uses the system's. */
+const tmuxExecutable = app.isPackaged ? bundledTmux(process.resourcesPath) : undefined
 
 let client: UiClient | undefined
 let connecting: Promise<UiClient> | undefined
@@ -100,7 +103,7 @@ async function connect(): Promise<UiClient> {
   }
   mkdirSync(supportDir(), { recursive: true })
   const log = openSync(join(supportDir(), 'agentd.log'), 'a')
-  spawn(process.execPath, [agentdScript, '--tmux-config', tmuxConfig], {
+  spawn(process.execPath, [agentdScript, '--tmux-config', tmuxConfig, ...(tmuxExecutable ? ['--tmux', tmuxExecutable] : [])], {
     detached: true, // outlives the app, and with it the agents
     stdio: ['ignore', log, log],
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },

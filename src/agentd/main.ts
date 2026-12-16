@@ -13,12 +13,14 @@ import { Store } from './store'
 import { WorktreeManager } from './worktrees'
 
 // agentd: the background helper that owns the agents (DESIGN.md §3.1). Runs as a plain Node script on
-// Electron's own Node (ELECTRON_RUN_AS_NODE=1). Usage: agentd [--tmux-config <path>] [--socket <path>]
+// Electron's own Node (ELECTRON_RUN_AS_NODE=1). Usage: agentd [--tmux-config <path>] [--tmux <path>] [--socket <path>]
+// --tmux: the packaged app's own tmux (I3); without it, the system's.
 // shortcut: started detached by the app, not yet registered as a LaunchAgent through SMAppService.
 
-const { values } = parseArgs({ options: { 'tmux-config': { type: 'string' }, socket: { type: 'string' } } })
+const { values } = parseArgs({ options: { 'tmux-config': { type: 'string' }, tmux: { type: 'string' }, socket: { type: 'string' } } })
 const tmuxConfig = values['tmux-config'] ?? join(__dirname, '../../config/tmux.conf')
-const tmux = locateTmux() ? new TmuxServer(new Tmux(tmuxConfig)) : undefined
+const tmuxExecutable = values.tmux ?? locateTmux()
+const tmux = tmuxExecutable ? new TmuxServer(new Tmux(tmuxConfig, undefined, tmuxExecutable)) : undefined
 const runner = join(__dirname, 'runner.js')
 const socket = values.socket ?? uiSocketPath()
 // The store sits beside the socket, so a test agentd with its own socket also has its own store.

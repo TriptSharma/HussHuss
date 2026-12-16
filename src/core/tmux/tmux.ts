@@ -19,6 +19,22 @@ export function locateTmux(): string | undefined {
   return undefined
 }
 
+/**
+ * The tmux built into the packaged app (I3, scripts/build-tmux.sh), `<resources>/bin/tmux`, preferred
+ * over the system's: then the server and every client (the copied attach command too) are one version.
+ * The window process finds it from `process.resourcesPath` and passes it to agentd as `--tmux`.
+ * Undefined when the app has none, as under `npm run dev`, which uses the system's tmux.
+ */
+export function bundledTmux(resources: string): string | undefined {
+  const path = join(resources, 'bin', 'tmux')
+  try {
+    accessSync(path, constants.X_OK)
+    return path
+  } catch {
+    return undefined
+  }
+}
+
 /** Who the user is, a fixed PATH and a UTF-8 locale. Nothing else from the app's environment (DESIGN.md §4.2). */
 export function cleanEnvironment(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const clean: Record<string, string> = {
@@ -39,8 +55,11 @@ export function cleanEnvironment(env: NodeJS.ProcessEnv = process.env): Record<s
  * spaces ("Application Support") survive, and `exec` so the pane's process is the command itself.
  */
 export function shellCommand(argv: string[]): string {
-  return 'exec ' + argv.map((arg) => `'${arg.replaceAll("'", `'\\''`)}'`).join(' ')
+  return 'exec ' + argv.map(shellQuote).join(' ')
 }
+
+/** One argument for a shell command line, single-quoted. */
+export const shellQuote = (arg: string): string => `'${arg.replaceAll("'", `'\\''`)}'`
 
 export class TmuxError extends Error {
   constructor(
