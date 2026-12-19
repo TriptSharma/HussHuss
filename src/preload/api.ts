@@ -1,8 +1,8 @@
 // The bridge between the window process and the UI. Types only, so both sides can import it.
 import type { AgentKind, Answer, RequestID } from '../core/agent/interface'
-import type { AgentInfo, DiscardInfo, Entry, PendingReview, ProjectSettings, SearchHit, Spent, TaskInfo, TeamMessage } from '../core/ui-protocol'
+import type { AgentInfo, DiscardInfo, DoctorCheck, DoctorReport, Entry, FixAction, PendingReview, ProjectSettings, SearchHit, Spent, TaskInfo, TeamMessage, ToolName } from '../core/ui-protocol'
 
-export type { AgentInfo, DiscardInfo, Entry, PendingReview, ProjectSettings, SearchHit, Spent, TaskInfo, TeamMessage }
+export type { AgentInfo, DiscardInfo, DoctorCheck, DoctorReport, Entry, FixAction, PendingReview, ProjectSettings, SearchHit, Spent, TaskInfo, TeamMessage, ToolName }
 
 /** `backlog` (every entry so far) arrives first on each watch, then one `entry` per event. */
 export type Update = { backlog: Entry[] } | { entry: Entry }
@@ -11,7 +11,7 @@ export type Update = { backlog: Entry[] } | { entry: Entry }
 export type OpenTarget = { agent: string } | { review: true }
 
 /** What the app menu's shortcuts ask the window to do (T41). */
-export type Command = 'newChat' | 'newCodexChat' | 'switcher' | 'search' | 'stop' | 'fork' | 'tree' | 'terminal'
+export type Command = 'newChat' | 'newCodexChat' | 'switcher' | 'search' | 'stop' | 'fork' | 'tree' | 'terminal' | 'setup'
 
 /** An item of a native pop-up menu; `checked` makes it a checkbox. */
 export interface MenuChoice {
@@ -64,7 +64,17 @@ export interface HussHussAPI {
   team(agent: string): Promise<TeamMessage[]>
   /** Approves a merge waiting for review, or sends it back with `feedback` and the rejected assumptions (by index). Resolves with what happened. */
   decideReview(merge: string, report: string, approve: boolean, feedback: string, rejected: number[]): Promise<string>
-  /** Shows the agent's tmux pane: `listener` gets the screen as it is, then every byte the pane prints. Resolves with the close function. */
+  /** The setup checks (I2), with the app's own location check; `rescan` looks for the tools again first. */
+  doctor(rescan?: boolean): Promise<DoctorReport>
+  /** Runs a fix's command in a terminal of its own; resolves with its id for `openTerminal`. Fails without tmux. */
+  runFix(check: DoctorCheck['id'], action: string): Promise<string>
+  /** Closes the setup terminals. */
+  closeSetup(): Promise<void>
+  /** Asks for the tool's executable and uses it (`setToolOverride`); resolves with the new checks, or undefined when cancelled. */
+  choosePath(tool: ToolName): Promise<DoctorReport | undefined>
+  /** Moves the app to Applications and relaunches it; resolves false when it wasn't moved. */
+  moveToApplications(): Promise<boolean>
+  /** Shows the agent's tmux pane (or a setup terminal's, by the id from `runFix`): `listener` gets the screen as it is, then every byte the pane prints. Resolves with the close function. */
   openTerminal(agent: string, cols: number, rows: number, listener: (data: Uint8Array) => void): Promise<() => void>
   terminalInput(agent: string, data: string): void
   resizeTerminal(agent: string, cols: number, rows: number): void

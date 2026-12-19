@@ -12,7 +12,22 @@ export function setAppMenu(): void {
   const separator: MenuItemConstructorOptions = { type: 'separator' }
   const develop: MenuItemConstructorOptions[] = app.isPackaged ? [] : [{ role: 'reload' }, { role: 'toggleDevTools' }, separator]
   const template: MenuItemConstructorOptions[] = [
-    { role: 'appMenu' },
+    {
+      role: 'appMenu',
+      submenu: [
+        { role: 'about' },
+        separator,
+        { label: 'Setup…', id: 'setup', click: (_item, window) => (window instanceof BrowserWindow ? window : BrowserWindow.getAllWindows()[0])?.webContents.send('app:command', 'setup' satisfies Command) },
+        separator,
+        { role: 'services' },
+        separator,
+        { role: 'hide' },
+        { role: 'hideOthers' },
+        { role: 'unhide' },
+        separator,
+        { role: 'quit' },
+      ],
+    },
     {
       label: 'File',
       submenu: [item('New Chat', 'CmdOrCtrl+N', 'newChat'), item('New Codex Chat', 'Alt+CmdOrCtrl+N', 'newCodexChat'), separator, item('Go to Chat…', 'CmdOrCtrl+K', 'switcher'), item('Search Chats', 'CmdOrCtrl+F', 'search'), separator, { role: 'close' }],

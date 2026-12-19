@@ -58,6 +58,11 @@ const api: HussHussAPI = {
   search: (query) => invoke('agents:search', query),
   team: (agent) => invoke('agents:team', agent),
   decideReview: (merge, report, approve, feedback, rejected) => invoke('review:decide', merge, report, approve, feedback, rejected),
+  doctor: (rescan) => invoke('setup:doctor', rescan === true),
+  runFix: (check, action) => invoke('setup:runFix', check, action),
+  closeSetup: () => invoke('setup:close'),
+  choosePath: (tool) => invoke('setup:choosePath', tool),
+  moveToApplications: () => invoke('setup:moveToApplications'),
   async openTerminal(agent, cols, rows, listener) {
     const off = on('terminal:data', (id: string, data: Uint8Array) => id === agent && listener(data))
     try {

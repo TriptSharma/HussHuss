@@ -1,6 +1,8 @@
 import type { AgentEvent, AgentKind, AgentStatus, Answer, Capability, RequestID, RequestKind, TokenUsage, UserRequest } from './agent/interface'
+import type { CheckID } from './doctor'
 import type { ToolName } from './tools/types'
 
+export type { AgentCli, CheckID, CheckStatus, DoctorCheck, DoctorReport, FixAction } from './doctor'
 export type { ToolName, ToolReport, ToolSource, ToolStatus } from './tools/types'
 
 // The UI protocol between the app window and agentd (DESIGN.md §3.1): one JSON object per line over
@@ -200,7 +202,7 @@ export type UiCall =
   | { type: 'discard'; agent: string }
   /** Pushes the agent's `backlog`, then each later `entry`, to this connection. */
   | { type: 'watch'; agent: string }
-  /** Streams the agent's tmux pane to this connection as `terminal` pushes, starting with the screen as it is. */
+  /** Streams the agent's tmux pane (or a setup terminal's, by its id from `runFix`) to this connection as `terminal` pushes, starting with the screen as it is. */
   | { type: 'openTerminal'; agent: string; cols: number; rows: number }
   /** Keys typed in the raw terminal. */
   | { type: 'terminalInput'; agent: string; data: string }
@@ -215,6 +217,18 @@ export type UiCall =
    * the new `ToolReport`. A path that isn't an executable file is refused. A new tmux path takes effect when agentd restarts.
    */
   | { type: 'setToolOverride'; tool: ToolName; path: string | null }
+  /**
+   * The setup checks (I2): tmux, git, each CLI and its sign-in, with the fixes for each. Resolves with a `DoctorReport`.
+   * With `rescan`, looks for the tools again first (Check again). Each CLI's sign-in check has a 10s limit.
+   */
+  | { type: 'doctor'; rescan?: boolean }
+  /**
+   * Runs a fix's command (an install or sign-in from the last `doctor`) in a tmux window of its own. Resolves with
+   * `{terminal}`, an id `openTerminal` shows like an agent's. Fails when there's no tmux: the window then offers to copy the command.
+   */
+  | { type: 'runFix'; check: CheckID; action: string }
+  /** Closes every setup terminal. */
+  | { type: 'closeSetup' }
   /** Exits agentd. Its agents keep running in tmux, and the next agentd reattaches them. */
   | { type: 'quit' }
 

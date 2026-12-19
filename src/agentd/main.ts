@@ -1,4 +1,4 @@
-import { mkdirSync, statSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { ClaudeCodeAdapter } from '../core/agent/claude/adapter'
@@ -8,8 +8,9 @@ import { RunnerHub } from '../core/agent/runner-link'
 import { TmuxServer } from '../core/tmux/server'
 import { Tmux } from '../core/tmux/tmux'
 import { type ToolReport, nodeHost } from '../core/tools'
-import { uiSocketPath } from '../core/paths'
+import { buildStamp, uiSocketPath } from '../core/paths'
 import { Agentd } from './daemon'
+import { AgentdDoctor } from './doctor'
 import { Store } from './store'
 import { AgentdTools } from './tools'
 import { WorktreeManager } from './worktrees'
@@ -48,7 +49,8 @@ const adaptersFor = (report: ToolReport) => {
     codex: tmux && codex.path ? new CodexAdapter({ tmux, script: runner, hub, mcp, codex: codex.path }) : undefined,
   }
 }
-const tools = new AgentdTools(store, nodeHost(), (report) => agentd?.useTools(adaptersFor(report), tmux), { bundledTmux: values['bundled-tmux'] })
+const host = nodeHost()
+const tools = new AgentdTools(store, host, (report) => agentd?.useTools(adaptersFor(report), tmux), { bundledTmux: values['bundled-tmux'] })
 
 tools
   .start()
@@ -57,13 +59,14 @@ tools
     if (report.shellError) console.log(report.shellError)
     agentd = new Agentd({
       adapters: { ...adaptersFor(report), fake: new FakeAgentAdapter() },
-      stamp: String(statSync(__filename).mtimeMs),
+      stamp: buildStamp(__filename),
       onQuit: quit,
       store,
       tmux,
       hub,
       worktrees: new WorktreeManager(join(dirname(socket), 'worktrees')),
       tools,
+      doctor: new AgentdDoctor(tools, host),
     })
     return agentd.listen(socket)
   }) // refuses when another agentd answers, so the runner socket is free after it
