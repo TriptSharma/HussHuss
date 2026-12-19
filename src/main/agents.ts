@@ -1,13 +1,13 @@
 import { spawn } from 'node:child_process'
-import { mkdirSync, openSync, statSync } from 'node:fs'
+import { mkdirSync, openSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { BrowserWindow, Menu, Notification, app, dialog, ipcMain } from 'electron'
 import type { AgentKind, Answer } from '../core/agent/interface'
 import { UiClient, UiError } from '../core/ui-client'
-import { supportDir, uiSocketPath } from '../core/paths'
+import { buildStamp, supportDir, uiSocketPath } from '../core/paths'
 import { bundledTool } from '../core/tools/bundled'
-import type { AgentInfo, UiCall } from '../core/ui-protocol'
+import type { AgentInfo, DoctorCheck, DoctorReport, ToolName, UiCall } from '../core/ui-protocol'
 import type { OpenTarget } from '../preload/api'
 import { notifier } from './notifier'
 
@@ -86,7 +86,7 @@ function agentd(): Promise<UiClient> {
 }
 
 async function connect(): Promise<UiClient> {
-  const stamp = String(statSync(agentdScript).mtimeMs)
+  const stamp = buildStamp(agentdScript)
   const found = await UiClient.connect(uiSocketPath(), handlers).catch(() => undefined)
   if (found) {
     const { stamp: theirs } = (await found.call({ type: 'hello' })) as { stamp: string }
@@ -224,6 +224,34 @@ export function serveAgents(window: () => BrowserWindow): void {
   ipcMain.handle('review:decide', (_event, merge: unknown, report: unknown, approve: unknown, feedback: unknown, rejected: unknown) =>
     call({ type: 'review', merge: String(merge), report: String(report), approve: approve === true, feedback: String(feedback ?? ''), rejected: Array.isArray(rejected) ? rejected.map(Number) : [] }),
   )
+  // The setup screen (I2): agentd's checks plus where the app itself runs from.
+  const doctor = async (rescan: boolean) => withAppLocation((await call({ type: 'doctor', rescan })) as DoctorReport)
+  ipcMain.handle('setup:doctor', (_event, rescan: unknown) => doctor(rescan === true))
+  ipcMain.handle('setup:runFix', async (_event, check: unknown, action: unknown) => ((await call({ type: 'runFix', check: String(check) as DoctorCheck['id'], action: String(action) })) as { terminal: string }).terminal)
+  ipcMain.handle('setup:close', () => call({ type: 'closeSetup' }))
+  ipcMain.handle('setup:choosePath', async ({ sender }, tool: unknown) => {
+    const name = String(tool) as ToolName
+    const window = BrowserWindow.fromWebContents(sender)
+    const options: Electron.OpenDialogOptions = { title: `Choose ${name}`, buttonLabel: 'Use', properties: ['openFile', 'showHiddenFiles', 'treatPackageAsDirectory'] }
+    const picked = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)
+    const file = picked.filePaths[0]
+    if (picked.canceled || !file) return undefined
+    await call({ type: 'setToolOverride', tool: name, path: file })
+    return doctor(false)
+  })
+  ipcMain.handle('setup:moveToApplications', async ({ sender }) => {
+    const window = BrowserWindow.fromWebContents(sender)
+    const question: Electron.MessageBoxOptions = {
+      type: 'question',
+      message: 'Move HussHuss to Applications?',
+      detail: 'HussHuss quits and opens again from Applications.',
+      buttons: ['Move to Applications', 'Cancel'],
+      defaultId: 0,
+      cancelId: 1,
+    }
+    const { response } = window ? await dialog.showMessageBox(window, question) : await dialog.showMessageBox(question)
+    return response === 0 && moveToApplications()
+  })
   ipcMain.handle('terminal:open', async (_event, agent: unknown, cols: unknown, rows: unknown) => {
     const size = { cols: Number(cols), rows: Number(rows) }
     await call({ type: 'openTerminal', agent: String(agent), ...size })
@@ -239,4 +267,51 @@ export function serveAgents(window: () => BrowserWindow): void {
     terminals.delete(String(agent))
     return call({ type: 'closeTerminal', agent: String(agent) })
   })
+}
+
+/** The app runs from a temporary read-only copy that macOS made of a downloaded app (App Translocation, PLATFORMS.md §3.1). */
+export const isTranslocated = (): boolean => process.execPath.includes('/AppTranslocation/')
+
+/**
+ * Moves the app into Applications and relaunches it from there. agentd and the runners are started from the app's own
+ * files and outlive it, so an app that runs from a translocated copy, the DMG or Downloads loses them when that place
+ * goes away. Resolves false when it wasn't moved.
+ */
+export function moveToApplications(): boolean {
+  try {
+    return app.moveToApplicationsFolder({
+      // Never replace a copy already in Applications without asking.
+      conflictHandler: (conflict) =>
+        dialog.showMessageBoxSync({
+          type: 'question',
+          message: conflict === 'existsAndRunning' ? 'HussHuss is already open from Applications' : 'Applications already has a HussHuss',
+          detail: conflict === 'existsAndRunning' ? 'Switch to that one and quit this copy?' : 'Replace it with this copy? The one in Applications goes to the Trash.',
+          buttons: [conflict === 'existsAndRunning' ? 'Switch' : 'Replace', 'Cancel'],
+          defaultId: 0,
+          cancelId: 1,
+        }) === 0,
+    })
+  } catch (error) {
+    console.error('moveToApplicationsFolder:', error)
+    return false
+  }
+}
+
+/** Adds the window's own check to agentd's: whether the packaged app runs from Applications. Not checked under `npm run dev`. */
+function withAppLocation(report: DoctorReport): DoctorReport {
+  if (!app.isPackaged || process.platform !== 'darwin') return report
+  const inApplications = app.isInApplicationsFolder() && !isTranslocated()
+  const check: DoctorCheck = inApplications
+    ? { id: 'app-location', title: 'HussHuss in Applications', status: 'ok', message: 'HussHuss runs from your Applications folder.', required: false, actions: [] }
+    : {
+        id: 'app-location',
+        title: 'HussHuss in Applications',
+        status: 'warning',
+        message: isTranslocated()
+          ? 'HussHuss runs from a temporary copy macOS made of the download. Its agents need the app to stay where it is: move it to Applications.'
+          : `HussHuss runs from ${app.getAppPath().replace(/\/Contents\/Resources\/app(\.asar)?$/, '')}. Its agents use the app's files, so move it to Applications before you start chats, or keep it where it is.`,
+        required: false,
+        actions: [{ kind: 'moveToApplications', id: 'move', label: 'Move to Applications' }],
+      }
+  return { ...report, checks: [...report.checks, check] }
 }

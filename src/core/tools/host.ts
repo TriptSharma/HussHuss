@@ -46,12 +46,13 @@ export function nodeHost(env: NodeJS.ProcessEnv = process.env): DiscoveryHost {
 export function runWithTimeout(command: string, args: string[], { timeoutMs, env }: { timeoutMs: number; env: Record<string, string> }): Promise<RunResult> {
   return new Promise((resolve) => {
     const out: Buffer[] = []
+    const err: Buffer[] = []
     let timedOut = false
     let child: ReturnType<typeof spawn>
     try {
-      child = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'ignore'], detached: true })
+      child = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
     } catch {
-      return resolve({ stdout: '', code: null, timedOut: false })
+      return resolve({ stdout: '', stderr: '', code: null, timedOut: false })
     }
     const timer = setTimeout(() => {
       timedOut = true
@@ -67,9 +68,11 @@ export function runWithTimeout(command: string, args: string[], { timeoutMs, env
       done = true
       clearTimeout(timer)
       child.stdout!.destroy()
-      resolve({ stdout: Buffer.concat(out).toString(), code, timedOut })
+      child.stderr!.destroy()
+      resolve({ stdout: Buffer.concat(out).toString(), stderr: Buffer.concat(err).toString(), code, timedOut })
     }
     child.stdout!.on('data', (chunk: Buffer) => out.push(chunk))
+    child.stderr!.on('data', (chunk: Buffer) => err.push(chunk))
     child.on('error', () => finish(null))
     child.on('close', (code) => finish(code))
     // Something the shell started in the background may hold stdout open after it exits: don't wait for that.

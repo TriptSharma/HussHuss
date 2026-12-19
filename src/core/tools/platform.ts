@@ -21,6 +21,8 @@ export interface DiscoveryHost {
 
 export interface RunResult {
   stdout: string
+  /** What it printed to stderr; fakes may leave it out. */
+  stderr?: string
   code: number | null
   timedOut: boolean
 }
