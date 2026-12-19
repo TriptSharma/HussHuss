@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentInfo } from '../preload/api'
-import { badge, board, byProject, chatTitle, crew, projectName, statusWord, taskWord } from './columns'
+import { badge, board, byProject, chatTitle, crew, projectName, statusWord, taskSteps, taskWord } from './columns'
 import { toolPhrase } from './tool-phrase'
 
 const agent = (id: string, extra: Partial<AgentInfo> = {}): AgentInfo => ({ id, name: id, kind: 'claude-code', workingDirectory: '/w', status: 'idle', capabilities: [], ...extra })
@@ -89,5 +89,10 @@ describe('chips', () => {
       { id: '4', title: 'docs', status: 'todo' as const, blockedBy: ['1'] },
     ]
     expect(tasks.map((t) => taskWord(t, tasks))).toEqual(['Done', 'In progress', 'Waiting', 'To do'])
+  })
+  it("orders tasks into their plan's steps: each after the last of what it needs (T64)", () => {
+    const task = (id: string, blockedBy: string[] = []) => ({ id, title: id, status: 'todo' as const, blockedBy })
+    const tasks = [task('docs', ['api', 'plan']), task('api', ['plan']), task('plan'), task('ui'), task('loop', ['loop']), task('gone', ['missing'])]
+    expect(taskSteps(tasks).map(({ step, task }) => `${step} ${task.id}`)).toEqual(['1 plan', '1 ui', '1 loop', '1 gone', '2 api', '3 docs'])
   })
 })

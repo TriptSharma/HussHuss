@@ -261,6 +261,11 @@ button.chip:disabled { opacity: 1; }
 .task-spent, .panel-agents .spent { font-size: 11px; font-variant-numeric: tabular-nums; }
 .task.done .task-spent { text-decoration: none; }
 .panel-tasks .task.inProgress .task-status { color: var(--waiting); }
+/* A plan's steps (T64): a label above each step's first task. */
+.panel-tasks .task.step-start { flex-wrap: wrap; }
+.panel-tasks .task.step-start::before { content: attr(data-step); flex-basis: 100%; margin-top: 6px; font-size: 11px; font-weight: 600; opacity: 0.6; }
+.panel-tasks .task.step-start:first-child::before { margin-top: 0; }
+.task-needs { font-size: 11px; }
 .session-panel .progress > div { background: var(--added); }
 .merge-session { margin-top: auto; padding: 7px 10px; }
 @media (max-width: 1000px) {

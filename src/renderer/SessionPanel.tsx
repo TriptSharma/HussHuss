@@ -1,7 +1,7 @@
 import type { AgentKind } from '../core/agent/interface'
 import type { AgentInfo, TaskInfo } from '../preload/api'
 import { rootOf, sessionTree } from './agent-tree'
-import { badge, isWriter, projectName, taskWord } from './columns'
+import { badge, isWriter, projectName, taskSteps, taskWord } from './columns'
 import { RequestCard, allowTool } from './RequestCard'
 import { addSpent } from '../core/ui-protocol'
 import { spentLine, taskSpent, tokens } from './transcript'
@@ -148,26 +148,35 @@ export function SessionPanel({ agent, agents, kindLabel, select, review, message
   )
 }
 
-/** A session's tasks: a progress bar, then each task's state, title and agent, which opens its chat. */
+/**
+ * A session's tasks: a progress bar, then each task's state, title and agent, which opens its chat. A plan with
+ * tasks that need others shows as steps (T64): the tasks in a step can run at the same time, and each says what it needs.
+ */
 export function TaskRows({ tasks, agents, select }: { tasks: TaskInfo[]; agents: AgentInfo[]; select: (agent: string) => void }) {
   const done = tasks.filter((t) => t.status === 'done').length
   const nameOf = (id?: string) => agents.find((a) => a.id === id)
+  const steps = taskSteps(tasks)
+  const planned = steps.some(({ step }) => step > 1)
+  const titleOf = (id: string) => tasks.find((t) => t.id === id)?.title
   return (
     <>
     <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={tasks.length} aria-valuenow={done}>
       <div style={{ width: `${(done / tasks.length) * 100}%` }} />
     </div>
     <ul className="panel-tasks">
-      {tasks.map((task) => {
+      {steps.map(({ step, task }, index) => {
         const assignee = nameOf(task.assignee)
         const spent = taskSpent(task)
         // The size it was judged to be, next to what it took (T62).
         const cost = [task.size && `size ${task.size}`, task.reason, spent?.line].filter(Boolean).join(' · ')
+        const needs = task.blockedBy.flatMap((id) => titleOf(id) ?? [])
+        const first = planned && steps[index - 1]?.step !== step
         return (
-          <li key={task.id} className={`task ${task.status}`} title={task.notes}>
+          <li key={task.id} className={`task ${task.status}${first ? ' step-start' : ''}`} title={task.notes} data-step={first ? `Step ${step}` : undefined}>
             <span className="task-status">{taskWord(task, tasks)}</span>
             <span className="task-body">
               <span className="task-title">{task.title}</span>
+              {needs.length > 0 && <span className="task-needs muted">needs {needs.join(', ')}</span>}
               {cost && (
                 <span className="task-spent muted" title={spent?.detail}>
                   {cost}
