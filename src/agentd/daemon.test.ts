@@ -16,12 +16,15 @@ import { mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 
+// Queue-focused tests exercise the non-steering adapter (Codex behavior).
+const queuedCapabilities = ['forkAtAnyMessage', 'planApproval', 'builtInQuestions', 'interrupt'] as const
+
 describe('Agentd', () => {
   it('serves the UI protocol: launch, watch, send, respond, stop, quit', async () => {
     const dir = await tempDir('agentd test')
     const path = join(dir.path, 'ui.sock')
     let quits = 0
-    const agentd = new Agentd({ adapters: { fake: new FakeAgentAdapter(), codex: undefined }, stamp: 'stamp-1', onQuit: () => quits++, store: Store.open(':memory:') })
+    const agentd = new Agentd({ adapters: { fake: new FakeAgentAdapter(queuedCapabilities), codex: undefined }, stamp: 'stamp-1', onQuit: () => quits++, store: Store.open(':memory:') })
     await agentd.listen(path)
     await expect(new Agentd({ adapters: {}, stamp: 'other', onQuit: () => undefined, store: Store.open(':memory:') }).listen(path)).rejects.toThrow('already running')
 
@@ -211,7 +214,7 @@ describe('Agentd', () => {
       }
     }
     // Shared, so the second agentd can resume the first one's sessions. A call cut off by the restart never returns, as from a process that died with it.
-    const adapter = new TokenFake(undefined, (token, tool, args) => callControl(socket, { token, tool, args }).catch(() => new Promise<never>(() => undefined)))
+    const adapter = new TokenFake(queuedCapabilities, (token, tool, args) => callControl(socket, { token, tool, args }).catch(() => new Promise<never>(() => undefined)))
     const first = new Agentd({ adapters: { fake: adapter }, stamp: 's', onQuit: () => undefined, store })
     await first.listen(join(dir.path, 'one.sock'), socket)
     let agents: AgentInfo[] = []
@@ -423,7 +426,7 @@ describe('Agentd', () => {
     expect(notes.get('doer')).toContain('Do small or quick work yourself')
     expect(notes.get('doer')).not.toContain('a coordinator')
     expect(notes.get('writer')).toContain('submit_work')
-    expect(notes.get('reader')).toBeUndefined()
+    expect(notes.get('reader')).toContain('read-only sub-agent')
     expect(reader.text).toContain('It is read-only.')
     // A writer it starts still gets its own worktree, not the folder the reader shares with the lead.
     const delegate = await control('reader', 'spawn_agent', { task: 'reply ok', name: 'delegate' })
@@ -932,31 +935,16 @@ describe('Agentd', () => {
       await done()
     })
 
-    it('stops at depth 3, and at 8 sub-agents working at once (T35)', async () => {
-      const { store, client, control, ids, spawn, done } = await setup()
-      // lead → one → two → three: the third level starts no one.
+    it('starts sub-agents at any depth, and as many at once as asked (T64)', async () => {
+      const { control, spawn, done } = await setup()
+      // lead → one → two → three → four: past the old limit of 3 levels.
       await spawn('lead', 'one', false)
       await spawn('one', 'two', false)
       await spawn('two', 'three', false)
-      expect((await control('three', 'spawn_agent', { task: 'reply ok' })).text).toBe(
-        "You are 3 levels below the main agent, the deepest HussHuss allows, so you can't start sub-agents. Do the work yourself, or say in your result what's left.",
-      )
+      expect((await control('three', 'spawn_agent', { task: 'reply ok', name: 'four', writes: false })).text).toMatch(/^Started sub-agent "four"/)
 
-      // Eight asking a question are working; those that have finished their turn aren't.
-      const askers: string[] = []
-      for (let i = 0; i < 8; i++) {
-        const started = await control('lead', 'spawn_agent', { task: 'question', name: `q${i}`, writes: false })
-        askers.push(/agent_id ([\w-]+)/.exec(started.text)![1]!)
-      }
-      const full = await control('lead', 'spawn_agent', { task: 'reply ok', writes: false })
-      expect(full.text).toBe("8 sub-agents are already working, the most HussHuss runs at once. Wait for one of yours with wait_for_agent, merge or stop ones you're done with, then start this one.")
-      // One answered and finished frees a place.
-      const asked = () => store.entries(askers[0]!).flatMap((e) => (e.event.type === 'request' ? [e.event.request.id] : []))[0]
-      await waitUntil('question', () => !!asked())
-      await client.call({ type: 'respond', agent: askers[0]!, request: asked()!, answer: { type: 'answers', answers: ['red'] } })
-      expect((await control('lead', 'wait_for_agent', { agent_id: askers[0] })).text).toContain('red')
-      expect((await control('lead', 'spawn_agent', { task: 'reply ok', writes: false })).text).toMatch(/^Started sub-agent/)
-      expect(ids.size).toBe(3)
+      // Nine asking a question work at once: past the old limit of 8.
+      for (let i = 0; i < 9; i++) expect((await control('lead', 'spawn_agent', { task: 'question', name: `q${i}`, writes: false })).text).toMatch(/^Started sub-agent/)
       await done()
     })
 
@@ -1051,6 +1039,56 @@ describe('Agentd', () => {
       await waitUntil('told', () => told(`Held sub-agent "tests" (agent_id ${ids.get('tests')}) was cancelled, so it never started: the user discarded w's branch.`))
       await waitUntil('told', () => told(`Held sub-agent "notes" (agent_id ${ids.get('notes')}) was cancelled, so it never started: tests, which it waited for, was cancelled.`))
       expect((await control('lead', 'wait_for_agent', { agent_id: ids.get('tests') })).text).toBe(`no sub-agent ${ids.get('tests')} of yours`)
+      await done()
+    })
+
+    it("holds a blocked task until the writers of what it needs are merged, and refuses one whose input hasn't started (T64)", async () => {
+      const { base, control, ids, commit, submit, merge, snapshotted, done } = await setup()
+      const task = async (title: string, blocked_by: string[] = []) => JSON.parse((await control('lead', 'create_task', { title, blocked_by })).text).task_id as string
+      const code = await task('Add mul')
+      const docs = await task('Document mul', [code])
+      expect((await control('lead', 'spawn_agent', { task: 'reply ok', name: 'docs', task_id: docs })).text).toBe(
+        '"Document mul" needs "Add mul" first, which hasn\'t started. Start it first; then start this one, which is held until that work is merged into your branch.',
+      )
+
+      const mul = /agent_id ([\w-]+)/.exec((await control('lead', 'spawn_agent', { task: 'reply ok', name: 'mul', task_id: code })).text)![1]!
+      ids.set('mul', mul)
+      await control('lead', 'wait_for_agent', { agent_id: mul })
+      await snapshotted(mul)
+      // Started right away, it is held on the writer of what it needs.
+      expect((await control('lead', 'spawn_agent', { task: 'reply ok', name: 'docs', task_id: docs })).text).toMatch(/^Held sub-agent "docs" with agent_id [\w-]+: it starts once mul is merged into your branch/)
+
+      await commit(join(base, 'trees', 'repo', `mul-${mul.replaceAll('-', '').slice(0, 8)}`), 'def add(a, b):\n    return a + b\n\ndef mul(a, b):\n    return a * b\n', 'Add mul')
+      await submit('mul')
+      expect((await merge('lead', 'mul')).text).toMatch(/Now that its wait is over: Started sub-agent "docs"/)
+      await done()
+    })
+
+    it("gives a busy sub-agent its parent's message mid-turn, and the reply goes back to the sender (T64)", async () => {
+      const { store, client, control, done } = await setup()
+      const asker = /agent_id ([\w-]+)/.exec((await control('lead', 'spawn_agent', { task: 'question', name: 'asker', writes: false })).text)![1]!
+      const asked = () => store.entries(asker).flatMap((e) => (e.event.type === 'request' ? [e.event.request.id] : []))[0]
+      await waitUntil('question', () => !!asked())
+      expect((await control('lead', 'send_to_agent', { agent_id: asker, message: 'use blue' })).text).toMatch(/^Sent to asker\. It is in the middle of a turn: it reads your message at its next step/)
+      await client.call({ type: 'respond', agent: asker, request: asked()!, answer: { type: 'answers', answers: ['red'] } })
+      // It read it in that turn, and it isn't told to the lead as yours.
+      expect((await control('lead', 'wait_for_agent', { agent_id: asker })).text).toBe('Also read: use blue')
+      await done()
+    })
+
+    it("ends a wait early when a message reaches the waiter mid-turn, such as another sub-agent's result (T64)", async () => {
+      const { lead, store, client, control, done } = await setup()
+      // The lead mid-turn, asking you a question.
+      await client.call({ type: 'send', agent: lead.id, text: 'question' })
+      await waitUntil('lead asks', () => store.entries(lead.id).some((e) => e.event.type === 'request'))
+      const start = async (name: string, task: string) => /agent_id ([\w-]+)/.exec((await control('lead', 'spawn_agent', { task, name, writes: false })).text)![1]!
+      const slow = await start('slow', 'question')
+      const waiting = control('lead', 'wait_for_agent', { agent_id: slow })
+      await new Promise((resolve) => setTimeout(resolve, 200)) // the wait is under way
+      await start('quick', 'reply done')
+      expect((await waiting).text).toBe('slow is still working. A message came for you meanwhile: the message follows this result. Act on it, then call wait_for_agent again if you still need slow.')
+      // The result reached it mid-turn, rather than waiting for its turn to end.
+      expect(store.entries(lead.id).some((e) => e.event.type === 'userMessage' && e.event.message.midTurn && e.event.message.text.includes('Sub-agent "quick"'))).toBe(true)
       await done()
     })
 
@@ -1368,7 +1406,7 @@ describe('Agentd', () => {
     }
     const control = (token: string, tool: string, args: Record<string, unknown> = {}) => callControl(join(dir.path, 'control.sock'), { token, tool, args })
     const store = Store.open(':memory:')
-    const agentd = new Agentd({ adapters: { fake: new TokenFake(undefined, control) }, stamp: 's', onQuit: () => undefined, store })
+    const agentd = new Agentd({ adapters: { fake: new TokenFake(queuedCapabilities, control) }, stamp: 's', onQuit: () => undefined, store })
     await agentd.listen(join(dir.path, 'ui.sock'), join(dir.path, 'control.sock'))
     const lists: AgentInfo[][] = []
     const entries: Entry[] = []

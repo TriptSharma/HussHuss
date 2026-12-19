@@ -55,7 +55,7 @@ export class FakeAgentAdapter implements AgentAdapter {
   private readonly transcripts = new Map<string, FakeEntry[]>()
 
   constructor(
-    capabilities: Iterable<Capability> = ['forkAtAnyMessage', 'planApproval', 'builtInQuestions', 'interrupt'],
+    capabilities: Iterable<Capability> = ['forkAtAnyMessage', 'planApproval', 'builtInQuestions', 'interrupt', 'steer'],
     /** For `call`: reaches agentd's control socket with the agent's token. */
     private readonly callTool?: AppToolCaller,
   ) {
@@ -110,6 +110,8 @@ class FakeSession implements AgentSession {
   private readonly open = new Map<RequestID, Pending>()
   private turn?: AbortController
   private ended = false
+  /** What it read mid-turn in the running turn. */
+  private steered: string[] = []
 
   constructor(
     readonly ref: SessionRef,
@@ -122,6 +124,11 @@ class FakeSession implements AgentSession {
 
   async send(message: OutgoingMessage): Promise<void> {
     if (this.ended) throw new AgentError('sessionEnded')
+    // Mid-turn it reads a message now, like Claude Code at its next step (T59): the turn ends saying what it read.
+    if (this.turn && message.steer !== undefined && this.capabilities.has('steer')) {
+      this.steered.push(message.text)
+      return this.emit({ type: 'userMessage', message: { text: message.text, author: message.author, midTurn: true } })
+    }
     this.queue.push(message)
     this.startNextTurn()
   }
@@ -172,12 +179,14 @@ class FakeSession implements AgentSession {
   }
 
   private async run(message: OutgoingMessage, signal: AbortSignal): Promise<void> {
+    this.steered = []
     this.emit({ type: 'userMessage', message })
     this.history.push({ text: message.text })
     this.emit({ type: 'turnStarted' })
     let outcome: TurnOutcome
     try {
       await this.script(message.text, signal)
+      for (const text of this.steered.splice(0)) await this.say(`Also read: ${text}`, signal)
       outcome = { type: 'completed' }
     } catch (error) {
       outcome = signal.aborted ? { type: 'interrupted' } : { type: 'failed', message: String(error) }

@@ -83,6 +83,8 @@ export type Capability =
   /** The CLI asks its own questions. Without it, questions come only through the app's `ask_user` tool. */
   | 'builtInQuestions'
   | 'interrupt'
+  /** It reads a message sent mid-turn at its next step, instead of when the turn ends (T59, T64). */
+  | 'steer'
 
 export type Capabilities = ReadonlySet<Capability>
 

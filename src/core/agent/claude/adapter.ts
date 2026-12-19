@@ -72,7 +72,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     { id: 'sonnet', note: 'balanced: most coding' },
     { id: 'haiku', note: 'fastest and cheapest: S tasks, searches, summaries' },
   ]
-  readonly capabilities: Capabilities = new Set(['forkAtAnyMessage', 'planApproval', 'builtInQuestions', 'interrupt'] as const)
+  readonly capabilities: Capabilities = new Set(['forkAtAnyMessage', 'planApproval', 'builtInQuestions', 'interrupt', 'steer'] as const)
   private readonly claude: string
 
   constructor(private readonly options: ClaudeCodeOptions) {

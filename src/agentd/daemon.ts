@@ -50,6 +50,8 @@ interface Agent {
   lastResult?: string
   /** `wait_for_agent` calls waiting for this agent's turn to end. */
   waiters: Set<(result: string) => void>
+  /** Its wait_for_agent calls under way: each ends early when a message reaches it mid-turn, so it reads that now (T64). */
+  wakes: Set<(who: string) => void>
   /** Sub-agent results that came in mid-turn, by sub-agent id: sent as one message when the turn ends,
    *  unless `wait_for_agent` picks them up first. */
   unread: Map<string, string>
@@ -91,9 +93,23 @@ interface Held {
   writes: boolean
   /** The ids of the writers it still waits for: started agents, or held ones. */
   after: string[]
+  /** The task it will do, so tasks blocked by that one wait for it too (T64). */
+  task?: string
   /** Starts it, and returns spawn_agent's usual result. */
   start: () => Promise<string>
 }
+
+/** How any agent plans work it splits (T64): a graph of what each piece needs, run as fast as that allows. */
+const GRAPH =
+  "Plan split work as a graph in the task list before you start any of it: one task per piece, with blocked_by naming the tasks whose output it needs, such as code it calls, tests or docs for new code, or a plan it follows. " +
+  'Then start them all in the same turn, in the order of the graph: tasks that need nothing run at once, the first of the longest chain first; a blocked task started with its task_id is held, and starts by itself the moment the writers of what it needs are merged into your branch. ' +
+  "Don't start a piece before what it needs is done; if part of it doesn't need that, make the part its own task."
+/** Messages reach a Claude Code agent mid-turn (T64). */
+const MID_TURN =
+  'Messages reach you mid-turn, even while you wait for a sub-agent: from the user, from your parent, and each sub-agent result. Act on each as it comes, such as merging a finished writer so the work waiting for it starts, then carry on.'
+/** A sub-agent may split its own task (T64). */
+const SPLIT =
+  "If your task has independent pieces that are each sizable (3 or more files, a module to read, a long build or test run), you may split it the same way: give each piece to a sub-agent of your own, and do small pieces yourself. Each costs tokens and time to start, so don't split small work."
 
 /**
  * The main agent's role (T34): a read-only coordinator that plans with the task list, delegates every
@@ -101,12 +117,13 @@ interface Held {
  */
 const COORDINATOR = [
   'You are the main agent in HussHuss, a coordinator. You can read this project but not change it, on purpose: sub-agents make the changes, and you plan, check and merge their work.',
-  "Plan before you start anything. Split the request into tasks in the session's task list with create_task. When a task needs another's result, such as docs or tests for new code, or a change that calls a new function, give it blocked_by.",
-  'Start a sub-agent for each task that is ready, with spawn_agent and its task_id. Tasks that wait for nothing can run at the same time. Give each sub-agent everything it needs: it sees nothing of this conversation.',
+  "Plan before you start anything. Split the request into tasks in the session's task list with create_task.",
+  GRAPH,
+  'Start a sub-agent for each task with spawn_agent and its task_id. Give each sub-agent everything it needs: it sees nothing of this conversation. A sub-agent may split a big task of its own the same way, so give a big area to one sub-agent rather than its every piece.',
   "A writing sub-agent gets its own git branch and worktree, from your folder's last commit. Use writes: false for research or review.",
   "After starting sub-agents, wait for them with wait_for_agent in the same turn, then reply. If you end your turn instead, each result that comes back while you're idle starts a turn of its own, which costs more. End your turn without waiting only when the work will take long and the user may want you meanwhile.",
   "When a writer hands in its report, read it and check its changes, then merge it into this session's branch with merge_agent, which marks its task done. If something is wrong, ask it for changes with send_to_agent rather than starting over.",
-  "A blocked task must start from a branch that has the work it waits for. Start it with after set to the writers of those tasks: it is held, and starts by itself once they are merged into your branch. The merge result says when it starts, then wait for it.",
+  'A held task starts from your branch once the work it needs is merged; the merge result says when it starts, then wait for it.',
   "A merge result also lists your writers still at work on branches from before that merge. If one of them needs the change, tell it with send_to_agent to merge your branch and adapt.",
   "Before you report back, read the merged result as a whole. If the parts don't fit together, start a follow-up task instead of passing the problem on.",
   'Use ask_user only for a decision you cannot make yourself; otherwise decide, and say what you assumed. Stop work that is no longer needed with stop_agent.',
@@ -124,9 +141,10 @@ const LEAD = [
     "M: 3–6 files, or a module to read first; do it yourself when it's the only piece. L: many files or areas, long runs such as tests or builds, or a big read; give it to a sub-agent.",
   'When you split work into pieces that run at the same time, give every M or L piece to a sub-agent and only coordinate. Everything you read and write stays in your context and is resent with each of your later calls (waiting, checking, merging), so a piece you do yourself costs several times what its sub-agent would.',
   "Start a sub-agent only with a reason: parallel, independent sizable pieces at the same time; context, a broad search or review that would fill your context (writes: false); isolation, a risky change kept on its own branch; other-cli, another CLI or model. Give spawn_agent its size and reason.",
-  "For work in parts, plan it in the session's task list with create_task, each with a size, and give a task blocked_by when it needs another's result. Mark a task you do yourself inProgress, which makes it yours, then done, so its cost is measured.",
+  "For work in parts, plan it in the session's task list with create_task, each with a size. " + GRAPH,
+  'Mark a task you do yourself inProgress, which makes it yours, then done, so its cost is measured. A sub-agent may split a big task of its own the same way, so give a big area to one sub-agent rather than its every piece.',
   'A writing sub-agent starts from your last commit, and merge_agent needs a clean folder: commit your changes before either.',
-  "After starting sub-agents, wait for them with wait_for_agent in the same turn. When a writer hands in its report, check its changes and merge it with merge_agent; if something is wrong, ask it for changes with send_to_agent. A task blocked on writers' work starts with after set to them.",
+  "After starting sub-agents, wait for them with wait_for_agent in the same turn. When a writer hands in its report, check its changes and merge it with merge_agent; if something is wrong, ask it for changes with send_to_agent.",
   'Before you report back, read the result as a whole. Use ask_user only for a decision you cannot make yourself; otherwise decide, and say what you assumed.',
 ].join(' ')
 /** A writing sub-agent on its own branch: what finishing means. */
@@ -134,7 +152,14 @@ const WORKER = [
   'You are a sub-agent in HussHuss, working on your own git branch in this folder.',
   'When your task is done, commit your changes, then call the husshuss submit_work tool with your completion report: the goal in your own words, your approach with the files you touched, and each assumption you made without being told.',
   'Your branch cannot be merged without the report. Make it your last step: once you call it, end your turn without changing anything more. Your parent gets the report instead of your last message, so put everything it needs in the report.',
-  'A writing sub-agent you start begins from your last commit, without your uncommitted changes: commit what it needs first. Once you have checked its report, merge it into your branch with merge_agent.',
+  SPLIT,
+  GRAPH,
+  'A writing sub-agent you start begins from your last commit, without your uncommitted changes: commit what it needs first. Wait for your sub-agents in the same turn, and once you have checked a report, merge it into your branch with merge_agent, all before your own report.',
+].join(' ')
+/** A read-only sub-agent (T64): it may split a broad search or review. */
+const READER = [
+  'You are a read-only sub-agent in HussHuss: you read and report, and change nothing. Your last message is your result, so put everything your parent needs in it.',
+  "If your task covers independent areas that are each sizable, such as several modules to search or review, you may give each to a read-only sub-agent of your own (spawn_agent with writes: false), wait for them in the same turn, and combine what they find. Each costs tokens and time to start, so don't split small work.",
 ].join(' ')
 /** What an agent gets with your message mid-turn (T59): it decides whether the message changes its work or is a new task for a sub-agent. */
 const steerNote = (agent: Agent, text: string): string =>
@@ -144,13 +169,26 @@ const steerNote = (agent: Agent, text: string): string =>
 
 const quote = (text: string) => text.replace(/^/gm, '> ')
 
+/** What an agent gets with another agent's message mid-turn (T64): like yours, it decides whether it changes its work. */
+const messageNote = (from: string, text: string, readOnly: boolean): string =>
+  `${from} sent this while you were working:\n${quote(text)}\n\nDecide what it needs. If it changes or adds to your task, take it into account now. If it's separate work, ${readOnly ? '' : "do it yourself after your task if it's small, or "}start a sub-agent of your own for it with spawn_agent. Then carry on with your task.`
+/** What an agent gets with news from HussHuss mid-turn (T64), such as a sub-agent's result. */
+const newsNote = (text: string): string =>
+  `This came while you were working:\n${quote(text)}\n\nAct on it now if it affects your work, such as checking and merging a finished writer so the work waiting for it starts, or telling the sub-agents it affects. Then carry on.`
+/** Whether its CLI reads a message mid-turn at its next step (Claude Code), or only when the turn ends (Codex). */
+const steers = (agent: Agent) => agent.info.capabilities.includes('steer')
+
 /** A tool argument that must be one of `values`. */
 function oneOf<T extends string>(value: unknown, values: readonly T[], name: string): T {
   if (values.includes(value as T)) return value as T
   throw new Error(`${name} must be one of: ${values.join(', ')}`)
 }
 
-const instructionsFor = (readOnly: boolean, parent?: Agent, worktree?: WorktreeRow) => (!parent ? (readOnly ? COORDINATOR : LEAD) : worktree ? WORKER : undefined)
+/** An agent's role, and for a CLI that reads messages mid-turn, that it does (T64). */
+const instructionsFor = (readOnly: boolean, steer: boolean, parent?: Agent, worktree?: WorktreeRow) => {
+  const role = !parent ? (readOnly ? COORDINATOR : LEAD) : worktree ? WORKER : readOnly ? READER : undefined
+  return role && steer ? `${role} ${MID_TURN}` : role
+}
 
 /** A report as the parent reads it, with the result. */
 const reportText = (report: Report) =>
@@ -204,12 +242,6 @@ function trackSpent(agent: Agent, event: AgentEvent, at: number): void {
   agent.calls.push({ at, spent })
   agent.info.spent = addSpent(agent.info.spent, spent)
 }
-/** How far below the main agent a sub-agent may be (T35): one at this depth starts none. */
-const MAX_DEPTH = 3
-/** How many sub-agents may work at once across the app (T35). */
-const MAX_WORKING = 8
-/** A sub-agent mid-turn, or not yet through its first: what MAX_WORKING counts. Main agents are yours, so they don't count. */
-const working = (agent: Agent) => !!agent.parent && isRunning(agent) && (agent.info.status !== 'idle' || agent.lastResult === undefined)
 
 const MESSAGE_EVENTS = new Set(['messageStarted', 'textDelta', 'messageFinished'])
 
@@ -371,6 +403,7 @@ export class Agentd {
       turnText: new Map(),
       calls: [],
       waiters: new Set(),
+      wakes: new Set(),
       unread: new Map(stored.unread),
       project: stored.project,
       sessionBranch: stored.sessionBranch,
@@ -410,7 +443,7 @@ export class Agentd {
     try {
       const token = randomBytes(16).toString('hex')
       const history = this.store.entries(info.id).map(({ event }) => event)
-      const config = { agentID: info.id, name: info.name, workingDirectory: info.workingDirectory, readOnly: agent.readOnly, model: info.model, instructions: instructionsFor(agent.readOnly, agent.parent, agent.worktree), agentToken: token, history }
+      const config = { agentID: info.id, name: info.name, workingDirectory: info.workingDirectory, readOnly: agent.readOnly, model: info.model, instructions: instructionsFor(agent.readOnly, steers(agent), agent.parent, agent.worktree), agentToken: token, history }
       const session = await adapter.resume(agent.session.ref, config)
       const window = await this.windowOf(info.id)
       this.store.resumed(info.id, { tmuxWindow: window, sessionRef: session.ref, token })
@@ -597,10 +630,6 @@ export class Agentd {
         if (writing)
           throw new Error(`${writing.info.name} is writing in ${folder}. This folder has no git branches to keep writers apart, so only one works there at a time: wait for it with wait_for_agent, then start the next.`)
         if (caller.stopping) throw new Error('You are being stopped, so you can start no sub-agents.')
-        if (depth(caller) >= MAX_DEPTH)
-          throw new Error(`You are ${MAX_DEPTH} levels below the main agent, the deepest HussHuss allows, so you can't start sub-agents. Do the work yourself, or say in your result what's left.`)
-        if ([...this.agents.values()].filter(working).length >= MAX_WORKING)
-          throw new Error(`${MAX_WORKING} sub-agents are already working, the most HussHuss runs at once. Wait for one of yours with wait_for_agent, merge or stop ones you're done with, then start this one.`)
         const taskID = text(args.task_id)
         const todo = taskID ? this.store.tasks(caller.info.id).find((t) => t.id === taskID) : undefined
         if (taskID && !todo) throw new Error(`no task ${taskID} in this session's list`)
@@ -616,9 +645,10 @@ export class Agentd {
         if (todo && (size !== todo.size || reason)) this.store.updateTask(caller.info.id, todo.id, { ...(size && { size }), ...(reason && { reason }) })
         const id = randomUUID()
         const start = () => this.startChild(caller, id, { kind, name, task, writes, todo, model })
-        const after = this.waitsFor(caller, args.after)
+        // A blocked task waits for the writers of what it needs (T64), so it starts the moment they're merged.
+        const after = [...new Set([...this.waitsFor(caller, args.after), ...(todo ? this.inputsOf(caller, todo) : [])])]
         if (!after.length) return start()
-        this.held.set(id, { caller, name, writes, after, start })
+        this.held.set(id, { caller, name, writes, after, start, task: todo?.id })
         const them = after.length === 1 ? 'it' : 'them'
         return (
           `Held sub-agent "${name}" with agent_id ${id}: it starts once ${this.names(after)} ${after.length === 1 ? 'is' : 'are'} merged into your branch, so its work starts from theirs. ` +
@@ -661,12 +691,18 @@ export class Agentd {
           return target.lastResult ?? `${target.info.name} has ended.`
         }
         return new Promise((resolve) => {
-          const waiter = (result: string) => (clearTimeout(timer), resolve(result))
-          const timer = setTimeout(() => {
-            target.waiters.delete(waiter)
-            resolve(`${target.info.name} is still working after ${seconds} seconds. Call wait_for_agent again to keep waiting.`)
-          }, seconds * 1000)
-          target.waiters.add(waiter)
+          const { name } = target.info
+          const finish = (result: string) => {
+            clearTimeout(timer)
+            target.waiters.delete(finish)
+            caller.wakes.delete(wake)
+            resolve(result)
+          }
+          // A message for the waiter comes after this result, so it reads it now rather than when the wait ends (T64).
+          const wake = (who: string) => finish(`${name} is still working. ${who} meanwhile: the message follows this result. Act on it, then call wait_for_agent again if you still need ${name}.`)
+          const timer = setTimeout(() => finish(`${name} is still working after ${seconds} seconds. Call wait_for_agent again to keep waiting.`), seconds * 1000)
+          target.waiters.add(finish)
+          caller.wakes.add(wake)
         })
       }
       case 'list_agents': {
@@ -789,6 +825,27 @@ export class Agentd {
     })
   }
 
+  /**
+   * The writers a blocked task waits for (T64): for each task it's blocked by that isn't done, the caller's writer on it,
+   * started or held. A blocking task with no such writer is refused, with what to do instead.
+   */
+  private inputsOf(caller: Agent, task: Task): string[] {
+    const tasks = this.store.tasks(caller.info.id)
+    return task.blockedBy.flatMap((id) => {
+      const input = tasks.find((t) => t.id === id)
+      if (!input || input.status === 'done') return []
+      const needs = `"${task.title}" needs "${input.title}" first`
+      const held = [...this.held].find(([, h]) => h.caller === caller && h.task === input.id)
+      if (held) return held[1].writes ? [held[0]] : this.fail(`${needs}, and ${held[1].name} does it read-only, so it is never merged: wait for it, then start this task with what it found.`)
+      const doer = input.assignee ? this.agents.get(input.assignee) : undefined
+      if (doer === caller) return this.fail(`${needs}, which you're doing yourself: finish it, commit and mark it done, then start this one.`)
+      if (!doer) return this.fail(`${needs}, which hasn't started. Start it first; then start this one, which is held until that work is merged into your branch.`)
+      if (doer.parent !== caller || !doer.worktree || !ownBranch(caller)) return this.fail(`${needs}, and ${doer.info.name} isn't a writer you started, so its work isn't merged into your branch: wait for it, then start this one.`)
+      if (doer.info.removed || doer.info.status === 'failed') return this.fail(`${needs}, and ${doer.info.name} ${doer.info.removed ? 'was discarded' : 'failed'}: redo it, or change what this task is blocked by.`)
+      return [doer.info.id]
+    })
+  }
+
   /** Agents' names, by id, for messages: started agents or held ones. */
   private names(ids: string[]): string {
     const names = ids.map((id) => this.agents.get(id)?.info.name ?? this.held.get(id)?.name ?? id)
@@ -848,10 +905,12 @@ export class Agentd {
     if (!message) throw new Error('send_to_agent needs a message')
     const busy = isRunning(target) && target.info.status !== 'idle'
     const body = target.parent === caller ? message : `From ${caller.info.name}:\n\n${message}`
+    const now = busy && steers(target)
     const send = (note?: string) => {
       target.lastResult = undefined
       target.replyTo = caller
-      return target.session.send({ text: note ? `${note}\n\n${body}` : body, author: 'parent' })
+      const from = target.parent === caller ? `Your parent, ${caller.info.name},` : caller.info.name
+      return target.session.send({ text: note ? `${note}\n\n${body}` : body, author: 'parent', ...(now && { steer: messageNote(from, message, target.readOnly) }) })
     }
     let sent: Promise<void> | undefined
     if (!isRunning(target)) {
@@ -862,7 +921,7 @@ export class Agentd {
     await (sent ?? send())
     return (
       `Sent to ${name}. ` +
-      (busy ? 'It is in the middle of a turn: it reads your message when that turn ends. ' : '') +
+      (now ? 'It is in the middle of a turn: it reads your message at its next step and decides whether it changes its work. ' : busy ? 'It is in the middle of a turn: it reads your message when that turn ends. ' : '') +
       'Its reply comes back to you like a result: call wait_for_agent, or it is sent to you as a message.'
     )
   }
@@ -1135,7 +1194,7 @@ export class Agentd {
     const workingDirectory = tree?.directory ?? folder
     const yours = parent ? this.projectOf(parent) : folder
     const session = await this.startIn(tree, yours, () =>
-      adapter.launch({ agentID: id, name, workingDirectory, readOnly, model, instructions: instructionsFor(readOnly, parent, own), agentToken: token }),
+      adapter.launch({ agentID: id, name, workingDirectory, readOnly, model, instructions: instructionsFor(readOnly, adapter.capabilities.has('steer'), parent, own), agentToken: token }),
     )
     const sessionBranch = branch && { base: branch.baseBranch, branch: branch.branch, worktree: branch.path }
     const project = parent ? undefined : folder
@@ -1192,7 +1251,7 @@ export class Agentd {
     const workingDirectory = tree?.directory ?? original.info.workingDirectory
     const worktree = place === 'same' ? original.worktree : own && { branch: own.branch, path: own.path }
     const { model } = original.info
-    const config = { agentID: id, name, workingDirectory, readOnly, model, instructions: instructionsFor(readOnly, parent, worktree), agentToken: token, history: entries.map(({ event }) => event) }
+    const config = { agentID: id, name, workingDirectory, readOnly, model, instructions: instructionsFor(readOnly, adapter.capabilities.has('steer'), parent, worktree), agentToken: token, history: entries.map(({ event }) => event) }
     const session = await this.startIn(tree, tree ? this.projectOf(original) : '', () =>
       message === undefined ? adapter.launch(config) : adapter.fork(original.session.ref, message, config),
     )
@@ -1231,7 +1290,7 @@ export class Agentd {
     this.store.addAgent({ ...row, tmuxWindow: window, sessionRef: session.ref })
     const agent: Agent = {
       ...{ info, session, readOnly, window, parent, project, sessionBranch, worktree, origin },
-      ...{ watchers: new Set(), answers: new Map(), turnText: new Map(), calls: [], waiters: new Set(), unread: new Map(), tracker: new AgentStatusTracker(), asks: new Map() },
+      ...{ watchers: new Set(), answers: new Map(), turnText: new Map(), calls: [], waiters: new Set(), wakes: new Set(), unread: new Map(), tracker: new AgentStatusTracker(), asks: new Map() },
     }
     // A fork counts the conversation it starts with, as it will after a restart, when that comes from the store.
     for (const { event, at = 0 } of row.fork?.entries ?? []) trackSpent(agent, event, at)
@@ -1546,7 +1605,12 @@ export class Agentd {
   private trackResult(agent: Agent, event: AgentEvent, live = true): void {
     switch (event.type) {
       case 'userMessage':
-        if (event.message.midTurn) return void (live && (agent.steered ??= []).push(event.message.text))
+        if (event.message.midTurn) {
+          if (!live) return
+          if (event.message.author === 'user') (agent.steered ??= []).push(event.message.text)
+          for (const wake of agent.wakes) wake(event.message.author === 'user' ? 'The user wrote to you' : 'A message came for you')
+          return
+        }
         agent.lastSteered = undefined
         return void (agent.fromUser = event.message.author === 'user' ? event.message.text : undefined)
       case 'turnStarted':
@@ -1610,11 +1674,15 @@ export class Agentd {
     if (to) this.tell(to, agent.info.id, `Sub-agent "${agent.info.name}" (agent_id ${agent.info.id}) finished:\n\n${result}`)
   }
 
-  /** A message from the app to a running agent: now if it's idle, otherwise held under `key` until its turn ends. */
+  /**
+   * A message from the app to a running agent: now if it's idle. Mid-turn, a CLI that steers reads it at its next step (T64);
+   * otherwise, or while its sub-agents are brought back, it's held under `key` until its turn ends.
+   */
   private tell(agent: Agent, key: string, text: string): void {
     if (!isRunning(agent)) return
-    if (agent.info.status !== 'idle' || agent.restoring) return void (agent.unread.set(key, text), this.saveUnread(agent))
-    agent.session.send({ text, author: 'system' }).catch(() => undefined) // it ended meanwhile
+    const busy = agent.info.status !== 'idle'
+    if (agent.restoring || (busy && !steers(agent))) return void (agent.unread.set(key, text), this.saveUnread(agent))
+    agent.session.send({ text, author: 'system', ...(busy && { steer: newsNote(text) }) }).catch(() => undefined) // it ended meanwhile
   }
 
   /** The kinds it can run: an adapter is missing when its CLI isn't installed. */
