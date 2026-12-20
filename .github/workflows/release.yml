@@ -107,11 +107,11 @@ jobs:
           path: release
           merge-multiple: true
 
-      # install.sh names this repository, so `curl …/releases/latest/download/install.sh | bash` needs no
-      # editing; the copy in the repository keeps its placeholder, overridable with HUSSHUSS_REPO.
+      # install.sh names this repository, so `curl …/releases/latest/download/install.sh | bash` works from a fork
+      # too; the copy in the repository names TriptSharma/HussHuss, overridable with HUSSHUSS_REPO.
       - name: install.sh for this repository
         run: |
-          sed 's|^HUSSHUSS_REPO="${HUSSHUSS_REPO:-OWNER/HussHuss}"$|HUSSHUSS_REPO="${HUSSHUSS_REPO:-${{ github.repository }}}"|' install.sh >release/install.sh
+          sed 's|^HUSSHUSS_REPO="${HUSSHUSS_REPO:-[^}]*}"$|HUSSHUSS_REPO="${HUSSHUSS_REPO:-${{ github.repository }}}"|' install.sh >release/install.sh
           grep -qxF 'HUSSHUSS_REPO="${HUSSHUSS_REPO:-${{ github.repository }}}"' release/install.sh
           bash -n release/install.sh
 

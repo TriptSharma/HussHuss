@@ -52,5 +52,5 @@ scripts/test-install.sh  # install.sh against dist/ served on 127.0.0.1, into te
 
 ## Before the first release
 
-- **Set the repository in `install.sh`.** `HUSSHUSS_REPO` at the top says `OWNER/HussHuss`. The copy attached to each release gets the real one from the workflow. The copy in the repository (its raw URL) needs it edited once, or `HUSSHUSS_REPO=owner/repo` in the environment.
+- **The repository in `install.sh`.** `HUSSHUSS_REPO` at the top says `TriptSharma/HussHuss`. The copy attached to each release gets the repository it was built in from the workflow, so a fork's releases point at the fork. `HUSSHUSS_REPO=owner/repo` in the environment overrides both.
 - **Decide `-L` vs `-S` for the tmux socket** (reports/I3.md recommends `-S` before the first release).

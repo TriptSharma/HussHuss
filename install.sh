@@ -1,7 +1,7 @@
 #!/bin/bash
 # Installs HussHuss from its GitHub Releases:
 #
-#   curl -fsSL https://github.com/OWNER/HussHuss/releases/latest/download/install.sh | bash
+#   curl -fsSL https://github.com/TriptSharma/HussHuss/releases/latest/download/install.sh | bash
 #   curl -fsSL … | bash -s -- 0.2.0          # a given version
 #   curl -fsSL … | bash -s -- --dry-run      # check and download, change nothing
 #
@@ -27,7 +27,7 @@
 # Works with macOS's bash 3.2 and with zsh. Everything runs from main at the very end, so a download
 # cut short runs nothing.
 
-HUSSHUSS_REPO="${HUSSHUSS_REPO:-OWNER/HussHuss}"
+HUSSHUSS_REPO="${HUSSHUSS_REPO:-TriptSharma/HussHuss}"
 
 set -euo pipefail
 
