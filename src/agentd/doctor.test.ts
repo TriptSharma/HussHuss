@@ -122,6 +122,14 @@ describe('doctor', () => {
     expect(byID(report).git).toMatchObject({ status: 'missing', message: placeholder, actions: [{ kind: 'install', command: 'xcode-select --install' }, { kind: 'choosePath' }] })
   })
 
+  it("checks and signs in to Codex in HussHuss's own Codex folder, not the user's ~/.codex (T46)", async () => {
+    const { host, calls } = fakeHost({ '/c/codex': SIGNED_OUT_CODEX })
+    const home = '/Users/me/Library/Application Support/HussHuss/codex'
+    const report = await new AgentdDoctor(fakeTools(toolReport({ ...BASE, codex: '/c/codex' })), host, undefined, home).run()
+    expect(calls[0]).toMatchObject({ command: '/c/codex', args: ['login', 'status'], env: { CODEX_HOME: home } })
+    expect(byID(report)['codex-signin']!.actions).toMatchObject([{ command: `CODEX_HOME='${home}' /c/codex login` }])
+  })
+
   it("a sign-in check that hangs is a warning, and doesn't block the CLI", async () => {
     const { host } = fakeHost({ '/c/claude': 'hang' })
     const report = await new AgentdDoctor(fakeTools(toolReport({ ...BASE, claude: '/c/claude' })), host).run()

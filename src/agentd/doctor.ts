@@ -23,6 +23,8 @@ export class AgentdDoctor {
     private readonly tools: ToolsHost,
     private readonly host: DiscoveryHost,
     private readonly timeoutMs = SIGN_IN_TIMEOUT_MS,
+    /** HussHuss's own Codex folder (T46): Codex's sign-in is checked, and done, there, as its agents run. */
+    private readonly codexHome?: string,
   ) {}
 
   /** The checklist now; with `rescan`, after looking for the tools again (Check again). */
@@ -49,6 +51,7 @@ export class AgentdDoctor {
       if (value) env[key] = value
     }
     env.HOME ??= this.host.home
+    if (this.codexHome) env.CODEX_HOME = this.codexHome
     return env
   }
 
@@ -66,7 +69,7 @@ export class AgentdDoctor {
   private installContext(report: ToolReport): InstallContext {
     const platform = platformFor()
     const find = (name: string) => report.agentPath.split(platform.pathDelimiter).map((dir) => join(dir, name)).find((path) => this.host.isExecutable(path))
-    return { npm: find('npm'), brew: find('brew') }
+    return { npm: find('npm'), brew: find('brew'), codexHome: this.codexHome }
   }
 }
 

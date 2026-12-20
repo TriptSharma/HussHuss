@@ -79,6 +79,8 @@ export const CLI_LABEL: Record<AgentCli, string> = { claude: 'Claude Code', code
 export interface InstallContext {
   npm?: string
   brew?: string
+  /** HussHuss's own Codex folder (T46): its agents' login, apart from the user's `~/.codex`. */
+  codexHome?: string
 }
 
 /** The official install commands (checked 2026-12 against code.claude.com/docs/en/setup and github.com/openai/codex). */
@@ -108,9 +110,10 @@ const shellWord = (arg: string) => (/^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg
 const choosePath = (tool: ToolName): FixAction => ({ kind: 'choosePath', id: 'choose-path', label: 'Choose path…', tool })
 
 /** The sign-in command, run with the CLI found: Claude Code's `auth login` and Codex's `login` open the browser. */
-function signInAction(cli: AgentCli, path: string): FixAction {
+function signInAction(cli: AgentCli, path: string, codexHome?: string): FixAction {
   const args = cli === 'claude' ? ['auth', 'login'] : ['login']
-  return { kind: 'signIn', id: 'sign-in', label: 'Sign in', command: [path, ...args].map(shellWord).join(' ') }
+  const env = cli === 'codex' && codexHome ? `CODEX_HOME=${shellWord(codexHome)} ` : ''
+  return { kind: 'signIn', id: 'sign-in', label: 'Sign in', command: env + [path, ...args].map(shellWord).join(' ') }
 }
 
 /** The checklist from a tool scan and the sign-in checks of the CLIs that are installed. */
@@ -142,7 +145,7 @@ export function diagnose(report: ToolReport, signIns: Partial<Record<AgentCli, S
     const path = tools[cli].path
     if (!path) continue
     const signIn = signIns[cli] ?? { state: 'unknown' }
-    const signInCheck: DoctorCheck = { id: `${cli}-signin`, title: `${label} sign-in`, status: 'ok', message: '', required, actions: [signInAction(cli, path)] }
+    const signInCheck: DoctorCheck = { id: `${cli}-signin`, title: `${label} sign-in`, status: 'ok', message: '', required, actions: [signInAction(cli, path, context.codexHome)] }
     if (signIn.state === 'signedIn') signInCheck.message = `Signed in${signIn.detail ? ` (${signIn.detail})` : ''}.`
     else if (signIn.state === 'signedOut') Object.assign(signInCheck, { status: 'missing', message: `Not signed in. Sign in opens ${label}'s sign-in in your browser.` })
     else Object.assign(signInCheck, { status: 'warning', message: `${signIn.detail ?? "Couldn't tell whether you're signed in"}. Chats may ask you to sign in.` })

@@ -66,7 +66,7 @@ tools
       hub,
       worktrees: new WorktreeManager(join(dirname(socket), 'worktrees')),
       tools,
-      doctor: new AgentdDoctor(tools, host),
+      doctor: new AgentdDoctor(tools, host, undefined, codexHome),
     })
     return agentd.listen(socket)
   }) // refuses when another agentd answers, so the runner socket is free after it
