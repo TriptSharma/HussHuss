@@ -3,8 +3,8 @@ import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { useEffect, useRef } from 'react'
 
-/** The agent's tmux pane, live: what `tmux attach` would show, with keys going straight to the pane. */
-export function TerminalView({ agent }: { agent: string }) {
+/** The agent's tmux pane (or a setup terminal's, I2), live: what `tmux attach` would show, with keys going straight to the pane. */
+export function TerminalView({ agent, label = 'Agent terminal' }: { agent: string; label?: string }) {
   const host = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const element = host.current!
@@ -41,5 +41,5 @@ export function TerminalView({ agent }: { agent: string }) {
       term.dispose()
     }
   }, [agent])
-  return <div ref={host} className="terminal" role="region" aria-label="Agent terminal" />
+  return <div ref={host} className="terminal" role="region" aria-label={label} />
 }

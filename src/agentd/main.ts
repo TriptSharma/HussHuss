@@ -1,24 +1,27 @@
-import { mkdirSync, statSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
-import { ClaudeCodeAdapter, locateClaude } from '../core/agent/claude/adapter'
-import { CodexAdapter, locateCodex } from '../core/agent/codex/adapter'
+import { ClaudeCodeAdapter } from '../core/agent/claude/adapter'
+import { CodexAdapter } from '../core/agent/codex/adapter'
 import { FakeAgentAdapter } from '../core/agent/fake'
 import { RunnerHub } from '../core/agent/runner-link'
+import { bundleGuard } from '../core/agentd-handover'
 import { TmuxServer } from '../core/tmux/server'
-import { Tmux, locateTmux } from '../core/tmux/tmux'
-import { uiSocketPath } from '../core/paths'
+import { Tmux } from '../core/tmux/tmux'
+import { type ToolReport, nodeHost } from '../core/tools'
+import { buildStamp, uiSocketPath } from '../core/paths'
 import { Agentd } from './daemon'
+import { AgentdDoctor } from './doctor'
 import { Store } from './store'
+import { AgentdTools } from './tools'
 import { WorktreeManager } from './worktrees'
 
 // agentd: the background helper that owns the agents (DESIGN.md §3.1). Runs as a plain Node script on
-// Electron's own Node (ELECTRON_RUN_AS_NODE=1). Usage: agentd [--tmux-config <path>] [--socket <path>]
+// Electron's own Node (ELECTRON_RUN_AS_NODE=1). Usage: agentd [--tmux-config <path>] [--socket <path>] [--bundled-tmux <path>]
 // shortcut: started detached by the app, not yet registered as a LaunchAgent through SMAppService.
 
-const { values } = parseArgs({ options: { 'tmux-config': { type: 'string' }, socket: { type: 'string' } } })
+const { values } = parseArgs({ options: { 'tmux-config': { type: 'string' }, socket: { type: 'string' }, 'bundled-tmux': { type: 'string' } } })
 const tmuxConfig = values['tmux-config'] ?? join(__dirname, '../../config/tmux.conf')
-const tmux = locateTmux() ? new TmuxServer(new Tmux(tmuxConfig)) : undefined
 const runner = join(__dirname, 'runner.js')
 const socket = values.socket ?? uiSocketPath()
 // The store sits beside the socket, so a test agentd with its own socket also has its own store.
@@ -30,29 +33,50 @@ const mcp = { script: join(__dirname, 'mcp.js'), socket: control }
 const codexHome = join(dirname(socket), 'codex')
 mkdirSync(codexHome, { recursive: true, mode: 0o700 })
 const hub = new RunnerHub(join(dirname(socket), 'runner.sock'))
+// Once an update has replaced the app under this agentd, its runners would start from the new build: refuse
+// until the new app replaces this agentd (I5). Not under `npm run dev`, where the executable is node_modules' Electron.
+const refuseStart = process.execPath.includes('/node_modules/') ? undefined : bundleGuard(process.execPath)
 // The agents keep running in tmux: the next agentd reattaches them. Not hub.close(): it would wait for
 // the runners' connections, which only this process exiting drops.
-const quit = () => void agentd.close().then(() => (store.close(), process.exit(0)))
+const quit = () => void agentd?.close().then(() => (store.close(), process.exit(0)))
 
-const agentd = new Agentd({
-  adapters: {
-    'claude-code': tmux && locateClaude() ? new ClaudeCodeAdapter({ tmux, script: runner, hub, mcp }) : undefined,
-    codex: tmux && locateCodex() ? new CodexAdapter({ tmux, script: runner, hub, mcp, home: codexHome }) : undefined,
-    fake: new FakeAgentAdapter(),
-  },
-  stamp: String(statSync(__filename).mtimeMs),
-  onQuit: quit,
-  store,
-  tmux,
-  hub,
-  worktrees: new WorktreeManager(join(dirname(socket), 'worktrees')),
-})
+// tmux and the CLIs where tool discovery finds them (src/core/tools, I1): your paths for them, your login shell's PATH, the usual install folders.
+let tmux: TmuxServer | undefined
+let agentd: Agentd | undefined
+const adaptersFor = (report: ToolReport) => {
+  // A tmux found later is used once; replacing one in use waits for a restart (Agentd.useTools).
+  const tmuxPath = report.tools.tmux.path
+  if (!tmux && tmuxPath) tmux = new TmuxServer(new Tmux(tmuxConfig, undefined, tmuxPath))
+  const { claude, codex } = report.tools
+  return {
+    'claude-code': tmux && claude.path ? new ClaudeCodeAdapter({ tmux, script: runner, hub, mcp, claude: claude.path, refuseStart }) : undefined,
+    codex: tmux && codex.path ? new CodexAdapter({ tmux, script: runner, hub, mcp, codex: codex.path, refuseStart }) : undefined,
+  }
+}
+const host = nodeHost()
+const tools = new AgentdTools(store, host, (report) => agentd?.useTools(adaptersFor(report), tmux), { bundledTmux: values['bundled-tmux'] })
 
-agentd
-  .listen(socket) // refuses when another agentd answers, so the runner socket is free after it
+tools
+  .start()
+  .then((report) => {
+    for (const status of Object.values(report.tools)) console.log(status.path ? `${status.tool}: ${status.path} (${status.source}${status.version ? `, ${status.version}` : ''})` : `${status.tool}: ${status.error}`)
+    if (report.shellError) console.log(report.shellError)
+    agentd = new Agentd({
+      adapters: { ...adaptersFor(report), fake: new FakeAgentAdapter() },
+      stamp: buildStamp(__filename),
+      onQuit: quit,
+      store,
+      tmux,
+      hub,
+      worktrees: new WorktreeManager(join(dirname(socket), 'worktrees')),
+      tools,
+      doctor: new AgentdDoctor(tools, host, undefined, codexHome),
+    })
+    return agentd.listen(socket)
+  }) // refuses when another agentd answers, so the runner socket is free after it
   .then(() => hub.listen())
-  .then(() => agentd.reattach())
-  .then(() => agentd.listenControl(control))
+  .then(() => agentd!.reattach())
+  .then(() => agentd!.listenControl(control))
   .then(
     () => console.log(`agentd ${process.pid} listening`),
     (error: unknown) => {

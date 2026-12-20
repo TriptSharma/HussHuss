@@ -1,12 +1,15 @@
 import { spawn } from 'node:child_process'
-import { mkdirSync, openSync, statSync } from 'node:fs'
+import { mkdirSync, openSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { BrowserWindow, Menu, Notification, app, dialog, ipcMain } from 'electron'
 import type { AgentKind, Answer } from '../core/agent/interface'
 import { UiClient, UiError } from '../core/ui-client'
-import { supportDir, uiSocketPath } from '../core/paths'
-import type { AgentInfo, UiCall } from '../core/ui-protocol'
+import { buildStamp, supportDir, uiSocketPath } from '../core/paths'
+import { bundledTool } from '../core/tools/bundled'
+import { RUNNER_PROTOCOL } from '../core/agent/runner-link'
+import { handover } from '../core/agentd-handover'
+import type { AgentInfo, AgentdHello, DoctorCheck, DoctorReport, ToolName, UiCall } from '../core/ui-protocol'
 import type { OpenTarget } from '../preload/api'
 import { notifier } from './notifier'
 
@@ -15,6 +18,8 @@ import { notifier } from './notifier'
 
 const agentdScript = join(__dirname, 'agentd.js')
 const tmuxConfig = app.isPackaged ? join(process.resourcesPath, 'tmux.conf') : join(app.getAppPath(), 'config/tmux.conf')
+/** The tmux inside the packaged app (I3); `npm run dev` has none and agentd uses the system's. */
+const tmuxExecutable = app.isPackaged ? bundledTool('tmux', process.resourcesPath) : undefined
 
 let client: UiClient | undefined
 let connecting: Promise<UiClient> | undefined
@@ -23,6 +28,14 @@ let agents: AgentInfo[] = []
 const watched = new Set<string>()
 /** Open raw terminals and their sizes; reopened after agentd restarts. */
 const terminals = new Map<string, { cols: number; rows: number }>()
+
+/**
+ * Set while an agentd from another build, whose runners we can't talk to, still runs agents (I5): we use it
+ * until they've stopped, then replace it. The number is its agents still running.
+ */
+let waiting: number | undefined
+let onWaiting: (running: number | undefined) => void = () => undefined
+const running = (list: AgentInfo[]) => list.filter((a) => a.status !== 'done' && a.status !== 'failed').length
 
 const broadcast = (channel: string, ...args: unknown[]) => {
   for (const window of BrowserWindow.getAllWindows()) window.webContents.send(channel, ...args)
@@ -66,6 +79,14 @@ const handlers = {
     agents = list
     broadcast('agents:list', list)
     if (Notification.isSupported()) notify(list)
+    if (waiting === undefined || !client) return
+    const left = running(list)
+    if (left === 0) {
+      // The old agentd's last agent stopped: closing makes `closed` connect again, which now replaces it.
+      waiting = undefined
+      onWaiting(undefined)
+      client.close()
+    } else if (left !== waiting) onWaiting((waiting = left))
   },
   backlog: (agent: string, entries: unknown) => broadcast('agent:backlog', agent, entries),
   entry: (agent: string, entry: unknown) => broadcast('agent:entry', agent, entry),
@@ -83,13 +104,21 @@ function agentd(): Promise<UiClient> {
 }
 
 async function connect(): Promise<UiClient> {
-  const stamp = String(statSync(agentdScript).mtimeMs)
+  const stamp = buildStamp(agentdScript)
   const found = await UiClient.connect(uiSocketPath(), handlers).catch(() => undefined)
   if (found) {
-    const { stamp: theirs } = (await found.call({ type: 'hello' })) as { stamp: string }
-    if (theirs === stamp) return adopt(found)
-    // An agentd from another build: replace it. Its agents keep running and the new one reattaches them;
-    // one from before T20 refuses while it runs agents, so it stays.
+    const theirs = (await found.call({ type: 'hello' })) as AgentdHello
+    const decision = handover({ stamp, runnerProtocol: RUNNER_PROTOCOL }, theirs, running(agents))
+    if (decision.action === 'adopt') return adopt(found)
+    if (decision.action === 'wait') {
+      // Its runners speak another protocol: replacing it now would cut its agents off. It refuses new agents
+      // meanwhile, as its app was replaced (bundleGuard in agentd).
+      console.warn(`Using an agentd from another build until its ${decision.running} running agent(s) stop.`)
+      onWaiting((waiting = decision.running))
+      return adopt(found)
+    }
+    // An agentd from another build that speaks our runner protocol: replace it. Its agents keep running and
+    // the new one reattaches them; one from before T20 refuses while it runs agents, so it stays.
     const quit = await found.call({ type: 'quit' }).then(() => true, () => false)
     if (quit) found.close()
     else {
@@ -100,12 +129,13 @@ async function connect(): Promise<UiClient> {
   }
   mkdirSync(supportDir(), { recursive: true })
   const log = openSync(join(supportDir(), 'agentd.log'), 'a')
-  spawn(process.execPath, [agentdScript, '--tmux-config', tmuxConfig], {
+  spawn(process.execPath, [agentdScript, '--tmux-config', tmuxConfig, ...(tmuxExecutable ? ['--bundled-tmux', tmuxExecutable] : [])], {
     detached: true, // outlives the app, and with it the agents
     stdio: ['ignore', log, log],
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
   }).unref()
-  for (let attempt = 0; attempt < 50; attempt++) {
+  // agentd looks for its tools before it listens (I1): your login shell may take up to 5s, twice, to print its PATH.
+  for (let attempt = 0; attempt < 200; attempt++) {
     await sleep(100)
     const started = await UiClient.connect(uiSocketPath(), handlers).catch(() => undefined)
     if (started) return adopt(started)
@@ -127,6 +157,12 @@ async function adopt(connected: UiClient): Promise<UiClient> {
 }
 
 const call = async (body: UiCall) => (await agentd()).call(body)
+
+/** Tells `listener` when an older agentd must finish its agents before this build's takes over (I5), and when it has. */
+export function onAgentdWaiting(listener: (running: number | undefined) => void): void {
+  onWaiting = listener
+  listener(waiting)
+}
 
 export function serveAgents(window: () => BrowserWindow): void {
   showWindow = window
@@ -220,6 +256,34 @@ export function serveAgents(window: () => BrowserWindow): void {
   ipcMain.handle('review:decide', (_event, merge: unknown, report: unknown, approve: unknown, feedback: unknown, rejected: unknown) =>
     call({ type: 'review', merge: String(merge), report: String(report), approve: approve === true, feedback: String(feedback ?? ''), rejected: Array.isArray(rejected) ? rejected.map(Number) : [] }),
   )
+  // The setup screen (I2): agentd's checks plus where the app itself runs from.
+  const doctor = async (rescan: boolean) => withAppLocation((await call({ type: 'doctor', rescan })) as DoctorReport)
+  ipcMain.handle('setup:doctor', (_event, rescan: unknown) => doctor(rescan === true))
+  ipcMain.handle('setup:runFix', async (_event, check: unknown, action: unknown) => ((await call({ type: 'runFix', check: String(check) as DoctorCheck['id'], action: String(action) })) as { terminal: string }).terminal)
+  ipcMain.handle('setup:close', () => call({ type: 'closeSetup' }))
+  ipcMain.handle('setup:choosePath', async ({ sender }, tool: unknown) => {
+    const name = String(tool) as ToolName
+    const window = BrowserWindow.fromWebContents(sender)
+    const options: Electron.OpenDialogOptions = { title: `Choose ${name}`, buttonLabel: 'Use', properties: ['openFile', 'showHiddenFiles', 'treatPackageAsDirectory'] }
+    const picked = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)
+    const file = picked.filePaths[0]
+    if (picked.canceled || !file) return undefined
+    await call({ type: 'setToolOverride', tool: name, path: file })
+    return doctor(false)
+  })
+  ipcMain.handle('setup:moveToApplications', async ({ sender }) => {
+    const window = BrowserWindow.fromWebContents(sender)
+    const question: Electron.MessageBoxOptions = {
+      type: 'question',
+      message: 'Move HussHuss to Applications?',
+      detail: 'HussHuss quits and opens again from Applications.',
+      buttons: ['Move to Applications', 'Cancel'],
+      defaultId: 0,
+      cancelId: 1,
+    }
+    const { response } = window ? await dialog.showMessageBox(window, question) : await dialog.showMessageBox(question)
+    return response === 0 && moveToApplications()
+  })
   ipcMain.handle('terminal:open', async (_event, agent: unknown, cols: unknown, rows: unknown) => {
     const size = { cols: Number(cols), rows: Number(rows) }
     await call({ type: 'openTerminal', agent: String(agent), ...size })
@@ -235,4 +299,51 @@ export function serveAgents(window: () => BrowserWindow): void {
     terminals.delete(String(agent))
     return call({ type: 'closeTerminal', agent: String(agent) })
   })
+}
+
+/** The app runs from a temporary read-only copy that macOS made of a downloaded app (App Translocation, PLATFORMS.md §3.1). */
+export const isTranslocated = (): boolean => process.execPath.includes('/AppTranslocation/')
+
+/**
+ * Moves the app into Applications and relaunches it from there. agentd and the runners are started from the app's own
+ * files and outlive it, so an app that runs from a translocated copy, the DMG or Downloads loses them when that place
+ * goes away. Resolves false when it wasn't moved.
+ */
+export function moveToApplications(): boolean {
+  try {
+    return app.moveToApplicationsFolder({
+      // Never replace a copy already in Applications without asking.
+      conflictHandler: (conflict) =>
+        dialog.showMessageBoxSync({
+          type: 'question',
+          message: conflict === 'existsAndRunning' ? 'HussHuss is already open from Applications' : 'Applications already has a HussHuss',
+          detail: conflict === 'existsAndRunning' ? 'Switch to that one and quit this copy?' : 'Replace it with this copy? The one in Applications goes to the Trash.',
+          buttons: [conflict === 'existsAndRunning' ? 'Switch' : 'Replace', 'Cancel'],
+          defaultId: 0,
+          cancelId: 1,
+        }) === 0,
+    })
+  } catch (error) {
+    console.error('moveToApplicationsFolder:', error)
+    return false
+  }
+}
+
+/** Adds the window's own check to agentd's: whether the packaged app runs from Applications. Not checked under `npm run dev`. */
+function withAppLocation(report: DoctorReport): DoctorReport {
+  if (!app.isPackaged || process.platform !== 'darwin') return report
+  const inApplications = app.isInApplicationsFolder() && !isTranslocated()
+  const check: DoctorCheck = inApplications
+    ? { id: 'app-location', title: 'HussHuss in Applications', status: 'ok', message: 'HussHuss runs from your Applications folder.', required: false, actions: [] }
+    : {
+        id: 'app-location',
+        title: 'HussHuss in Applications',
+        status: 'warning',
+        message: isTranslocated()
+          ? 'HussHuss runs from a temporary copy macOS made of the download. Its agents need the app to stay where it is: move it to Applications.'
+          : `HussHuss runs from ${app.getAppPath().replace(/\/Contents\/Resources\/app(\.asar)?$/, '')}. Its agents use the app's files, so move it to Applications before you start chats, or keep it where it is.`,
+        required: false,
+        actions: [{ kind: 'moveToApplications', id: 'move', label: 'Move to Applications' }],
+      }
+  return { ...report, checks: [...report.checks, check] }
 }

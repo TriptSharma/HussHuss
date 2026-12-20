@@ -3,6 +3,7 @@ import { type Server, type Socket, connect, createServer } from 'node:net'
 import { type Interface, createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { AsyncQueue } from '../async-queue'
+import { toolSearchPath } from '../tools/current'
 import type { TmuxServer } from '../tmux/server'
 import {
   type AgentEvent,
@@ -41,9 +42,20 @@ export interface CliProtocol {
   interrupt(): string
 }
 
+/**
+ * The version of what agentd's helpers speak to it: this runner protocol (the hub socket) and the MCP shim's
+ * control socket. Runners and shims outlive agentd and the app (T20), so after an update the old ones talk to
+ * the new agentd. Raise it on any change the other side can't handle: the window then replaces an agentd of
+ * another build only while no agents run (I5, src/core/agentd-handover.ts), and the hub turns away runners of another version.
+ * Builds from before I5 sent no version and speak version 1.
+ */
+export const RUNNER_PROTOCOL = 1
+
 /** The runner's first line on every connection. */
 export interface RunnerHello {
   hello: string
+  /** Its `RUNNER_PROTOCOL`; absent from runners built before I5, which speak 1. */
+  protocol?: number
 }
 
 /** The hub's answer: on the runner's first connection, the token and (resuming) the history to show; nothing on a reconnect. */
@@ -66,6 +78,8 @@ export interface RunnerOptions {
   /** The built runner script (out/main/runner.js). It runs on this process's Node: Electron's, as plain Node. */
   script: string
   hub: RunnerHub
+  /** Says why no runner may start now, or undefined when one may: agentd refuses once an update replaced its app (I5). */
+  refuseStart?: () => string | undefined
 }
 
 /** A runner's connection, after its hello. */
@@ -109,7 +123,13 @@ export class RunnerHub {
       lines.off('line', hello)
       let agentID = ''
       try {
-        agentID = (JSON.parse(line) as RunnerHello).hello
+        const hello = JSON.parse(line) as RunnerHello
+        if ((hello.protocol ?? 1) !== RUNNER_PROTOCOL) {
+          // A runner from a build this agentd can't talk to (the window shouldn't have let that happen, I5).
+          console.warn(`runner of agent ${hello.hello} speaks protocol ${hello.protocol ?? 1}, not ${RUNNER_PROTOCOL}: turned away`)
+          return void socket.destroy()
+        }
+        agentID = hello.hello
       } catch {
         // not a runner
       }
@@ -134,7 +154,7 @@ export function connectHub(path: string, agentID: string, onLine: (line: string)
     const fail = (error: Error) => (socket.destroy(), reject(error))
     socket.on('error', fail)
     socket.once('close', () => reject(new Error('agentd closed the connection')))
-    socket.once('connect', () => socket.write(jsonLine({ hello: agentID } satisfies RunnerHello)))
+    socket.once('connect', () => socket.write(jsonLine({ hello: agentID, protocol: RUNNER_PROTOCOL } satisfies RunnerHello)))
     const lines = createInterface({ input: socket }).on('error', () => undefined) // readline repeats the socket's errors, and throws if nobody listens
     const welcome = (line: string) => {
       lines.off('line', welcome).on('line', onLine)
@@ -159,6 +179,8 @@ export async function startRunner(
   start?: unknown,
 ): Promise<AgentSession> {
   const { tmux, hub } = options
+  const refused = options.refuseStart?.()
+  if (refused) throw new AgentError('launchFailed', refused)
   const linked = hub.expect(config.agentID, { token: config.agentToken, history: config.history })
   let window: string | undefined
   try {
@@ -167,7 +189,8 @@ export async function startRunner(
       name: config.name,
       directory: config.workingDirectory,
       command: [process.execPath, options.script, '--hub', hub.path, '--agent', config.agentID, '--protocol', ref.kind, ...(start ? ['--start', JSON.stringify(start)] : []), '--', ...cli],
-      environment: { ELECTRON_RUN_AS_NODE: '1', ...environment },
+      // PATH per window: the tmux server keeps the environment it started with, from before a re-scan.
+      environment: { ELECTRON_RUN_AS_NODE: '1', PATH: toolSearchPath(), ...environment },
     })
     const link = await Promise.race([linked, sleep(15_000).then(() => Promise.reject(new Error('the runner did not connect')))])
     // With a handshake, the runner reports the id even when it is known (resume): it is ready only then.

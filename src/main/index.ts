@@ -1,8 +1,9 @@
 import { join } from 'node:path'
-import { BrowserWindow, app, shell } from 'electron'
+import { BrowserWindow, app, dialog, shell } from 'electron'
 import { APP_NAME } from '../core/identity'
-import { serveAgents } from './agents'
+import { isTranslocated, moveToApplications, serveAgents } from './agents'
 import { setAppMenu } from './menu'
+import { checkForUpdates, readUpdateSettings, serveUpdates, setAllowPrerelease } from './updater'
 
 function createWindow(): BrowserWindow {
   const window = new BrowserWindow({
@@ -33,9 +34,29 @@ function createWindow(): BrowserWindow {
   return window
 }
 
+/**
+ * A downloaded app opened where it is runs from a temporary copy (App Translocation). agentd and the runners would start
+ * from it and outlive it, so offer to move the app first, before agentd starts (PLATFORMS.md §3.1). An app merely outside
+ * Applications is only flagged on the setup screen.
+ */
+function offerMove(): void {
+  if (!app.isPackaged || process.platform !== 'darwin' || !isTranslocated()) return
+  const response = dialog.showMessageBoxSync({
+    type: 'question',
+    message: 'Move HussHuss to Applications?',
+    detail: "macOS runs this download from a temporary copy. HussHuss's agents keep running after you quit and need the app to stay in one place.",
+    buttons: ['Move to Applications', 'Not Now'],
+    defaultId: 0,
+    cancelId: 1,
+  })
+  if (response === 0) moveToApplications() // relaunches from Applications when it works
+}
+
 void app.whenReady().then(() => {
-  setAppMenu()
+  offerMove()
+  setAppMenu({ check: () => void checkForUpdates(true), prerelease: readUpdateSettings().allowPrerelease, setPrerelease: setAllowPrerelease })
   serveAgents(() => BrowserWindow.getAllWindows()[0] ?? createWindow())
+  serveUpdates()
   createWindow()
 })
 // Mac behaviour: closing the window keeps the app; the Dock icon reopens it. Agents run in agentd either way.

@@ -1,0 +1,147 @@
+# Builds HussHuss and publishes a GitHub Release (I4). How to cut one: docs/RELEASING.md.
+#
+# - Push a tag vX.Y.Z (matching package.json's version): builds, tests and publishes the release.
+# - Run it by hand (workflow_dispatch): builds and tests only; the artifacts are kept on the run's page.
+#
+# One build per platform, as a matrix with one entry for now (docs/PLATFORMS.md §6). Linux and Windows
+# become more `include` lines once their builds exist; the release job collects every entry's files.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform }}-${{ matrix.arch }})
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - runner: macos-14
+            platform: mac
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      # Ad-hoc signing (electron-builder.yml `identity: '-'`): never look for a certificate.
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      # The repository the in-app updater checks for releases (I5, src/core/update/config.ts).
+      HUSSHUSS_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag matches package.json
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version="$(node -p 'require("./package.json").version')"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME doesn't match package.json version $version"
+            exit 1
+          fi
+
+      # package.json's devEngines asks for Node 24 (or 26+) and npm 11+; Node 24 ships npm 11.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      # The bundled tmux (I3) takes about a minute to build; build-tmux.sh rebuilds only when it or the
+      # pinned sources change, which is also the cache key.
+      - name: Cache the bundled tmux
+        uses: actions/cache@v4
+        with:
+          path: vendor/tmux
+          key: tmux-${{ matrix.platform }}-${{ matrix.arch }}-${{ hashFiles('scripts/build-tmux.sh', 'scripts/tmux-sources.sh') }}
+
+      - run: npm run typecheck
+
+      # The tmux tests (tmux.test.ts, pane-view.test.ts, daemon.test.ts's terminal test) are skipped when
+      # no tmux is found, and GitHub's macOS image has none. Install Homebrew's so they run. The suites
+      # with real Claude Code and Codex need HUSSHUSS_REAL_AGENTS=1 and those CLIs, so they stay skipped.
+      - name: Install tmux for the tests
+        if: matrix.platform == 'mac'
+        run: brew list tmux >/dev/null 2>&1 || brew install tmux
+
+      - run: npm test
+
+      # scripts/build-tmux.sh, electron-vite, electron-builder (dir, zip, DMG; ad-hoc signed), then
+      # scripts/verify-package.sh (codesign --verify --deep --strict on the app, the zip's and the DMG's).
+      - run: npm run package
+
+      # The packaged app, the way a user gets it: install.sh against these files from a local server.
+      - name: Test install.sh
+        if: matrix.platform == 'mac'
+        run: scripts/test-install.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HussHuss-${{ matrix.platform }}-${{ matrix.arch }}
+          path: |
+            dist/HussHuss-*-${{ matrix.platform }}-${{ matrix.arch }}.zip
+            dist/HussHuss-*-${{ matrix.platform }}-${{ matrix.arch }}.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish the release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: HussHuss-*
+          path: release
+          merge-multiple: true
+
+      # install.sh names this repository, so `curl …/releases/latest/download/install.sh | bash` works from a fork
+      # too; the copy in the repository names TriptSharma/HussHuss, overridable with HUSSHUSS_REPO.
+      - name: install.sh for this repository
+        run: |
+          sed 's|^HUSSHUSS_REPO="${HUSSHUSS_REPO:-[^}]*}"$|HUSSHUSS_REPO="${HUSSHUSS_REPO:-${{ github.repository }}}"|' install.sh >release/install.sh
+          grep -qxF 'HUSSHUSS_REPO="${HUSSHUSS_REPO:-${{ github.repository }}}"' release/install.sh
+          bash -n release/install.sh
+
+      - name: SHA256SUMS
+        working-directory: release
+        run: |
+          sha256sum HussHuss-* install.sh >SHA256SUMS
+          cat SHA256SUMS
+
+      # The updater refuses a release without a valid SHA256SUMS.sig once the app has a public key built in
+      # (I5, docs/RELEASING.md "Release signing"). Without the secret, the release is unsigned.
+      - name: Sign SHA256SUMS
+        working-directory: release
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -n "$UPDATE_SIGNING_KEY" ]; then node ../scripts/release-signing.mjs sign SHA256SUMS
+          else echo "::warning::no UPDATE_SIGNING_KEY secret: SHA256SUMS is not signed"; fi
+
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=""
+          case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" release/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "HussHuss ${GITHUB_REF_NAME#v}" \
+            --generate-notes \
+            --verify-tag \
+            $prerelease

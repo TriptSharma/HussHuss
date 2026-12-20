@@ -1,4 +1,9 @@
 import type { AgentEvent, AgentKind, AgentStatus, Answer, Capability, RequestID, RequestKind, TokenUsage, UserRequest } from './agent/interface'
+import type { CheckID } from './doctor'
+import type { ToolName } from './tools/types'
+
+export type { AgentCli, CheckID, CheckStatus, DoctorCheck, DoctorReport, FixAction } from './doctor'
+export type { ToolName, ToolReport, ToolSource, ToolStatus } from './tools/types'
 
 // The UI protocol between the app window and agentd (DESIGN.md §3.1): one JSON object per line over
 // a Unix socket. The window sends requests; agentd replies to each and pushes agent changes.
@@ -155,8 +160,21 @@ export interface Entry {
   answer?: Answer
 }
 
+/** agentd's answer to `hello`. */
+export interface AgentdHello {
+  /** Identifies agentd's build, so the app can replace an agentd left over from another build. */
+  stamp: string
+  kinds: AgentKind[]
+  /** Each kind's name, like "Claude Code" (T63). */
+  labels?: Record<string, string>
+  /** Its RUNNER_PROTOCOL (runner-link.ts), which its runners speak too; absent before I5, meaning 1. */
+  runnerProtocol?: number
+  /** Agents whose process runs (any status but done and failed); absent before I5. */
+  running?: number
+}
+
 export type UiCall =
-  /** Resolves with agentd's build stamp, so the app can replace an agentd left over from an older build. */
+  /** Resolves with an `AgentdHello`. */
   | { type: 'hello' }
   /** `git` for a new chat: 'ask' fails with notGitRepo when the folder has no commit to branch from; 'init' sets up git there first. */
   | { type: 'launch'; kind: AgentKind; name: string; workingDirectory: string; readOnly?: boolean; git?: 'ask' | 'init' }
@@ -197,12 +215,33 @@ export type UiCall =
   | { type: 'discard'; agent: string }
   /** Pushes the agent's `backlog`, then each later `entry`, to this connection. */
   | { type: 'watch'; agent: string }
-  /** Streams the agent's tmux pane to this connection as `terminal` pushes, starting with the screen as it is. */
+  /** Streams the agent's tmux pane (or a setup terminal's, by its id from `runFix`) to this connection as `terminal` pushes, starting with the screen as it is. */
   | { type: 'openTerminal'; agent: string; cols: number; rows: number }
   /** Keys typed in the raw terminal. */
   | { type: 'terminalInput'; agent: string; data: string }
   | { type: 'resizeTerminal'; agent: string; cols: number; rows: number }
   | { type: 'closeTerminal'; agent: string }
+  /** Where agentd found tmux, Claude Code, Codex and git (I1). Resolves with the last scan's `ToolReport`. */
+  | { type: 'tools' }
+  /** Looks for the tools again, reading your login shell's PATH afresh. Resolves with the new `ToolReport`. */
+  | { type: 'rescanTools' }
+  /**
+   * Uses `path` for the tool ahead of anything found, or with null goes back to finding it, then scans again. Resolves with
+   * the new `ToolReport`. A path that isn't an executable file is refused. A new tmux path takes effect when agentd restarts.
+   */
+  | { type: 'setToolOverride'; tool: ToolName; path: string | null }
+  /**
+   * The setup checks (I2): tmux, git, each CLI and its sign-in, with the fixes for each. Resolves with a `DoctorReport`.
+   * With `rescan`, looks for the tools again first (Check again). Each CLI's sign-in check has a 10s limit.
+   */
+  | { type: 'doctor'; rescan?: boolean }
+  /**
+   * Runs a fix's command (an install or sign-in from the last `doctor`) in a tmux window of its own. Resolves with
+   * `{terminal}`, an id `openTerminal` shows like an agent's. Fails when there's no tmux: the window then offers to copy the command.
+   */
+  | { type: 'runFix'; check: CheckID; action: string }
+  /** Closes every setup terminal. */
+  | { type: 'closeSetup' }
   /** Exits agentd. Its agents keep running in tmux, and the next agentd reattaches them. */
   | { type: 'quit' }
 

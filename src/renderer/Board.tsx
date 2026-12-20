@@ -5,6 +5,7 @@ import { rootOf } from './agent-tree'
 import { type Column, board, chatTitle, crew, isWriter, projectName, statusWord } from './columns'
 import { RequestCard, allowTool } from './RequestCard'
 import { type TeamTab, TeamDrawer } from './TeamDrawer'
+import { UpdateItem } from './UpdateItem'
 import { heldNames, lastWord, useTeam, who } from './team'
 
 const COLUMNS: { id: Column; label: string; empty: string }[] = [
@@ -168,6 +169,7 @@ export function Board({ agents, kindLabel, open, review, newChat, error, fail, t
           ))}
         </nav>
         <input className="search" type="search" placeholder="Filter" aria-label="Filter agents" value={filter} onChange={(e) => setFilter(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && setFilter('')} />
+        <UpdateItem />
         {newChat}
       </header>
       {error && <p className="notice error board-error">{error}</p>}
