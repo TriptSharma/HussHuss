@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { afterAll, expect, test } from 'vitest'
-import { type InstallSystem, SWAP_SCRIPT, bundleOf, checkInstallable, cleanOldCopies, helpersOf, parseElapsed, stageUpdate } from './install'
+import { type InstallSystem, SWAP_SCRIPT, bundleOf, checkInstallable, cleanOldCopies, helpersOf, nodeInstallSystem, parseElapsed, stageUpdate } from './install'
 
 /** An InstallSystem with scripted command results and an in-memory file list. */
 function fakeSystem(options: { results?: Record<string, { code: number; stdout?: string; stderr?: string }>; files?: string[]; readOnly?: string[]; modified?: Record<string, number> } = {}) {
@@ -115,6 +115,10 @@ test('keeps an old copy while a helper started before the swap runs, then delete
   expect(await cleanOldCopies(target, later.system, now * 1000)).toEqual([])
   expect(later.commands.filter((c) => c.startsWith('remove'))).toEqual([`remove ${updates}/old-999999000`, `remove ${updates}/old-999999990`])
 
+  // The window the swap helper reopens starts 3s or more after the swap, so it doesn't keep the old copy.
+  const reopened = fakeSystem({ files: [`${updates}/old-999999990`], results: { ps: { code: 0, stdout: `00:07 ${target}/Contents/MacOS/HussHuss\n` } } })
+  expect(await cleanOldCopies(target, reopened.system, now * 1000)).toEqual([])
+
   // Without the process list, everything stays.
   const blind = fakeSystem({ files, results: { ps: { code: 1 } } })
   expect(await cleanOldCopies(target, blind.system, now * 1000)).toHaveLength(4)
@@ -158,6 +162,35 @@ function runSwap(f: ReturnType<typeof fakeInstall>, pid: number): Promise<{ code
     child.on('exit', (code) => resolve({ code, output }))
   })
 }
+
+/** A minimal asar archive holding a.txt: two Chromium pickles (the header's size, then the JSON header), then the data. */
+function asarArchive(): Buffer {
+  const json = Buffer.from(JSON.stringify({ files: { 'a.txt': { size: 1, offset: '0' } } }))
+  const padded = Math.ceil(json.length / 4) * 4
+  const header = Buffer.alloc(8 + padded)
+  header.writeUInt32LE(4 + padded, 0)
+  header.writeUInt32LE(json.length, 4)
+  json.copy(header, 8)
+  const size = Buffer.alloc(8)
+  size.writeUInt32LE(4, 0)
+  size.writeUInt32LE(header.length, 4)
+  return Buffer.concat([size, header, Buffer.from('a')])
+}
+
+// npm test runs under Electron, where fs.rm fails on this (ENOTEMPTY): its fs takes app.asar for a folder.
+test('deletes an old copy, app.asar included', async () => {
+  const old = join(root, 'delete', 'old-1')
+  mkdirSync(join(old, 'Contents/Resources'), { recursive: true })
+  const electron = process as { noAsar?: boolean }
+  electron.noAsar = true // Electron's fs won't write an archive otherwise
+  try {
+    writeFileSync(join(old, 'Contents/Resources/app.asar'), asarArchive())
+  } finally {
+    electron.noAsar = false
+  }
+  await nodeInstallSystem.remove(old)
+  expect(existsSync(old)).toBe(false)
+})
 
 test('the swap helper waits for the app to quit, swaps the bundles and deletes the old copy', async () => {
   const f = fakeInstall('plain')

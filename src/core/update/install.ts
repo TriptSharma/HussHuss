@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process'
 import { constants, openSync } from 'node:fs'
-import { access, mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readdir, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { APP_NAME } from '../identity'
 
@@ -47,7 +47,11 @@ export const nodeInstallSystem: InstallSystem = {
   exists: (path) => access(path).then(() => true, () => false),
   mkdir: async (path) => void (await mkdir(path, { recursive: true })),
   mkdtemp: (prefix) => mkdtemp(prefix),
-  remove: (path) => rm(path, { recursive: true, force: true }),
+  // Not fs.rm: in Electron, fs sees app.asar as a folder, so it can't delete an app bundle (ENOTEMPTY).
+  remove: async (path) => {
+    const { code, stderr } = await nodeInstallSystem.run('/bin/rm', ['-rf', path])
+    if (code !== 0) throw new Error(`couldn't delete ${path}: ${stderr.trim()}`)
+  },
   list: (path) => readdir(path).catch(() => []),
   modified: async (path) => (await stat(path)).mtimeMs,
 }
@@ -147,6 +151,9 @@ if ! /bin/mv "$new" "$target"; then
   fail "couldn't move the new app into $target; the old one is back in place"
 fi
 log "installed the update in $target"
+# cleanOldCopies counts what started up to 2s after the swap as from the old copy (ps's etime has a one-second
+# resolution), so while helpers keep the old copy the new window waits that out, or it would keep it too.
+if [ "$helpers" -gt 0 ]; then /bin/sleep 3; fi
 reopen
 /bin/rm -rf "$stage"
 if [ "$helpers" -eq 0 ]; then
