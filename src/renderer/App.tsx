@@ -93,20 +93,21 @@ export function App() {
   }
   useEffect(() => window.husshuss.onCommand((command) => commands.current?.(command)), [])
   // New chat asks which CLI when there's more than one, in a native menu.
-  const pickNewChat = () =>
-    kinds.length === 1 ? newChat(kinds[0]!) : void window.husshuss.menu(kinds.map((kind) => ({ id: kind, label: kindLabel[kind] }))).then((kind) => kind && newChat(kind as AgentKind))
+  // With `project`, another chat in that folder, without the folder picker (T68).
+  const pickNewChat = (project?: string) =>
+    kinds.length === 1 ? newChat(kinds[0]!, project) : void window.husshuss.menu(kinds.map((kind) => ({ id: kind, label: kindLabel[kind] }))).then((kind) => kind && newChat(kind as AgentKind, project))
 
   // The project's setup script can take minutes, so the button says it's starting.
-  const newChat = (kind: AgentKind) => {
+  const newChat = (kind: AgentKind, project?: string) => {
     setError(undefined)
     setStarting(kind)
     window.husshuss
-      .newChat(kind)
+      .newChat(kind, project)
       .then((info) => info && open(info.id), fail)
       .finally(() => setStarting(undefined))
   }
   const newChatButton = (
-    <button type="button" className="new-chat" disabled={!!starting || kinds.length === 0} title="⌘N: Claude Code · ⌥⌘N: Codex" onClick={pickNewChat}>
+    <button type="button" className="new-chat" disabled={!!starting || kinds.length === 0} title="⌘N: Claude Code · ⌥⌘N: Codex" onClick={() => pickNewChat()}>
       {starting ? 'Starting…' : 'New chat'}
     </button>
   )
@@ -116,7 +117,7 @@ export function App() {
   return (
     <div className="app">
       {view === 'board' || (view === 'flow' && !flowRoot) ? (
-        <Board agents={agents} kindLabel={kindLabel} open={open} review={review} newChat={newChatButton} error={error} fail={fail} team={team} setTeam={setTeam} flow={showFlow} />
+        <Board agents={agents} kindLabel={kindLabel} open={open} review={review} newChat={newChatButton} newChatIn={starting || kinds.length === 0 ? undefined : pickNewChat} error={error} fail={fail} team={team} setTeam={setTeam} flow={showFlow} />
       ) : flowRoot ? (
         <Flow
           root={flowRoot}
@@ -132,7 +133,7 @@ export function App() {
         <div className="panes">
           <aside className="sidebar">
             {/* Laid out as option A's mockup, with All agents for the board (T58). */}
-            <button type="button" className="new-chat side-new" disabled={!!starting || kinds.length === 0} title="⌘N: Claude Code · ⌥⌘N: Codex" onClick={pickNewChat}>
+            <button type="button" className="new-chat side-new" disabled={!!starting || kinds.length === 0} title="⌘N: Claude Code · ⌥⌘N: Codex" onClick={() => pickNewChat()}>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
                 <path d="M12 5v14M5 12h14" />
               </svg>
@@ -177,7 +178,14 @@ export function App() {
               <nav className="chats">
                 {byProject(conversations(agents).reverse()).map(({ project, rows }) => (
                   <section key={project} className="project">
-                    <h2>{project}</h2>
+                    <h2>
+                      {project}
+                      {rows[0]!.agent.project && (
+                        <button type="button" className="project-new" disabled={!!starting || kinds.length === 0} title={`New chat in ${project}`} aria-label={`New chat in ${project}`} onClick={() => pickNewChat(rows[0]!.agent.project)}>
+                          +
+                        </button>
+                      )}
+                    </h2>
                     {rows.map(({ agent: a, depth }) => {
                       const team = crew(a, agents).total
                       const word = statusWord(a, true)

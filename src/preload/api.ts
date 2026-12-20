@@ -31,8 +31,8 @@ export interface HussHussAPI {
   menu(items: (MenuChoice | null)[]): Promise<string | undefined>
   /** The agent kinds "New chat" offers. */
   kinds(): Promise<{ kind: AgentKind; label: string }[]>
-  /** Asks for a folder and starts an agent there; undefined when cancelled. */
-  newChat(kind: AgentKind): Promise<AgentInfo | undefined>
+  /** Asks for a folder and starts an agent there; undefined when cancelled. With `project`, a folder a chat already has, starts another chat there without asking. */
+  newChat(kind: AgentKind, project?: string): Promise<AgentInfo | undefined>
   /** The agent's updates: its backlog first, then each event; returns the unsubscribe. */
   watch(agent: string, listener: (update: Update) => void): () => void
   /** Resumes an ended chat first, from its stored session. */
