@@ -447,7 +447,8 @@ function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen
         </div>
       )}
       {!treeOpen && <WaitingForYou agent={agent} agents={agents} select={select} />}
-      {!treeOpen && <TaskChips agent={agent} agents={agents} select={select} />}
+      {agent.handoff && <div className="column muted">Handoff · {agent.handoff.strategy && <span title={`Estimated history: ${agent.handoff.estimate?.toLocaleString()} tokens`}>{agent.handoff.strategy === 'D' ? 'D · Full history' : 'I2 · Task notes and checkpoint'} · </span>}{kindLabel[agent.handoff.previous]} → {kindLabel[agent.handoff.current]} · {agent.handoff.trigger} · {new Date(agent.handoff.at).toLocaleString()}</div>}
+      {!treeOpen && <TaskChips agent={agent} agents={agents} select={select} fail={fail} />}
       <div className="requests column" aria-live="polite">
         {requests.map(({ key, request }) => (
           <RequestCard key={key} request={request} respond={(answer) => window.husshuss.respond(agent.id, request.id, answer).catch(fail)} allow={(tool) => allowTool(agents, agent, tool).catch(fail)} />
@@ -515,7 +516,7 @@ function WaitingForYou({ agent, agents, select }: { agent: AgentInfo; agents: Ag
 
 /** The session's task list (T34), in one line of chips above the composer (option A); the session panel has it in full.
  *  Each chip opens its assignee's chat. */
-function TaskChips({ agent, agents, select }: { agent: AgentInfo; agents: AgentInfo[]; select: (agent: string) => void }) {
+function TaskChips({ agent, agents, select, fail }: { fail: (error: unknown) => void; agent: AgentInfo; agents: AgentInfo[]; select: (agent: string) => void }) {
   const byID = new Map(agents.map((a) => [a.id, a]))
   const tasks = rootOf(agent, byID).tasks ?? []
   if (tasks.length === 0) return null
@@ -529,9 +530,19 @@ function TaskChips({ agent, agents, select }: { agent: AgentInfo; agents: AgentI
         const assignee = task.assignee ? byID.get(task.assignee) : undefined
         const word = taskWord(task, tasks)
         return (
-          <button key={task.id} type="button" className={`chip task-${task.status}`} title={[task.title, taskSpent(task)?.line].filter(Boolean).join('\n')} disabled={!assignee} onClick={() => assignee && select(assignee.id)}>
+          <span key={task.id}>
+          <button type="button" className={`chip task-${task.status}`} title={[task.title, taskSpent(task)?.line].filter(Boolean).join('\n')} disabled={!assignee} onClick={() => assignee && select(assignee.id)}>
             {assignee?.name ?? task.title} · {word.toLowerCase()}
+            {assignee?.handoff?.task === task.id && ' ↪ ' + assignee.handoff.current}
           </button>
+          {assignee && task.status === 'inProgress' && <button className="chip" title="Stop this CLI and continue in a fresh session" onClick={async () => {
+            try {
+              const choices = await window.husshuss.kinds()
+              const kind = await window.husshuss.menu(choices.filter(c => c.kind !== 'fake' || assignee.kind === 'fake').map(c => ({ id: c.kind, label: 'Hand off to ' + c.label })))
+              if (kind) { await window.husshuss.handoff(assignee.id, task.id, kind as AgentKind); select(assignee.id) }
+            } catch (error) { fail(error) }
+          }}>Hand off</button>}
+          </span>
         )
       })}
     </div>

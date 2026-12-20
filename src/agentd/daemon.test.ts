@@ -550,6 +550,48 @@ describe('Agentd', () => {
       return { base, repo, lead, store, worktrees, client, listed: () => agents, control, ids, spawn, commit, submit, merge, done, gates, starting, messages, snapshotted, models }
     }
 
+    it('switches to I2 for long histories and serves only the caller’s frozen pending instructions', async () => {
+      const { client, control, ids, spawn, store, done } = await setup()
+      try {
+        await spawn('lead', 'worker')
+        const agent = ids.get('worker')!
+        const { task_id } = JSON.parse((await control('worker', 'create_task', { title: 'Migration' })).text)
+        await control('worker', 'claim_task', { task_id })
+        const add = (text: string) => store.append(agent, { event: { type: 'userMessage', message: { author: 'user', text } }, status: 'idle' })
+        add('Old schedule ' + 'x'.repeat(66000))
+        const progress = await control('worker', 'update_task', { task_id, notes: '14 days', checkpoint: 'Pending launch' })
+        expect(progress.isError).toBeFalsy()
+        add('Corrected schedule')
+        const result = await client.call({ type: 'handoff', agent, task: task_id, kind: 'fake' }) as AgentInfo
+        expect(result.handoff?.strategy).toBe('I2')
+        const pending = JSON.parse((await control('worker', 'handoff_history', { scope: 'pending' })).text)
+        expect(pending.text).toContain('Corrected schedule')
+        expect(pending.text).not.toContain('Old schedule')
+        expect(pending.text).not.toContain('Continue task')
+        expect((await control('lead', 'handoff_history', {})).isError).toBe(true)
+      } finally { await done() }
+    })
+
+    it('hands a claimed task to a fresh session with dirty files and short history intact', async () => {
+      const { client, control, ids, spawn, store, done, snapshotted } = await setup()
+      try {
+        const folder = await spawn('lead', 'worker')
+        const agent = ids.get('worker')!
+        const { task_id } = JSON.parse((await control('lead', 'create_task', { title: 'Finish calc' })).text)
+        expect((await control('worker', 'claim_task', { task_id })).isError).toBeFalsy()
+        expect((await control('lead', 'claim_task', { task_id })).isError).toBe(true)
+        expect((await control('lead', 'update_task', { task_id, assignee: 'me' })).isError).toBe(true)
+        await writeFile(join(folder, 'draft.txt'), 'keep')
+        const switched = await client.call({ type: 'handoff', agent, task: task_id, kind: 'fake' }) as AgentInfo
+        expect(switched.handoff).toMatchObject({ previous: 'fake', current: 'fake', trigger: 'manual', task: task_id, strategy: 'D' })
+        expect(switched.workingDirectory).toBe(folder)
+        expect(await readFile(join(folder, 'draft.txt'), 'utf8')).toBe('keep')
+        expect(store.tasks(agent)[0]?.assignee).toBe(agent)
+        await waitUntil('fresh prompt', () => store.entries(agent).slice(store.lastHandoff(agent)!.boundary).some(e => e.event.type === 'userMessage' && e.event.message.text.includes(task_id)))
+        await snapshotted(agent)
+      } finally { await done() }
+    })
+
     it("merges a writer into the session branch with its report, and sends a conflict back to the writer", async () => {
       const { lead, store, client, control, ids, spawn, commit, submit, merge, done } = await setup()
       const session = lead.sessionBranch!

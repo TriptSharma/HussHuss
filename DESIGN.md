@@ -330,3 +330,11 @@ A forked reader shares its folder. A forked writer stays under the original's pa
 - **Background helper complexity:** it adds a second process and the LaunchAgent setup. It's the price of agents that keep working while the app is closed.
 - **Electron's `RunAsNode` fuse:** hardening guides often turn it off, but the helpers need it (§3.5). If it's ever turned off, the helpers need their own Node.
 - **Disk use:** many worktrees, each running its setup script. Mitigations: cleanup after merge and a running-agent limit of 8.
+
+### Choosing context at handoff
+
+Once a handoff is requested, agentd selects the context independently of provider routing. It estimates the portable conversation at four UTF-8 bytes per token. Set `HUSSHUSS_HANDOFF_HISTORY_TOKENS` in the daemon environment to change the default limit of 20,000 estimated tokens. This provisional cutoff sits between the 10k and 25k Codex samples. It is not a provider context limit.
+
+- **D** at or below the limit sends task details and the available conversation, including tool inputs, outputs and recorded answers. Older handoff prompts and history lookup results are excluded to avoid recursive replay.
+- **I2** above the limit sends task details, maintained notes, the last active-owner checkpoint and a count of pending instructions. The agent can save notes and a short checkpoint together with `update_task`. The handoff prompt directs it to read pending pages before editing. This is a prompt instruction, not a filesystem lock. Without a checkpoint all preceding user and parent instructions are pending.
+- `handoff_history` reads only the caller’s own transcript as of its last switch. Use `scope: pending` for instructions, or `scope: all` with an optional literal query for older decisions and evidence. Pass the returned `next` offset until it is null. Switching owners clears the old checkpoint. No extra model call is made by the daemon to summarize or classify history.

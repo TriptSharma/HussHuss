@@ -236,6 +236,7 @@ export function serveAgents(window: () => BrowserWindow): void {
   )
   ipcMain.handle('agent:interrupt', (_event, agent: unknown) => call({ type: 'interrupt', agent: String(agent) }))
   ipcMain.handle('agent:stop', (_event, agent: unknown) => call({ type: 'stop', agent: String(agent) }))
+  ipcMain.handle('agent:handoff', (_event, agent, task, kind) => call({ type: 'handoff', agent: String(agent), task: String(task), kind }))
   ipcMain.handle('agent:fork', (_event, agent: unknown, message: unknown, text: unknown, worktree: unknown) =>
     call({ type: 'fork', agent: String(agent), message: message == null ? undefined : String(message), text: text == null ? undefined : String(text), worktree: worktree === 'same' ? 'same' : 'new' }),
   )

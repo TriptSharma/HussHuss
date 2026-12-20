@@ -48,6 +48,7 @@ export interface TaskInfo {
 }
 
 export interface AgentInfo {
+  handoff?: { strategy?: 'D' | 'I2' | null; estimate?: number | null; task: string; previous: AgentKind; current: AgentKind; trigger: string; at: number }
   id: string
   name: string
   /** A main chat's title: the first line of your first message in it (T58). */
@@ -188,6 +189,7 @@ export type UiCall =
    * `text` if given: an edited message of yours (T31). Without `message` the new chat starts empty, for editing your first message. Resolves with its AgentInfo.
    */
   /** `worktree`: for a chat with its own branch, share it ('same', files as they are now) or get a new one ('new', the default, files as they were at `message`). */
+  | { type: 'handoff'; agent: string; task: string; kind: AgentKind }
   | { type: 'fork'; agent: string; message?: string; text?: string; worktree?: 'same' | 'new' }
   /** Merges a main agent's session branch into what is checked out in its project folder. Resolves with what happened, as a sentence. */
   | { type: 'mergeSession'; agent: string }

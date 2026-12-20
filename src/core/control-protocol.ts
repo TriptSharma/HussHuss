@@ -167,12 +167,25 @@ export const TOOLS = [
     },
   },
   {
+    name: 'handoff_history',
+    description: 'Read your own pre-handoff history. Use pending for instructions since checkpoint or all for earlier messages, decisions, test results and changes. Continue with next as offset until null.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scope: { type: 'string', enum: ['pending', 'all'] },
+        query: { type: 'string', description: 'Optional literal search in history.' },
+        offset: { type: 'integer', minimum: 0 },
+      },
+    },
+  },
+  {
     name: 'update_task',
-    description: "Change a task in this session's task list: its status as work goes on, its assignee, or what it waits for. Give only what changes.",
+    description: "Change a task in this session's task list: its status as work goes on, its assignee, or what it waits for. Give only what changes. On significant progress, keep notes (requirements and decisions) and checkpoint (progress, blockers and next step) current in the same call.",
     inputSchema: {
       type: 'object',
       properties: {
         task_id: { type: 'string' },
+        checkpoint: { type: 'string', description: 'Brief progress summary for your active task, up to 1200 characters.' },
         status: { type: 'string', enum: ['todo', 'inProgress', 'done', 'failed'] },
         title: { type: 'string' },
         notes: { type: 'string' },
@@ -182,6 +195,21 @@ export const TOOLS = [
       },
       required: ['task_id'],
     },
+  },
+  {
+    name: 'claim_task',
+    description: 'Atomically claim a ready unassigned task and start it. If already owned, choose another.',
+    inputSchema: { type: 'object', properties: { task_id: { type: 'string' } }, required: ['task_id'] },
+  },
+  {
+    name: 'release_task',
+    description: 'Return your active task to the unassigned queue. Stop working on it first.',
+    inputSchema: { type: 'object', properties: { task_id: { type: 'string' } }, required: ['task_id'] },
+  },
+  {
+    name: 'transfer_task',
+    description: 'Delegate your active task to a sub-agent after stopping work on it. Only changes task ownership. Use the app handoff for a fresh CLI in the same folder.',
+    inputSchema: { type: 'object', properties: { task_id: { type: 'string' }, agent_id: { type: 'string' } }, required: ['task_id', 'agent_id'] },
   },
   {
     name: 'list_tasks',

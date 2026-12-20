@@ -58,6 +58,7 @@ export interface HussHussAPI {
   stop(agent: string): Promise<void>
   /** A new chat holding the agent's conversation up to and including its message `message`, sent `text` if given (an edited message). Without `message` it starts empty. */
   /** `worktree`: for a chat with its own branch, share it or get a new one with the files as they were at `message`. */
+  handoff(agent: string, task: string, kind: AgentKind): Promise<AgentInfo>
   fork(agent: string, message?: string, text?: string, worktree?: 'same' | 'new'): Promise<AgentInfo>
   /** Merges the main agent's session branch into your checkout; resolves with what happened. */
   mergeSession(agent: string): Promise<string>
