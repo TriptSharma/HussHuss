@@ -19,7 +19,8 @@ const config = values['tmux-config'] ?? join(__dirname, '../../config/tmux.conf'
 async function main(): Promise<number> {
   let result: CheckResult | undefined
   let note: string | undefined
-  if (!values.local) {
+  if (values.local) note = 'Ran the checks here (--local), with the same code as the setup screen.'
+  else {
     result = await withTimeout(checkViaAgentd(socket), 60_000).catch((error: unknown) => {
       if (!isOlderAgentd(error) && !(error instanceof TimeoutError)) throw error
       note = olderAgentdNote(error)
