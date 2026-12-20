@@ -2,7 +2,7 @@ import { BrowserWindow, Menu, type MenuItemConstructorOptions, app } from 'elect
 import type { Command } from '../preload/api'
 
 /** The app menu (T41): every shortcut lives here, where macOS shows it, and each sends its command to the window. */
-export function setAppMenu(): void {
+export function setAppMenu(updates: { check(): void; prerelease: boolean; setPrerelease(on: boolean): void }): void {
   const item = (label: string, accelerator: string, command: Command): MenuItemConstructorOptions => ({
     label,
     accelerator,
@@ -16,6 +16,8 @@ export function setAppMenu(): void {
       role: 'appMenu',
       submenu: [
         { role: 'about' },
+        { label: 'Check for Updates…', click: () => updates.check() },
+        { label: 'Include Pre-releases in Updates', type: 'checkbox', checked: updates.prerelease, click: (menuItem) => updates.setPrerelease(menuItem.checked) },
         separator,
         { label: 'Setup…', id: 'setup', click: (_item, window) => (window instanceof BrowserWindow ? window : BrowserWindow.getAllWindows()[0])?.webContents.send('app:command', 'setup' satisfies Command) },
         separator,

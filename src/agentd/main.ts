@@ -5,6 +5,7 @@ import { ClaudeCodeAdapter } from '../core/agent/claude/adapter'
 import { CodexAdapter } from '../core/agent/codex/adapter'
 import { FakeAgentAdapter } from '../core/agent/fake'
 import { RunnerHub } from '../core/agent/runner-link'
+import { bundleGuard } from '../core/agentd-handover'
 import { TmuxServer } from '../core/tmux/server'
 import { Tmux } from '../core/tmux/tmux'
 import { type ToolReport, nodeHost } from '../core/tools'
@@ -32,6 +33,9 @@ const mcp = { script: join(__dirname, 'mcp.js'), socket: control }
 const codexHome = join(dirname(socket), 'codex')
 mkdirSync(codexHome, { recursive: true, mode: 0o700 })
 const hub = new RunnerHub(join(dirname(socket), 'runner.sock'))
+// Once an update has replaced the app under this agentd, its runners would start from the new build: refuse
+// until the new app replaces this agentd (I5). Not under `npm run dev`, where the executable is node_modules' Electron.
+const refuseStart = process.execPath.includes('/node_modules/') ? undefined : bundleGuard(process.execPath)
 // The agents keep running in tmux: the next agentd reattaches them. Not hub.close(): it would wait for
 // the runners' connections, which only this process exiting drops.
 const quit = () => void agentd?.close().then(() => (store.close(), process.exit(0)))
@@ -45,8 +49,8 @@ const adaptersFor = (report: ToolReport) => {
   if (!tmux && tmuxPath) tmux = new TmuxServer(new Tmux(tmuxConfig, undefined, tmuxPath))
   const { claude, codex } = report.tools
   return {
-    'claude-code': tmux && claude.path ? new ClaudeCodeAdapter({ tmux, script: runner, hub, mcp, claude: claude.path }) : undefined,
-    codex: tmux && codex.path ? new CodexAdapter({ tmux, script: runner, hub, mcp, codex: codex.path }) : undefined,
+    'claude-code': tmux && claude.path ? new ClaudeCodeAdapter({ tmux, script: runner, hub, mcp, claude: claude.path, refuseStart }) : undefined,
+    codex: tmux && codex.path ? new CodexAdapter({ tmux, script: runner, hub, mcp, codex: codex.path, refuseStart }) : undefined,
   }
 }
 const host = nodeHost()

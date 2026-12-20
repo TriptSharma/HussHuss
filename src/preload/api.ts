@@ -13,6 +13,22 @@ export type OpenTarget = { agent: string } | { review: true }
 /** What the app menu's shortcuts ask the window to do (T41). */
 export type Command = 'newChat' | 'newCodexChat' | 'switcher' | 'search' | 'stop' | 'fork' | 'tree' | 'terminal' | 'setup'
 
+/** The in-app updater (I5), for the status bar. */
+export type UpdateStatus =
+  | { state: 'idle' }
+  | { state: 'available'; current: string; version: string; notesUrl: string }
+  | { state: 'downloading'; version: string; percent?: number }
+  | { state: 'installing'; version: string }
+  | { state: 'failed'; message: string; version?: string; notesUrl?: string }
+
+export interface UpdateState {
+  status: UpdateStatus
+  /** Set after an update while an agentd of the old build still runs this many agents: it finishes when they stop. */
+  finishing?: number
+}
+
+export type UpdateAction = 'install' | 'notes' | 'check' | 'dismiss'
+
 /** An item of a native pop-up menu; `checked` makes it a checkbox. */
 export interface MenuChoice {
   id: string
@@ -78,4 +94,7 @@ export interface HussHussAPI {
   openTerminal(agent: string, cols: number, rows: number, listener: (data: Uint8Array) => void): Promise<() => void>
   terminalInput(agent: string, data: string): void
   resizeTerminal(agent: string, cols: number, rows: number): void
+  /** The updater's state now and on every change (I5); returns the unsubscribe. */
+  onUpdate(listener: (state: UpdateState) => void): () => void
+  update(action: UpdateAction): Promise<void>
 }

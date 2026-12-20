@@ -18,13 +18,13 @@ import {
   AgentStatusTracker,
   canFork,
 } from '../core/agent/interface'
-import { type RunnerHub, reattachRunner } from '../core/agent/runner-link'
+import { RUNNER_PROTOCOL, type RunnerHub, reattachRunner } from '../core/agent/runner-link'
 import { type ControlCall, type ControlReply, isAppTool, toolsFor } from '../core/control-protocol'
 import { APP_NAME } from '../core/identity'
 import { PaneView } from '../core/tmux/pane-view'
 import { TmuxServer } from '../core/tmux/server'
 import { shellQuote } from '../core/tmux/tmux'
-import { type AgentInfo, type DiscardInfo, type Entry, type ProjectSettings, SPAWN_REASONS, type Spent, type SpawnReason, TASK_SIZES, type TaskInfo, type TaskSize, type TaskStatus, type UiPush, type UiRequest, addSpent } from '../core/ui-protocol'
+import { type AgentInfo, type AgentdHello, type DiscardInfo, type Entry, type ProjectSettings, SPAWN_REASONS, type Spent, type SpawnReason, TASK_SIZES, type TaskInfo, type TaskSize, type TaskStatus, type UiPush, type UiRequest, addSpent } from '../core/ui-protocol'
 import { type MergeStatus, type NewAgent, type PendingMerge, type Report, type SessionBranchRow, type Snapshot, type Store, type StoredAgent, TASK_STATUSES, type Task, type WorktreeRow } from './store'
 import { teamLog } from './team'
 import { type AgentdDoctor, SETUP_TERMINAL_PREFIX, setupCommand, setupTerminalID } from './doctor'
@@ -1059,7 +1059,13 @@ export class Agentd {
   private async handle(connection: Connection, request: UiRequest): Promise<unknown> {
     switch (request.type) {
       case 'hello':
-        return { stamp: this.stamp, kinds: this.kinds(), labels: Object.fromEntries(this.kinds().map((kind) => [kind, this.adapters[kind]!.label])) }
+        return {
+          stamp: this.stamp,
+          kinds: this.kinds(),
+          labels: Object.fromEntries(this.kinds().map((kind) => [kind, this.adapters[kind]!.label])),
+          runnerProtocol: RUNNER_PROTOCOL,
+          running: [...this.agents.values()].filter(isRunning).length,
+        } satisfies AgentdHello
       case 'launch':
         return this.launch(request.kind, request.name, request.workingDirectory, request.readOnly ?? false, undefined, request.git)
       case 'send': {

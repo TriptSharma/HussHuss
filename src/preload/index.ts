@@ -75,6 +75,12 @@ const api: HussHussAPI = {
   },
   terminalInput: (agent, data) => ipcRenderer.send('terminal:input', agent, data),
   resizeTerminal: (agent, cols, rows) => ipcRenderer.send('terminal:resize', agent, cols, rows),
+  onUpdate(listener) {
+    const off = on('update:state', listener)
+    ipcRenderer.send('update:subscribe')
+    return off
+  },
+  update: (action) => ipcRenderer.invoke('update:action', action),
 }
 
 contextBridge.exposeInMainWorld('husshuss', api)

@@ -7,7 +7,9 @@ import type { AgentKind, Answer } from '../core/agent/interface'
 import { UiClient, UiError } from '../core/ui-client'
 import { buildStamp, supportDir, uiSocketPath } from '../core/paths'
 import { bundledTool } from '../core/tools/bundled'
-import type { AgentInfo, DoctorCheck, DoctorReport, ToolName, UiCall } from '../core/ui-protocol'
+import { RUNNER_PROTOCOL } from '../core/agent/runner-link'
+import { handover } from '../core/agentd-handover'
+import type { AgentInfo, AgentdHello, DoctorCheck, DoctorReport, ToolName, UiCall } from '../core/ui-protocol'
 import type { OpenTarget } from '../preload/api'
 import { notifier } from './notifier'
 
@@ -26,6 +28,14 @@ let agents: AgentInfo[] = []
 const watched = new Set<string>()
 /** Open raw terminals and their sizes; reopened after agentd restarts. */
 const terminals = new Map<string, { cols: number; rows: number }>()
+
+/**
+ * Set while an agentd from another build, whose runners we can't talk to, still runs agents (I5): we use it
+ * until they've stopped, then replace it. The number is its agents still running.
+ */
+let waiting: number | undefined
+let onWaiting: (running: number | undefined) => void = () => undefined
+const running = (list: AgentInfo[]) => list.filter((a) => a.status !== 'done' && a.status !== 'failed').length
 
 const broadcast = (channel: string, ...args: unknown[]) => {
   for (const window of BrowserWindow.getAllWindows()) window.webContents.send(channel, ...args)
@@ -69,6 +79,14 @@ const handlers = {
     agents = list
     broadcast('agents:list', list)
     if (Notification.isSupported()) notify(list)
+    if (waiting === undefined || !client) return
+    const left = running(list)
+    if (left === 0) {
+      // The old agentd's last agent stopped: closing makes `closed` connect again, which now replaces it.
+      waiting = undefined
+      onWaiting(undefined)
+      client.close()
+    } else if (left !== waiting) onWaiting((waiting = left))
   },
   backlog: (agent: string, entries: unknown) => broadcast('agent:backlog', agent, entries),
   entry: (agent: string, entry: unknown) => broadcast('agent:entry', agent, entry),
@@ -89,10 +107,18 @@ async function connect(): Promise<UiClient> {
   const stamp = buildStamp(agentdScript)
   const found = await UiClient.connect(uiSocketPath(), handlers).catch(() => undefined)
   if (found) {
-    const { stamp: theirs } = (await found.call({ type: 'hello' })) as { stamp: string }
-    if (theirs === stamp) return adopt(found)
-    // An agentd from another build: replace it. Its agents keep running and the new one reattaches them;
-    // one from before T20 refuses while it runs agents, so it stays.
+    const theirs = (await found.call({ type: 'hello' })) as AgentdHello
+    const decision = handover({ stamp, runnerProtocol: RUNNER_PROTOCOL }, theirs, running(agents))
+    if (decision.action === 'adopt') return adopt(found)
+    if (decision.action === 'wait') {
+      // Its runners speak another protocol: replacing it now would cut its agents off. It refuses new agents
+      // meanwhile, as its app was replaced (bundleGuard in agentd).
+      console.warn(`Using an agentd from another build until its ${decision.running} running agent(s) stop.`)
+      onWaiting((waiting = decision.running))
+      return adopt(found)
+    }
+    // An agentd from another build that speaks our runner protocol: replace it. Its agents keep running and
+    // the new one reattaches them; one from before T20 refuses while it runs agents, so it stays.
     const quit = await found.call({ type: 'quit' }).then(() => true, () => false)
     if (quit) found.close()
     else {
@@ -131,6 +157,12 @@ async function adopt(connected: UiClient): Promise<UiClient> {
 }
 
 const call = async (body: UiCall) => (await agentd()).call(body)
+
+/** Tells `listener` when an older agentd must finish its agents before this build's takes over (I5), and when it has. */
+export function onAgentdWaiting(listener: (running: number | undefined) => void): void {
+  onWaiting = listener
+  listener(waiting)
+}
 
 export function serveAgents(window: () => BrowserWindow): void {
   showWindow = window

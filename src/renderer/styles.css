@@ -365,6 +365,10 @@ button.chip:disabled { opacity: 1; }
 .side-row { display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; border: none; border-radius: 8px; background: none; text-align: left; }
 .side-row[aria-pressed='true'] { background: var(--subtle); }
 .side-label { display: flex; align-items: center; gap: 8px; }
+/* The updater (I5), at the foot of the sidebar when there's an update or it's finishing one. */
+.side-update { margin-top: auto; display: flex; align-items: center; gap: 6px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: none; color: inherit; font: inherit; font-size: 12px; text-align: left; }
+button.side-update:hover:not(:disabled) { background: var(--subtle); }
+button.side-update:disabled { opacity: 0.7; }
 .side-label svg { opacity: 0.7; }
 .side-row .dot { width: 7px; height: 7px; }
 .count { min-width: 18px; padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, currentColor 12%, transparent); font-size: 11px; font-weight: 600; text-align: center; box-sizing: border-box; }

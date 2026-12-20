@@ -4,6 +4,9 @@ import { defineConfig } from 'electron-vite'
 
 export default defineConfig({
   main: {
+    // The GitHub repository the updater checks (I5), like install.sh's HUSSHUSS_REPO: the release workflow
+    // builds with its own (src/core/update/config.ts).
+    define: { __HUSSHUSS_REPO__: JSON.stringify(process.env.HUSSHUSS_REPO || 'TriptSharma/HussHuss') },
     build: {
       rollupOptions: {
         // The window process plus the helpers, which run as plain Node scripts on Electron's own

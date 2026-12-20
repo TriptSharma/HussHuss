@@ -3,6 +3,7 @@ import { BrowserWindow, app, dialog, shell } from 'electron'
 import { APP_NAME } from '../core/identity'
 import { isTranslocated, moveToApplications, serveAgents } from './agents'
 import { setAppMenu } from './menu'
+import { checkForUpdates, readUpdateSettings, serveUpdates, setAllowPrerelease } from './updater'
 
 function createWindow(): BrowserWindow {
   const window = new BrowserWindow({
@@ -53,8 +54,9 @@ function offerMove(): void {
 
 void app.whenReady().then(() => {
   offerMove()
-  setAppMenu()
+  setAppMenu({ check: () => void checkForUpdates(true), prerelease: readUpdateSettings().allowPrerelease, setPrerelease: setAllowPrerelease })
   serveAgents(() => BrowserWindow.getAllWindows()[0] ?? createWindow())
+  serveUpdates()
   createWindow()
 })
 // Mac behaviour: closing the window keeps the app; the Dock icon reopens it. Agents run in agentd either way.

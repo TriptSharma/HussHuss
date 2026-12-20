@@ -17,6 +17,7 @@ import { Setup } from './Setup'
 import { SETUP_COMPLETED, shouldShowSetup } from './setup-logic'
 import { TerminalView } from './TerminalView'
 import { type Item, emptyTranscript, groupSteps, reduce, taskSpent } from './transcript'
+import { UpdateItem } from './UpdateItem'
 
 const STATUS_LABEL: Record<AgentStatus, string> = {
   idle: 'Idle',
@@ -232,6 +233,7 @@ export function App() {
               </nav>
             )}
             {error && <p className="notice error">{error}</p>}
+            <UpdateItem />
           </aside>
           {view === 'review' ? (
             <ReviewQueue key={reviewing} agents={agents} initial={reviewing} />

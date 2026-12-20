@@ -160,8 +160,21 @@ export interface Entry {
   answer?: Answer
 }
 
+/** agentd's answer to `hello`. */
+export interface AgentdHello {
+  /** Identifies agentd's build, so the app can replace an agentd left over from another build. */
+  stamp: string
+  kinds: AgentKind[]
+  /** Each kind's name, like "Claude Code" (T63). */
+  labels?: Record<string, string>
+  /** Its RUNNER_PROTOCOL (runner-link.ts), which its runners speak too; absent before I5, meaning 1. */
+  runnerProtocol?: number
+  /** Agents whose process runs (any status but done and failed); absent before I5. */
+  running?: number
+}
+
 export type UiCall =
-  /** Resolves with agentd's build stamp, so the app can replace an agentd left over from an older build. */
+  /** Resolves with an `AgentdHello`. */
   | { type: 'hello' }
   /** `git` for a new chat: 'ask' fails with notGitRepo when the folder has no commit to branch from; 'init' sets up git there first. */
   | { type: 'launch'; kind: AgentKind; name: string; workingDirectory: string; readOnly?: boolean; git?: 'ask' | 'init' }
