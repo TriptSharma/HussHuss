@@ -6,7 +6,11 @@ export default defineConfig({
   main: {
     // The GitHub repository the updater checks (I5), like install.sh's HUSSHUSS_REPO: the release workflow
     // builds with its own (src/core/update/config.ts).
-    define: { __HUSSHUSS_REPO__: JSON.stringify(process.env.HUSSHUSS_REPO || 'TriptSharma/HussHuss') },
+    // HUSSHUSS_APP_NAME: a throwaway build's own name (src/core/identity.ts).
+    define: {
+      __HUSSHUSS_REPO__: JSON.stringify(process.env.HUSSHUSS_REPO || 'TriptSharma/HussHuss'),
+      __HUSSHUSS_APP_NAME__: JSON.stringify(process.env.HUSSHUSS_APP_NAME || 'HussHuss'),
+    },
     build: {
       rollupOptions: {
         // The window process plus the helpers, which run as plain Node scripts on Electron's own

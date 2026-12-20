@@ -34,6 +34,8 @@ jobs:
     env:
       # Ad-hoc signing (electron-builder.yml `identity: '-'`): never look for a certificate.
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      # The repository the in-app updater checks for releases (I5, src/core/update/config.ts).
+      HUSSHUSS_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
 
@@ -120,6 +122,16 @@ jobs:
         run: |
           sha256sum HussHuss-* install.sh >SHA256SUMS
           cat SHA256SUMS
+
+      # The updater refuses a release without a valid SHA256SUMS.sig once the app has a public key built in
+      # (I5, docs/RELEASING.md "Release signing"). Without the secret, the release is unsigned.
+      - name: Sign SHA256SUMS
+        working-directory: release
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -n "$UPDATE_SIGNING_KEY" ]; then node ../scripts/release-signing.mjs sign SHA256SUMS
+          else echo "::warning::no UPDATE_SIGNING_KEY secret: SHA256SUMS is not signed"; fi
 
       - name: Create the GitHub Release
         env:
