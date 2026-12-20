@@ -103,7 +103,7 @@ async function connect(): Promise<UiClient> {
   }
   mkdirSync(supportDir(), { recursive: true })
   const log = openSync(join(supportDir(), 'agentd.log'), 'a')
-  spawn(process.execPath, [agentdScript, '--tmux-config', tmuxConfig, ...(tmuxExecutable ? ['--tmux', tmuxExecutable] : [])], {
+  spawn(process.execPath, [agentdScript, '--tmux-config', tmuxConfig, ...(tmuxExecutable ? ['--bundled-tmux', tmuxExecutable] : [])], {
     detached: true, // outlives the app, and with it the agents
     stdio: ['ignore', log, log],
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
