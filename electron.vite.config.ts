@@ -7,10 +7,12 @@ export default defineConfig({
     build: {
       rollupOptions: {
         // The window process plus the helpers, which run as plain Node scripts on Electron's own
-        // Node (ELECTRON_RUN_AS_NODE=1): agentd in the background, the runner and MCP shim in tmux.
+        // Node (ELECTRON_RUN_AS_NODE=1): agentd in the background, the runner and MCP shim in tmux,
+        // and check, the user check scripts/doctor.sh runs (I7).
         input: {
           index: resolve('src/main/index.ts'),
           agentd: resolve('src/agentd/main.ts'),
+          check: resolve('src/agentd/check-main.ts'),
           runner: resolve('src/runner/main.ts'),
           mcp: resolve('src/mcp/main.ts'),
         },

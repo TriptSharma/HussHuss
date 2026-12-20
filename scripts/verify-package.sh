@@ -32,9 +32,10 @@ check() {
   [[ "$(lipo -archs "$tmux")" == "$ARCH" ]] || fail "$label: bin/tmux isn't $ARCH"
   "$tmux" -V >/dev/null || fail "$label: bin/tmux doesn't run"
   local js
-  for js in agentd.js runner.js mcp.js; do
+  for js in agentd.js runner.js mcp.js check.js; do
     [[ -f "$unpacked/$js" ]] || fail "$label: no $unpacked/$js"
   done
+  [[ -x "$res/doctor.sh" ]] || fail "$label: no executable $res/doctor.sh (the user check, I7)"
   # The helpers are resources sealed by the app's signature: changing one must break it.
   grep -q 'app.asar.unpacked/out/main/agentd.js' "$app/Contents/_CodeSignature/CodeResources" ||
     fail "$label: app.asar.unpacked isn't in the signature's seal"

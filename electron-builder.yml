@@ -13,6 +13,9 @@ asarUnpack:
 extraResources:
   - from: config/tmux.conf
     to: tmux.conf
+  # The user check (I7): Contents/Resources/doctor.sh runs the setup screen's checks from a terminal.
+  - from: scripts/doctor.sh
+    to: doctor.sh
   # The app's own tmux (I3), built by scripts/build-tmux.sh, which `npm run package` runs first.
   - from: vendor/tmux/dist/bin/tmux
     to: bin/tmux
