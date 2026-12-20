@@ -365,8 +365,9 @@ button.chip:disabled { opacity: 1; }
 .side-row { display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; border: none; border-radius: 8px; background: none; text-align: left; }
 .side-row[aria-pressed='true'] { background: var(--subtle); }
 .side-label { display: flex; align-items: center; gap: 8px; }
-/* The updater (I5), at the foot of the sidebar when there's an update or it's finishing one. */
-.side-update { margin-top: auto; display: flex; align-items: center; gap: 6px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: none; color: inherit; font: inherit; font-size: 12px; text-align: left; }
+/* The updater (I5), at the foot of the sidebar and in the board's bar, when there's an update or it's finishing one. */
+.sidebar .side-update { margin-top: auto; }
+.side-update { display: flex; align-items: center; gap: 6px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: none; color: inherit; font: inherit; font-size: 12px; text-align: left; }
 button.side-update:hover:not(:disabled) { background: var(--subtle); }
 button.side-update:disabled { opacity: 0.7; }
 .side-label svg { opacity: 0.7; }

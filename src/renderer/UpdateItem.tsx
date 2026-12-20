@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { UpdateState } from '../preload/api'
 
-/** The updater's item at the foot of the sidebar (I5): shows only when there's something to say. Its menu does the rest. */
+/** The updater's item (I5), at the foot of the sidebar and in the board's bar: shows only when there's something to say. Its menu does the rest. */
 export function UpdateItem() {
   const [update, setUpdate] = useState<UpdateState>({ status: { state: 'idle' } })
   useEffect(() => window.husshuss.onUpdate(setUpdate), [])
