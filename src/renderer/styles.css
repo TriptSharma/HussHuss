@@ -368,6 +368,36 @@ button.chip:disabled { opacity: 1; }
 .search-box svg, .search-box kbd { flex: none; opacity: 0.6; }
 .search-box kbd { font: inherit; font-size: 11px; }
 .sidebar .search-box .search { flex: 1; min-width: 0; padding: 0; border: none; background: none; outline: none; }
+/* Files and Git in the sidebar (T70). */
+.side-tabs { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--subtle); }
+.side-tabs button { flex: 1; padding: 4px 0; border: none; background: none; }
+.side-tabs button[aria-pressed='true'] { background: color-mix(in srgb, currentColor 14%, transparent); font-weight: 600; }
+.side-note { margin: 0 0 6px; padding: 0 6px; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.side-tree { -webkit-app-region: no-drag; }
+.side-tree ul, .side-tree ol { list-style: none; margin: 0; padding: 0; }
+.side-tree .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chevron { flex: none; opacity: 0.6; }
+.chevron.open { transform: rotate(90deg); }
+.tree-row { width: 100%; box-sizing: border-box; display: flex; align-items: center; gap: 6px; padding: 3px 6px; border: none; border-radius: 5px; background: none; text-align: left; }
+.tree-row.file .name { padding-left: 15px; }
+.mark { flex: none; width: 12px; font: 600 11px/1 var(--mono); text-align: center; opacity: 0.7; }
+.mark.added { color: var(--added); opacity: 1; }
+.mark.modified, .mark.renamed { color: var(--waiting); opacity: 1; }
+.mark.deleted { color: var(--failed); opacity: 1; }
+.mark.dot { width: 6px; height: 6px; margin: 0 3px; background: var(--waiting); }
+.git-tree ol > li { position: relative; }
+.graph { position: absolute; top: 0; left: 0; height: 100%; fill: none; stroke: color-mix(in srgb, currentColor 40%, transparent); stroke-width: 1.5; }
+.graph circle { fill: currentColor; stroke: none; }
+.graph circle.folder, .graph circle.base { fill: Canvas; stroke: currentColor; stroke-width: 2; }
+.graph circle.merge { r: 3px; }
+.commit { width: 100%; box-sizing: border-box; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 6px 6px 8px; border: none; border-radius: 6px; background: none; text-align: left; }
+.commit .line { width: 100%; display: flex; align-items: center; gap: 6px; }
+.commit .sub { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-variant-numeric: tabular-nums; }
+.commit .chip { display: block; max-width: 100%; box-sizing: border-box; overflow: hidden; text-overflow: ellipsis; }
+.commit-files { padding: 0 6px 8px !important; font-size: 12px; }
+.commit-files li { display: flex; gap: 6px; padding: 2px 0; overflow-wrap: anywhere; }
+.commit-files li > span:last-child { min-width: 0; }
+.commit-files .mark { line-height: 16px; }
 .side-nav { display: flex; flex-direction: column; gap: 2px; }
 .side-row { display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; border: none; border-radius: 8px; background: none; text-align: left; }
 .side-row[aria-pressed='true'] { background: var(--subtle); }

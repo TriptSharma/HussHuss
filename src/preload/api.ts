@@ -1,8 +1,8 @@
 // The bridge between the window process and the UI. Types only, so both sides can import it.
 import type { AgentKind, Answer, RequestID } from '../core/agent/interface'
-import type { AgentInfo, CliModels, DiscardInfo, DoctorCheck, DoctorReport, Entry, FixAction, PendingReview, ProjectSettings, SearchHit, Spent, TaskInfo, TeamMessage, ToolName } from '../core/ui-protocol'
+import type { AgentFiles, AgentInfo, CliModels, Commit, DiscardInfo, DoctorCheck, DoctorReport, Entry, FileChange, FixAction, PendingReview, ProjectSettings, SearchHit, SessionHistory, Spent, TaskInfo, TeamMessage, ToolName } from '../core/ui-protocol'
 
-export type { AgentInfo, CliModels, DiscardInfo, DoctorCheck, DoctorReport, Entry, FixAction, PendingReview, ProjectSettings, SearchHit, Spent, TaskInfo, TeamMessage, ToolName }
+export type { AgentFiles, AgentInfo, CliModels, Commit, DiscardInfo, DoctorCheck, DoctorReport, Entry, FileChange, FixAction, PendingReview, ProjectSettings, SearchHit, SessionHistory, Spent, TaskInfo, TeamMessage, ToolName }
 
 /** `backlog` (every entry so far) arrives first on each watch, then one `entry` per event. */
 export type Update = { backlog: Entry[] } | { entry: Entry }
@@ -73,6 +73,10 @@ export interface HussHussAPI {
   setReview(agent: string, on: boolean): Promise<void>
   /** The tools the agent's session runs without asking you ("*": all), replacing the list. */
   allowTools(agent: string, tools: string[]): Promise<void>
+  /** What's in `folders` where the agent works, by path from its folder, and what changed since its branch started (T70). */
+  files(agent: string, folders: string[]): Promise<AgentFiles>
+  /** What the agent's session committed since it started, and from which commit (T70). */
+  history(agent: string): Promise<SessionHistory>
   /** What discarding the agent's branch would lose. */
   discardInfo(agent: string): Promise<DiscardInfo>
   /** Stops the agent and deletes its branch and worktree, whatever they hold. Resolves with what happened. */

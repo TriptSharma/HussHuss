@@ -6,7 +6,7 @@ import type { AgentSession, LaunchConfig, SessionRef, UserRequest } from '../cor
 import { TmuxServer } from '../core/tmux/server'
 import { Tmux, locateTmux } from '../core/tmux/tmux'
 import { UiClient } from '../core/ui-client'
-import type { AgentInfo, Entry } from '../core/ui-protocol'
+import type { AgentFiles, AgentInfo, Entry, SessionHistory } from '../core/ui-protocol'
 import { tempDir, waitUntil } from '../test/helpers'
 import { Agentd } from './daemon'
 import { callControl } from '../mcp/server'
@@ -834,6 +834,25 @@ describe('Agentd', () => {
         store.entries(lead.id).some((e) => e.event.type === 'userMessage' && e.event.message.text.startsWith("The user discarded adder's branch")),
       )
       await expect(client.call({ type: 'discard', agent: ids.get('adder')! })).rejects.toThrow('adder has no branch to discard')
+      await done()
+    })
+
+    it("shows an agent's files, and its session's commits from the one it started from (T70)", async () => {
+      const { lead, client, ids, spawn, commit, done } = await setup()
+      const kid = await spawn('lead', 'kid')
+      await commit(kid, 'changed\n', 'kid work')
+      await writeFile(join(lead.workingDirectory, 'draft.txt'), 'd\n')
+      const history = async (agent: string) => (await client.call({ type: 'history', agent })) as SessionHistory
+      const seen = await history(lead.id)
+      expect(await history(ids.get('kid')!)).toEqual(seen) // the session's, from any of its chats
+      expect(seen).toMatchObject({ branch: lead.sessionBranch, working: { head: seen.base.hash, uncommitted: [{ status: 'A', path: 'draft.txt' }] } })
+      expect(seen.commits).toMatchObject([{ parents: [seen.base.hash], branches: [expect.stringMatching(/^husshuss\/kid-/)], subject: 'kid work', files: [{ status: 'M', path: 'calc.py' }] }])
+      const files = async (agent: string) => (await client.call({ type: 'files', agent, folders: ['', '..'] })) as AgentFiles
+      expect((await files(lead.id)).changes).toEqual([{ status: 'A', path: 'draft.txt' }])
+      const own = await files(ids.get('kid')!)
+      expect(own.changes).toEqual([{ status: 'M', path: 'calc.py' }])
+      expect(Object.keys(own.folders)).toEqual([''])
+      expect(own.folders['']).toContainEqual({ name: 'calc.py', folder: false })
       await done()
     })
 

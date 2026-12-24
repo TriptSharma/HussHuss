@@ -26,8 +26,9 @@ import { APP_NAME } from '../core/identity'
 import { PaneView } from '../core/tmux/pane-view'
 import { TmuxServer } from '../core/tmux/server'
 import { shellQuote } from '../core/tmux/tmux'
-import { type AgentInfo, type AgentdHello, type CliModels, type DiscardInfo, type Entry, type ProjectSettings, SPAWN_REASONS, type Spent, type SpawnReason, TASK_SIZES, type TaskInfo, type TaskSize, type TaskStatus, type UiPush, type UiRequest, addSpent } from '../core/ui-protocol'
+import { type AgentFiles, type AgentInfo, type AgentdHello, type CliModels, type DiscardInfo, type Entry, type ProjectSettings, SPAWN_REASONS, type SessionHistory, type Spent, type SpawnReason, TASK_SIZES, type TaskInfo, type TaskSize, type TaskStatus, type UiPush, type UiRequest, addSpent } from '../core/ui-protocol'
 import { type MergeStatus, type NewAgent, type PendingMerge, type Report, type SessionBranchRow, type Snapshot, type Store, type StoredAgent, TASK_STATUSES, type Task, type WorktreeRow } from './store'
+import { branchStart, changedSince, listFolders, sessionHistory } from './session-files'
 import { teamLog } from './team'
 import { type AgentdDoctor, SETUP_TERMINAL_PREFIX, setupCommand, setupTerminalID } from './doctor'
 import type { ToolsHost } from './tools'
@@ -274,6 +275,16 @@ const snapshotRef = (id: string) => `refs/${APP_NAME.toLowerCase()}/snapshots/${
 
 const ownBranch = (agent: Agent): { branch: string; path: string } | undefined =>
   agent.sessionBranch ? { branch: agent.sessionBranch.branch, path: agent.sessionBranch.worktree } : agent.readOnly ? undefined : agent.worktree
+
+/** The main chat, or fork of one, whose session branch the agent works under. */
+const sessionOf = (agent: Agent): Agent => (agent.sessionBranch || !agent.parent ? agent : sessionOf(agent.parent))
+
+/** The branch checked out where the agent works, and the one it started from. A reader works in its parent's folder. */
+const branchOf = (agent: Agent): { branch: string; base: string } | undefined => {
+  if (agent.sessionBranch) return agent.sessionBranch
+  const above = agent.parent && branchOf(agent.parent)
+  return agent.worktree ? { branch: agent.worktree.branch, base: above?.branch ?? 'HEAD' } : above
+}
 
 /** readline repeats its socket's errors and throws if nobody listens; the socket's own handlers act on them. */
 const lineReader = (socket: Socket) => createInterface({ input: socket }).on('error', () => undefined)
@@ -1340,6 +1351,10 @@ export class Agentd {
         this.store.setReview(info.id, info.review)
         return this.broadcastAgents()
       }
+      case 'files':
+        return this.files(this.known(request.agent), Array.isArray(request.folders) ? request.folders.map(String) : [])
+      case 'history':
+        return this.history(this.known(request.agent))
       case 'discardInfo':
         return this.discardInfo(this.agent(request.agent))
       case 'discard':
@@ -1633,6 +1648,23 @@ export class Agentd {
     return { repo: await mainCheckout(this.projectOf(agent)), ...agent.worktree }
   }
 
+  private async files(agent: Agent, folders: string[]): Promise<AgentFiles> {
+    const { name, workingDirectory } = agent.info
+    if (!existsSync(workingDirectory)) throw new Error(`${name}'s folder is gone: ${workingDirectory}`)
+    const own = branchOf(agent)
+    // The files still show when git can't say what changed, say because the branch was deleted by hand; the Git view tells you.
+    const changes = own ? branchStart(workingDirectory, own.branch, own.base).then((start) => changedSince(workingDirectory, start)).catch(() => []) : []
+    return { folders: await listFolders(workingDirectory, folders), changes: await changes }
+  }
+
+  private async history(agent: Agent): Promise<SessionHistory> {
+    const session = sessionOf(agent)
+    const { sessionBranch, project, info } = session
+    if (!sessionBranch) throw new AgentError('notSupported', `${info.title ?? info.name} has no branch of its own: its folder isn't in a git repository`)
+    const subs = [...this.agents.values()].filter((a) => a.worktree && !a.info.removed && sessionOf(a) === session)
+    return sessionHistory(sessionBranch, project ?? info.workingDirectory, [...new Set(subs.map((a) => a.worktree!.branch))])
+  }
+
   private async discardInfo(agent: Agent): Promise<DiscardInfo> {
     const tree = await this.discardable(agent)
     return { branch: tree.branch, ...(await this.worktrees!.unsaved(tree)) }
@@ -1753,7 +1785,6 @@ export class Agentd {
   /** The changes a merge waiting for review brings: its branch since it left the branch it goes into. */
   private reviewDiff(id: string): Promise<string> {
     const { pending, child, caller } = this.pendingReview(id)
-    // shortcut: git's output is capped at execFile's 1 MB default, so a larger diff fails; stream it if reviews get that big.
     return git(ownBranch(caller)?.path ?? child.worktree!.path, ['diff', `${pending.targetBranch}...${child.worktree!.branch}`])
   }
 

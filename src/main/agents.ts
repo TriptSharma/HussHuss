@@ -259,6 +259,8 @@ export function serveAgents(window: () => BrowserWindow): void {
     call({ type: 'allowTools', agent: String(agent), tools: Array.isArray(tools) ? tools.map(String) : [] }),
   )
   ipcMain.handle('agent:setReview', (_event, agent: unknown, on: unknown) => call({ type: 'setReview', agent: String(agent), on: on === true }))
+  ipcMain.handle('agent:files', (_event, agent: unknown, folders: unknown) => call({ type: 'files', agent: String(agent), folders: Array.isArray(folders) ? folders.map(String) : [] }))
+  ipcMain.handle('agent:history', (_event, agent: unknown) => call({ type: 'history', agent: String(agent) }))
   ipcMain.handle('agent:discardInfo', (_event, agent: unknown) => call({ type: 'discardInfo', agent: String(agent) }))
   ipcMain.handle('agent:discard', (_event, agent: unknown) => call({ type: 'discard', agent: String(agent) }))
   ipcMain.handle('review:diff', (_event, merge: unknown) => call({ type: 'reviewDiff', merge: String(merge) }))
