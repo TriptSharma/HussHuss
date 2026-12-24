@@ -5,7 +5,8 @@ import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { CONTROL_SOCKET_ENV, MCP_SERVER } from '../../control-protocol'
 import { locateTool, missingToolError } from '../../tools/current'
-import { type AgentAdapter, type AgentSession, type Capabilities, type LaunchConfig, type MessageID, type SessionRef, AgentError } from '../interface'
+import { type AgentAdapter, type AgentSession, type Capabilities, type LaunchConfig, type MessageID, type ModelChoice, type SessionRef, AgentError } from '../interface'
+import { askCli } from '../ask-cli'
 import { type RunnerOptions, startRunner } from '../runner-link'
 import { type CodexStart, MID_TURN } from './protocol'
 
@@ -43,7 +44,7 @@ export interface CodexOptions extends RunnerOptions {
 export class CodexAdapter implements AgentAdapter {
   readonly kind = 'codex' as const
   readonly label = 'Codex'
-  // shortcut: no model list, so any model name goes to Codex as given; ask the app-server's model/list once Codex can be signed in and tested (T46).
+  // shortcut: spawn_agent gets no list, so any model name goes to Codex as given; use `listModels` there if agents pick wrong names.
   readonly models = undefined
   readonly capabilities: Capabilities = new Set(['forkAtTurnEnd', 'interrupt'] as const)
   private readonly codex: string
@@ -52,6 +53,37 @@ export class CodexAdapter implements AgentAdapter {
     const codex = options.codex ?? locateCodex()
     if (!codex) throw missingToolError('codex')
     this.codex = codex
+  }
+
+  async listModels(): Promise<ModelChoice[]> {
+    if (!(await this.signedIn())) return [] // signed out, it lists its built-in models anyway
+    const messages = [{ id: 1, method: 'initialize', params: { clientInfo: { name: MCP_SERVER, version: '0.1.0' } } }, { method: 'initialized' }, { id: 2, method: 'model/list', params: {} }]
+    const models = await askCli(this.appServer(), messages, (m) => {
+      if (m.id !== 2) return undefined
+      if (m.error) throw new Error(String(m.error.message))
+      return m.result.data as { id: string; displayName: string; description?: string; isDefault?: boolean; supportedReasoningEfforts: { reasoningEffort: string }[]; defaultReasoningEffort: string }[]
+    }, this.environment())
+    return models.map((m) => ({
+      id: m.id,
+      label: m.displayName,
+      note: m.description,
+      efforts: m.supportedReasoningEfforts.map((e) => e.reasoningEffort),
+      defaultEffort: m.defaultReasoningEffort,
+      ...(m.isDefault ? { isDefault: true } : {}),
+    }))
+  }
+
+  private environment(): Record<string, string> {
+    return this.options.home ? { CODEX_HOME: this.options.home } : {}
+  }
+
+  private signedIn(): Promise<boolean> {
+    return promisify(execFile)(this.codex, ['login', 'status'], { env: { ...process.env, ...this.environment() } }).then(() => true, () => false)
+  }
+
+  /** Your `notify` program would run after every agent's turn. */
+  private appServer(): string[] {
+    return [this.codex, ...DISABLED_FEATURES, '-c', 'notify=[]', 'app-server']
   }
 
   launch(config: LaunchConfig): Promise<AgentSession> {
@@ -72,10 +104,8 @@ export class CodexAdapter implements AgentAdapter {
 
   private async start(config: LaunchConfig, start: CodexStart, id = ''): Promise<AgentSession> {
     const { home } = this.options
-    const environment: Record<string, string> = home ? { CODEX_HOME: home } : {}
     if (home) {
-      const signedIn = await promisify(execFile)(this.codex, ['login', 'status'], { env: { ...process.env, ...environment } }).then(() => true, () => false)
-      if (!signedIn) throw new AgentError('launchFailed', `Codex isn't signed in for HussHuss. Its agents have their own Codex login, apart from yours. Sign in once by running this in a terminal:\n\nCODEX_HOME='${home}' codex login`)
+      if (!(await this.signedIn())) throw new AgentError('launchFailed', `Codex isn't signed in for HussHuss. Its agents have their own Codex login, apart from yours. Sign in once by running this in a terminal:\n\nCODEX_HOME='${home}' codex login`)
       const thread = (start.params as { threadId?: string }).threadId
       if (thread) adoptThread(thread, home)
     }
@@ -84,7 +114,8 @@ export class CodexAdapter implements AgentAdapter {
     const policy = config.readOnly ? { sandbox: 'read-only', approvalPolicy: 'never' } : { sandbox: 'workspace-write', approvalPolicy: 'untrusted' }
     // Codex's own sub-agents (`collaboration.spawn_agent`, on by default) shadow HussHuss's spawn_agent:
     // the model picks them, and they inherit the parent's sandbox and stream into the parent's chat.
-    const overrides = { mcp_servers: this.mcpServers(), agents: { enabled: false }, ...(this.options.effort ? { model_reasoning_effort: this.options.effort } : {}) }
+    const effort = config.effort ?? this.options.effort
+    const overrides = { mcp_servers: this.mcpServers(), agents: { enabled: false }, ...(effort ? { model_reasoning_effort: effort } : {}) }
     start.params = {
       ...start.params,
       cwd: config.workingDirectory,
@@ -93,9 +124,7 @@ export class CodexAdapter implements AgentAdapter {
       ...(config.instructions ? { developerInstructions: config.instructions } : {}),
       config: overrides,
     }
-    // Your `notify` program would run after every agent's turn.
-    const cli = [this.codex, ...DISABLED_FEATURES, '-c', 'notify=[]', 'app-server']
-    return startRunner(this.options, { kind: this.kind, id }, this.capabilities, config, cli, environment, start)
+    return startRunner(this.options, { kind: this.kind, id }, this.capabilities, config, this.appServer(), this.environment(), start)
   }
 
   /**

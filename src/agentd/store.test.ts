@@ -64,11 +64,38 @@ describe('Store', () => {
       old.setToolOverride('tmux', '/opt/tmux')
       old.close()
       const db = new DatabaseSync(path)
-      db.exec('DROP TABLE handoff; DROP TABLE task_checkpoint; PRAGMA user_version = 13') // main's schema
+      db.exec('DROP TABLE handoff; DROP TABLE task_checkpoint; ALTER TABLE agent DROP COLUMN effort; PRAGMA user_version = 13') // main's schema
       db.close()
       const store = Store.open(path)
       expect(store.toolOverrides()).toEqual({ tmux: '/opt/tmux' })
       expect(store.lastHandoff('a')).toBeUndefined()
+      store.close()
+    } finally { await dir.remove() }
+  })
+
+  it('keeps the handoffs of a store from before chats could switch CLI, and takes one without a task', async () => {
+    const dir = await tempDir('upgrade')
+    const path = join(dir.path, 'db')
+    try {
+      const old = Store.open(path)
+      old.addAgent({ ...agent('a', dir.path), model: 'opus' })
+      const task = old.addTask('a', { title: 'Task' })
+      old.ownership('a', task.id, 'claim_task')
+      const session = { sessionRef: { kind: 'codex' as const, id: 'c' }, token: 't' }
+      old.replaceSession('a', task.id, 'claude-code', 'codex', 'manual', session, { strategy: 'D', estimate: 7 })
+      const before = old.lastHandoff('a')
+      old.close()
+      const db = new DatabaseSync(path)
+      db.exec('ALTER TABLE handoff DROP COLUMN previous_effort; ALTER TABLE agent DROP COLUMN effort; PRAGMA user_version = 15')
+      db.close()
+      const store = Store.open(path)
+      expect(before).toMatchObject({ task: task.id, current: 'codex', estimate: 7 })
+      expect(store.lastHandoff('a')).toEqual(before)
+      expect(store.sessionBefore('a', 0)).toEqual({ kind: 'claude-code', ref: { kind: 'claude-code', id: 'session-a' }, model: 'opus', effort: undefined })
+      store.setModel('a', 'gpt', 'high')
+      store.replaceSession('a', undefined, 'codex', 'claude-code', 'manual', { ...session, model: 'opus', effort: 'max' }, { strategy: 'D', estimate: 8 })
+      expect(store.lastHandoff('a')).toMatchObject({ task: null, previous: 'codex', estimate: 8 })
+      expect(store.agents()[0]).toMatchObject({ kind: 'claude-code', model: 'opus', effort: 'max' })
       store.close()
     } finally { await dir.remove() }
   })
@@ -107,7 +134,7 @@ describe('Store', () => {
     reopened.close()
 
     const db = new DatabaseSync(path)
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 15 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 16 })
     expect(db.prepare('SELECT count(*) n FROM project').get()).toEqual({ n: 1 }) // one project for one folder
     expect(db.prepare('SELECT count(*) n FROM session').get()).toEqual({ n: 2 })
     expect(db.prepare("SELECT status, token_hash FROM agent WHERE id = 'a1'").get()).toEqual({

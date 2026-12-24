@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { Entry } from '../core/ui-protocol'
-import { handoffContext, historyLimit, historyPage } from './handoff-context'
+import { chatContext, handoffContext, historyLimit, historyPage } from './handoff-context'
 
 const task = { task_id: 'a', title: 'Finish launch', notes: 'Retain 14 days' }
 const message = (text: string, author: 'user' | 'parent' | 'system' = 'user'): Entry =>
@@ -39,4 +39,15 @@ it('keeps long history on demand and pages pending corrections without dropping 
   expect(body).toContain('continue')
   expect(historyPage(entries, 'all', 1, 0, 'OLD').text).toContain('Old decision')
   expect(handoffContext(entries, task).text).toContain('No checkpoint yet')
+})
+
+it("gives a chat's new CLI its history with your message, or the end of a long one", () => {
+  expect(chatContext([], 'hello')).toMatchObject({ strategy: 'D', text: 'hello' })
+  const short = chatContext([message('Use tabs')], 'go on')
+  expect(short.strategy).toBe('D')
+  expect(short.text).toMatch(/Use tabs[^]*to answer now:\ngo on$/)
+  const long = chatContext([message('Old decision'), message('x'.repeat(82_000)), message('Use tabs')], 'go on')
+  expect(long.strategy).toBe('I2')
+  expect(long.text).toMatch(/The end of the conversation[^]*Use tabs[^]*handoff_history[^]*go on$/)
+  expect(long.text).not.toMatch(/Old decision|xxx/)
 })

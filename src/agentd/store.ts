@@ -174,6 +174,19 @@ const MIGRATIONS = [
      task TEXT PRIMARY KEY REFERENCES task(id), agent TEXT NOT NULL REFERENCES agent(id),
      summary TEXT NOT NULL, boundary INTEGER NOT NULL
    );`,
+  // The effort picked for an agent, and handoffs with no task: a chat switched to another CLI's model. SQLite can't drop a NOT NULL, so the table is rebuilt.
+  `ALTER TABLE agent ADD COLUMN effort TEXT;
+   CREATE TABLE handoff_rebuilt (
+     id INTEGER PRIMARY KEY, agent TEXT NOT NULL REFERENCES agent(id), task TEXT REFERENCES task(id),
+     previous TEXT NOT NULL, current TEXT NOT NULL, trigger TEXT NOT NULL, at INTEGER NOT NULL, boundary INTEGER NOT NULL,
+     previous_session TEXT NOT NULL, previous_model TEXT,
+     strategy TEXT, estimate INTEGER, checkpoint_boundary INTEGER NOT NULL DEFAULT 0, previous_effort TEXT
+   );
+   INSERT INTO handoff_rebuilt (id, agent, task, previous, current, trigger, at, boundary, previous_session, previous_model, strategy, estimate, checkpoint_boundary)
+     SELECT id, agent, task, previous, current, trigger, at, boundary, previous_session, previous_model, strategy, estimate, checkpoint_boundary FROM handoff;
+   DROP TABLE handoff;
+   ALTER TABLE handoff_rebuilt RENAME TO handoff;
+   CREATE INDEX handoff_agent ON handoff(agent, id);`,
 ]
 
 /** The files in an agent's folder at one of its messages: the commit checked out, and a commit of every file then. */
@@ -195,8 +208,9 @@ export interface NewAgent {
   /** For a writing sub-agent: its own branch and worktree (T24). */
   worktree?: WorktreeRow
   readOnly: boolean
-  /** The model it was started on, when not its CLI's default (T63). */
+  /** The model and effort picked for it, when not its CLI's defaults (T63, T69). */
   model?: string
+  effort?: string
   tmuxWindow?: string
   sessionRef: SessionRef
   token: string
@@ -309,8 +323,8 @@ export class Store {
       }
       this.db
         .prepare(
-          `INSERT INTO agent (id, session_id, parent_id, depth, kind, name, status, writes, working_directory, branch, worktree_path, tmux_window, cli_session_ref, token_hash, created_at, model)
-           VALUES (?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO agent (id, session_id, parent_id, depth, kind, name, status, writes, working_directory, branch, worktree_path, tmux_window, cli_session_ref, token_hash, created_at, model, effort)
+           VALUES (?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           agent.id,
@@ -328,6 +342,7 @@ export class Store {
           createHash('sha256').update(agent.token).digest('hex'),
           now,
           agent.model ?? null,
+          agent.effort ?? null,
         )
       const conversation = randomUUID()
       const { fork } = agent
@@ -345,6 +360,10 @@ export class Store {
 
   setStatus(agent: string, status: AgentStatus): void {
     this.db.prepare('UPDATE agent SET status = ? WHERE id = ?').run(status, agent)
+  }
+
+  setModel(agent: string, model: string, effort?: string): void {
+    this.db.prepare('UPDATE agent SET model = ?, effort = ? WHERE id = ?').run(model, effort ?? null, agent)
   }
 
   /** An ended agent running again in a new process: its new window, session ref and token. */
@@ -434,7 +453,7 @@ export class Store {
   agents(): StoredAgent[] {
     const rows = this.db
       .prepare(
-        `SELECT agent.id, kind, agent.name, status, parent_id, writes, working_directory, branch, agent.worktree_path, tmux_window, cli_session_ref, token_hash, unread_json, agent.review_required, session.allowed_tools_json, agent.model,
+        `SELECT agent.id, kind, agent.name, status, parent_id, writes, working_directory, branch, agent.worktree_path, tmux_window, cli_session_ref, token_hash, unread_json, agent.review_required, session.allowed_tools_json, agent.model, agent.effort,
                 project.path, CASE WHEN session.main_agent_id = agent.id THEN session.session_branch END AS session_branch, base_branch,
                 session.worktree_path AS session_worktree,
                 (SELECT original.agent_id FROM conversation fork JOIN conversation original ON original.id = fork.forked_from_conversation_id
@@ -455,6 +474,7 @@ export class Store {
       worktree: row.branch === null ? undefined : { branch: String(row.branch), path: String(row.worktree_path) },
       readOnly: row.writes === 0,
       ...(row.model === null ? {} : { model: String(row.model) }),
+      ...(row.effort === null ? {} : { effort: String(row.effort) }),
       tmuxWindow: row.tmux_window === null ? undefined : String(row.tmux_window),
       sessionRef: JSON.parse(String(row.cli_session_ref)) as SessionRef,
       tokenHash: String(row.token_hash),
@@ -544,23 +564,24 @@ export class Store {
 
   lastHandoff(agent: string) {
     return this.db.prepare('SELECT task, previous, current, trigger, at, boundary, strategy, estimate, checkpoint_boundary AS checkpointBoundary FROM handoff WHERE agent=? ORDER BY id DESC LIMIT 1').get(agent) as
-      { task: string; previous: AgentKind; current: AgentKind; trigger: string; at: number; boundary: number; strategy: "D" | "I2" | null; estimate: number | null; checkpointBoundary: number } | undefined
+      { task: string | null; previous: AgentKind; current: AgentKind; trigger: string; at: number; boundary: number; strategy: "D" | "I2" | null; estimate: number | null; checkpointBoundary: number } | undefined
   }
 
   /** The CLI session that holds the entry before `length`, when a handoff has replaced it since. */
-  sessionBefore(agent: string, length: number): { kind: AgentKind; ref: SessionRef; model?: string } | undefined {
-    const row = this.db.prepare('SELECT previous, previous_session, previous_model FROM handoff WHERE agent = ? AND boundary >= ? ORDER BY id LIMIT 1').get(agent, length) as
-      { previous: AgentKind; previous_session: string; previous_model: string | null } | undefined
-    return row && { kind: row.previous, ref: JSON.parse(row.previous_session) as SessionRef, model: row.previous_model ?? undefined }
+  sessionBefore(agent: string, length: number): { kind: AgentKind; ref: SessionRef; model?: string; effort?: string } | undefined {
+    const row = this.db.prepare('SELECT previous, previous_session, previous_model, previous_effort FROM handoff WHERE agent = ? AND boundary >= ? ORDER BY id LIMIT 1').get(agent, length) as
+      { previous: AgentKind; previous_session: string; previous_model: string | null; previous_effort: string | null } | undefined
+    return row && { kind: row.previous, ref: JSON.parse(row.previous_session) as SessionRef, model: row.previous_model ?? undefined, effort: row.previous_effort ?? undefined }
   }
 
-  replaceSession(agent: string, task: string, previous: AgentKind, current: AgentKind, trigger: string, session: Parameters<Store['resumed']>[1] & { model?: string }, context: { strategy: 'D' | 'I2'; estimate: number }): void {
+  /** `task` is undefined for a chat you switched to another CLI's model. */
+  replaceSession(agent: string, task: string | undefined, previous: AgentKind, current: AgentKind, trigger: string, session: Parameters<Store['resumed']>[1] & { model?: string; effort?: string }, context: { strategy: 'D' | 'I2'; estimate: number }): void {
     this.transaction(() => {
-      if (!this.tasks(agent).some(t => t.id === task && t.assignee === agent && t.status === 'inProgress')) throw new Error('Task ownership changed')
-      this.db.prepare(`INSERT INTO handoff(agent,task,previous,current,trigger,at,boundary,strategy,estimate,checkpoint_boundary,previous_session,previous_model)
-        SELECT ?,?,?,?,?,?,?,?,?,?,cli_session_ref,model FROM agent WHERE id=?`)
-        .run(agent, task, previous, current, trigger, Date.now(), this.entries(agent).length, context.strategy, context.estimate, this.checkpoint(agent, task)?.boundary ?? 0, agent)
-      this.db.prepare('UPDATE agent SET kind=?, model=? WHERE id=?').run(current, session.model ?? null, agent)
+      if (task !== undefined && !this.tasks(agent).some(t => t.id === task && t.assignee === agent && t.status === 'inProgress')) throw new Error('Task ownership changed')
+      this.db.prepare(`INSERT INTO handoff(agent,task,previous,current,trigger,at,boundary,strategy,estimate,checkpoint_boundary,previous_session,previous_model,previous_effort)
+        SELECT ?,?,?,?,?,?,?,?,?,?,cli_session_ref,model,effort FROM agent WHERE id=?`)
+        .run(agent, task ?? null, previous, current, trigger, Date.now(), this.entries(agent).length, context.strategy, context.estimate, (task !== undefined && this.checkpoint(agent, task)?.boundary) || 0, agent)
+      this.db.prepare('UPDATE agent SET kind=?, model=?, effort=? WHERE id=?').run(current, session.model ?? null, session.effort ?? null, agent)
       this.resumed(agent, session)
     })
   }

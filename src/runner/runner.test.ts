@@ -11,6 +11,7 @@ class EchoProtocol implements CliProtocol {
   user = (text: string) => `user:${text}`
   answer = (id: RequestID, answer: Answer) => `answer:${id}:${answer.type}`
   interrupt = () => 'interrupt'
+  configure = (model: string, effort?: string) => `configure:${model}:${effort}`
 }
 
 /** A CLI that reads messages mid-turn, like Claude Code. */
@@ -53,6 +54,18 @@ describe('Runner', () => {
     ])
     cli(done)
     expect(toCli.at(-1)).toBe('user:three')
+  })
+
+  it("gives the CLI a message's prompt but shows its text, and passes on a picked model at any time (T69)", () => {
+    const { runner, toCli, events, cli } = setup(new EchoProtocol())
+    runner.send({ text: 'one', author: 'user', prompt: 'history, then one' })
+    runner.configure('opus', 'max')
+    expect(toCli).toEqual(['user:history, then one', 'configure:opus:max'])
+    expect(events[0]).toEqual({ type: 'userMessage', message: { text: 'one', author: 'user' } })
+    cli(done)
+    runner.stop()
+    runner.configure('haiku')
+    expect(toCli).toHaveLength(2)
   })
 
   it('takes a turn the CLI starts on its own, for a message it read too late, as a turn (T59)', () => {

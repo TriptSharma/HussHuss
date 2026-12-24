@@ -38,6 +38,13 @@ describe('ClaudeProtocol', () => {
     ])
   })
 
+  it('changes the model and effort, and goes back to the default effort', () => {
+    const p = new ClaudeProtocol(cwd)
+    const requests = (text: string) => text.trim().split('\n').map((l) => (JSON.parse(l) as { request: unknown }).request)
+    expect(requests(p.configure('opus', 'max'))).toEqual([{ subtype: 'set_model', model: 'opus' }, { subtype: 'apply_flag_settings', settings: { effortLevel: 'max' } }])
+    expect(requests(p.configure('haiku'))[1]).toEqual({ subtype: 'apply_flag_settings', settings: { effortLevel: null } })
+  })
+
   it('reports tool calls with a summary, a result and a diff', () => {
     const p = new ClaudeProtocol(cwd)
     const events = readAll(p, [

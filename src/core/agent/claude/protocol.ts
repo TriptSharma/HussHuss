@@ -89,6 +89,12 @@ export class ClaudeProtocol implements CliProtocol {
     return line({ type: 'control_request', request_id: `interrupt-${crypto.randomUUID()}`, request: { subtype: 'interrupt' } })
   }
 
+  /** shortcut: a refusal is dropped, since the model comes from the CLI's own list; report it if one ever shows up. */
+  configure(model: string, effort?: string): string {
+    const request = (id: string, request: Json) => line({ type: 'control_request', request_id: `${id}-${crypto.randomUUID()}`, request })
+    return request('model', { subtype: 'set_model', model }) + request('effort', { subtype: 'apply_flag_settings', settings: { effortLevel: effort ?? null } })
+  }
+
   private streamEvent(event: Json): AgentEvent[] {
     switch (event.type) {
       case 'message_start':

@@ -69,6 +69,8 @@ function onCommand(message: RunnerCommand): void {
       return void runner.respond(message.id, message.answer)
     case 'interrupt':
       return void runner.interrupt()
+    case 'configure':
+      return runner.configure(message.model, message.effort)
     case 'stop': {
       stopped = true
       runner.stop()

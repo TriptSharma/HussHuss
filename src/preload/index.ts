@@ -29,6 +29,8 @@ const api: HussHussAPI = {
   onCommand: (listener) => on('app:command', listener),
   menu: (items) => invoke('menu:popup', items),
   kinds: () => invoke('agents:kinds'),
+  models: () => invoke('agents:models'),
+  setModel: (agent, kind, model, effort) => invoke('agent:setModel', agent, kind, model, effort),
   newChat: (kind, project) => invoke('agents:new', kind, project),
   watch(agent, listener) {
     // Entries that arrive before the backlog are already in it.

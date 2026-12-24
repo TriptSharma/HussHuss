@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import type { AgentKind, AgentStatus } from '../core/agent/interface'
-import type { AgentInfo, Command, DiscardInfo, DoctorReport, ProjectSettings, SearchHit } from '../preload/api'
+import type { AgentInfo, CliModels, Command, DiscardInfo, DoctorReport, ProjectSettings, SearchHit } from '../preload/api'
 import { conversations, rootOf, sessionTree } from './agent-tree'
 import { Board } from './Board'
 import { badge, byProject, chatTitle, crew, projectName, statusWord, taskWord } from './columns'
 import { AgentsContext, ChatItem } from './ChatItem'
 import { Flow } from './Flow'
 import { chatMenu, lastReply } from './commands'
+import { ModelPicker } from './ModelPicker'
 import { RequestCard, allowTool } from './RequestCard'
 import { ReviewQueue } from './ReviewQueue'
 import { SearchResults, Switcher } from './Search'
@@ -63,6 +64,14 @@ export function App() {
   const refreshKinds = () =>
     void window.husshuss.kinds().then(setClis, (error: unknown) => setError(error instanceof Error ? error.message : String(error)))
   useEffect(refreshKinds, [])
+  // The models of the CLIs signed in now (T69): asked again whenever you come back to the window, say from signing in to one.
+  const [models, setModels] = useState<CliModels[]>()
+  useEffect(() => {
+    const load = () => void window.husshuss.models().then(setModels, () => setModels((known) => known ?? []))
+    load()
+    window.addEventListener('focus', load)
+    return () => window.removeEventListener('focus', load)
+  }, [])
   // The setup screen (I2): on first launch, and whenever no CLI is usable. Reopened from the app menu's Setup….
   const [setup, setSetup] = useState<{ report?: DoctorReport }>()
   useEffect(() => {
@@ -251,6 +260,7 @@ export function App() {
             <AgentsContext.Provider value={byID}>
               <AgentChat
                 kindLabel={kindLabel}
+                models={models}
                 key={agent.id}
                 agent={agent}
                 agents={agents}
@@ -288,7 +298,7 @@ function forkBlocked(agent: AgentInfo, item: TextItem, cli: string): string | un
 }
 
 /** `origin`: the chat this one was forked from. */
-function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen, toggleTree, jump, kindLabel }: { kindLabel: Record<AgentKind, string>; agent: AgentInfo; agents: AgentInfo[]; origin?: AgentInfo; select: (agent: string) => void; review: (merge: string) => void; team: (root: string) => void; flow: (root: string) => void; treeOpen: boolean; toggleTree: () => void; jump?: { index: number; n: number } }) {
+function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen, toggleTree, jump, kindLabel, models }: { kindLabel: Record<AgentKind, string>; models?: CliModels[]; agent: AgentInfo; agents: AgentInfo[]; origin?: AgentInfo; select: (agent: string) => void; review: (merge: string) => void; team: (root: string) => void; flow: (root: string) => void; treeOpen: boolean; toggleTree: () => void; jump?: { index: number; n: number } }) {
   const [transcript, dispatch] = useReducer(reduce, emptyTranscript)
   useEffect(() => window.husshuss.watch(agent.id, dispatch), [agent.id])
   const [showCalls, setShowCalls] = useState(() => localStorage.getItem(MODEL_CALLS) === '1')
@@ -457,7 +467,15 @@ function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen
         </div>
       )}
       {!treeOpen && <WaitingForYou agent={agent} agents={agents} select={select} />}
-      {agent.handoff && <div className="column muted">Handoff · {agent.handoff.strategy && <span title={`Estimated history: ${agent.handoff.estimate?.toLocaleString()} tokens`}>{agent.handoff.strategy === 'D' ? 'D · Full history' : 'I2 · Task notes and checkpoint'} · </span>}{kindLabel[agent.handoff.previous]} → {kindLabel[agent.handoff.current]} · {agent.handoff.trigger} · {new Date(agent.handoff.at).toLocaleString()}</div>}
+      {agent.handoff && (
+        <div className="handoff column muted">
+          {agent.handoff.task ? (
+            <>Handoff · {agent.handoff.strategy && <span title={`Estimated history: ${agent.handoff.estimate?.toLocaleString()} tokens`}>{agent.handoff.strategy === 'D' ? 'D · Full history' : 'I2 · Task notes and checkpoint'} · </span>}{kindLabel[agent.handoff.previous]} → {kindLabel[agent.handoff.current]} · {agent.handoff.trigger} · {new Date(agent.handoff.at).toLocaleString()}</>
+          ) : (
+            `Switched from ${kindLabel[agent.handoff.previous]} to ${kindLabel[agent.handoff.current]} · ${new Date(agent.handoff.at).toLocaleString()}`
+          )}
+        </div>
+      )}
       {!treeOpen && <TaskChips agent={agent} agents={agents} select={select} fail={fail} />}
       <div className="requests column" aria-live="polite">
         {requests.map(({ key, request }) => (
@@ -478,7 +496,10 @@ function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen
           }}
           stop={() => window.husshuss.interrupt(agent.id).catch(fail)}
           fail={fail}
-        />
+          switching={!!agent.next}
+        >
+          <ModelPicker agent={agent} clis={models} kindLabel={kindLabel} turnRunning={turnRunning} fail={fail} />
+        </Composer>
       )}
     </main>
     {treeOpen && (
@@ -696,25 +717,29 @@ interface ComposerProps {
   turnRunning: boolean
   /** An ended chat: your message resumes it first. */
   ended: boolean
+  /** Your message starts another CLI first (T69). */
+  switching: boolean
+  /** Shown under the message box. */
+  children: ReactNode
   send: (text: string) => Promise<void>
   stop: () => void
   fail: (error: unknown) => void
 }
 
 /** Enter sends (also mid-turn: the agent queues it), Shift+Enter adds a line. */
-function Composer({ turnRunning, ended, send, stop, fail }: ComposerProps) {
+function Composer({ turnRunning, ended, switching, children, send, stop, fail }: ComposerProps) {
   const [text, setText] = useState('')
-  const [resuming, setResuming] = useState(false)
+  const [starting, setStarting] = useState<string>()
   const submit = () => {
-    if (text.trim() === '' || resuming) return
+    if (text.trim() === '' || starting) return
     setText('')
-    setResuming(ended)
+    setStarting(turnRunning ? undefined : switching ? 'Switching…' : ended ? 'Resuming…' : undefined)
     send(text)
       .catch((error: unknown) => {
         setText((current) => current || text)
         fail(error)
       })
-      .finally(() => setResuming(false))
+      .finally(() => setStarting(undefined))
   }
   return (
     <form
@@ -743,10 +768,11 @@ function Composer({ turnRunning, ended, send, stop, fail }: ComposerProps) {
           Stop
         </button>
       ) : (
-        <button type="submit" disabled={text.trim() === '' || resuming}>
-          {resuming ? 'Resuming…' : 'Send'}
+        <button type="submit" disabled={text.trim() === '' || !!starting}>
+          {starting ?? 'Send'}
         </button>
       )}
+      {children}
     </form>
   )
 }

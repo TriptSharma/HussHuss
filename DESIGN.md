@@ -155,7 +155,7 @@ interface AgentSession {
   stop(): Promise<void>                           // safe to call twice
 }
 
-interface LaunchConfig { agentID; name; workingDirectory; readOnly; agentToken; model? }
+interface LaunchConfig { agentID; name; workingDirectory; readOnly; agentToken; model?; effort? }
 
 type Capability = 'forkAtAnyMessage' | 'forkAtTurnEnd' | 'planApproval' | 'builtInQuestions' | 'interrupt'
 
@@ -198,7 +198,9 @@ Changes from the v1 sketch, settled while building T10:
 | `turnFinished` | `result` event | `turn/completed` (status completed or interrupted) |
 | Read-only | `--tools Read,Grep,Glob,AskUserQuestion`, plus the app's MCP tools | `sandbox: read-only`, `approvalPolicy: never` |
 | Own sub-agents | Off: a writable agent runs with `--disallowedTools Task Agent`, so its sub-agents go through `spawn_agent`, where the app sees them and their cost (T62) | Off: `agents.enabled = false` |
-| Model | `--model opus\|sonnet\|haiku`, the aliases that follow each family's latest model | `model` in the thread's config, any name (no list until Codex is signed in, T46) |
+| Model | `--model opus\|sonnet\|haiku`, the aliases that follow each family's latest model | `model` in the thread's config, any name |
+| The picker's models (T69) | `initialize`'s `models`; signed out when its `account.tokenSource` is `none` | `model/list`, after `login status` says it's signed in |
+| Changing model and effort (T69) | `set_model` and `apply_flag_settings` control requests, from the next model call; `--model` and `--effort` at a start | `model` and `effort` on each `turn/start`; `model` and `model_reasoning_effort` at a start |
 | Tokens per model call (T61) | `message_start` and `message_delta` usage, timed from when the call's input was sent | `thread/tokenUsage/updated`, the change since the last one (untested, T46) |
 | App MCP tools | `--mcp-config <json> --strict-mcp-config` | `mcp_servers` in the thread's `config` (JSON; `-c` splits keys at every dot), with `env_vars = ["AGENT_TOKEN"]` so the token stays off command lines; auto-accept the `mcpServer/elicitation/request` approvals for the app's own server |
 | `resume` | `--resume <id>` | `thread/resume` |
@@ -218,7 +220,7 @@ Changes from the v1 sketch, settled while building T10:
 |---|---|
 | `project` | id, path, name, is_git, setup_script, review_required, proof_required |
 | `session` | id, project_id, main_agent_id, base_branch, session_branch, worktree_path |
-| `agent` | id, session_id, parent_id, kind, name, status, writes, depth, branch, worktree_path, tmux_window, cli_session_ref, token_hash, review_required (covers the agents under it too), model (T63) |
+| `agent` | id, session_id, parent_id, kind, name, status, writes, depth, branch, worktree_path, tmux_window, cli_session_ref, token_hash, review_required (covers the agents under it too), model (T63), effort (T69) |
 | `conversation` | id, agent_id, forked_from_conversation_id, forked_at_message_id |
 | `message` | conversation_id, seq, author (me, agent, parent, system), content_json (one agent event and the answer it carried, as the UI protocol's `Entry`), status (the agent's status after it), created_at |
 | `request` | id, agent_id, kind, payload_json, status (open, answered), answer_json, created_at, answered_at |
@@ -340,5 +342,7 @@ Once a handoff is requested, agentd selects the context independently of provide
 - `handoff_history` reads only the caller’s own transcript as of its last switch. Use `scope: pending` for instructions, or `scope: all` with an optional literal query for older decisions and evidence. Pass the returned `next` offset until it is null. Switching owners clears the old checkpoint. No extra model call is made by the daemon to summarize or classify history.
 
 A handoff keeps the picked model when the CLI stays the same. If the new CLI can't start, the chat goes back to the old one, idle, and an agent waiting for it is told the task is unfinished. Results that arrive during the switch, and messages you send then, go to whichever CLI it ends up on. A fork at a message from before a handoff starts from the CLI session that wrote it (`handoff.previous_session`).
+
+**Picking a model in a chat (T69).** The model and effort dropdowns under the message box list the models of every CLI that's signed in, asked from the CLIs when the window opens and each time you come back to it. A model of the chat's own CLI applies at once, mid-turn too. Another CLI's waits for your next message (`AgentInfo.next`), and then agentd hands the chat over as above, without a task (`handoff.task` is null): the new CLI gets the history and your message as one prompt (`OutgoingMessage.prompt`), and the chat shows only your message. Above the limit it gets the end of the conversation, up to a quarter of the limit, and reads the rest with `handoff_history`. A message you send while a turn runs still goes to the CLI running it. A runner from a build before the picker doesn't take the change, so its agent restarts, between turns only.
 
 A task belongs to its assignee while that agent runs. Once the agent has ended, anyone in the session can take or close its task, and `spawn_agent` can give it, or a failed one, to a new sub-agent. Whoever started a sub-agent can also close a task it left open when its turn ended.
