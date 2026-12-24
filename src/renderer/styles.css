@@ -207,7 +207,8 @@ mark { background: color-mix(in srgb, currentColor 22%, transparent); color: inh
 .project { display: flex; flex-direction: column; gap: 2px; }
 .project h2 { margin: 0 10px 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; opacity: 0.6; }
 .project h2 { display: flex; align-items: center; justify-content: space-between; }
-.project-new { padding: 0 6px; border: none; background: none; font-size: 14px; line-height: 1; color: inherit; }
+/* 21px wide and pulled 7px into the heading's margin, so its centre is the rows' dot centre (10px padding + 3.5px); the 12px icon's plus is 7px, the dot's size. */
+.project-new { flex: none; display: grid; place-items: center; width: 21px; height: 21px; margin: -4px -7px -4px 0; padding: 0; border: none; border-radius: 5px; background: none; color: inherit; }
 .chat-link .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* A note from HussHuss, like a sub-agent's result, as a divider you can open (T58); and a message from the agent that started this one. */

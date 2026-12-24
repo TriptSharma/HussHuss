@@ -34,9 +34,10 @@ export interface CodexOptions extends RunnerOptions {
   /**
    * The app's own Codex folder (CODEX_HOME), with its own login (T46): your `~/.codex` holds your
    * AGENTS.md, config and MCP servers, and would collect the agents' chats and trust entries. Codex's
-   * own folder, with all of that, when missing (the opt-in real-agent tests).
+   * own folder, with all of that, when undefined (the opt-in real-agent tests). Not optional, so that
+   * leaving it out by accident doesn't compile.
    */
-  home?: string
+  home: string | undefined
 }
 
 export class CodexAdapter implements AgentAdapter {

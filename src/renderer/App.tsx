@@ -210,7 +210,9 @@ export function App() {
                       {project}
                       {rows[0]!.agent.project && (
                         <button type="button" className="project-new" disabled={!!starting || kinds.length === 0} title={`New chat in ${project}`} aria-label={`New chat in ${project}`} onClick={() => pickNewChat(rows[0]!.agent.project)}>
-                          +
+                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
+                            <path d="M12 5v14M5 12h14" />
+                          </svg>
                         </button>
                       )}
                     </h2>
