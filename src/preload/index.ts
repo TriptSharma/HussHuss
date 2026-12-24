@@ -58,6 +58,11 @@ const api: HussHussAPI = {
   search: (query) => invoke('agents:search', query),
   team: (agent) => invoke('agents:team', agent),
   decideReview: (merge, report, approve, feedback, rejected) => invoke('review:decide', merge, report, approve, feedback, rejected),
+  doctor: (rescan) => invoke('setup:doctor', rescan === true),
+  runFix: (check, action) => invoke('setup:runFix', check, action),
+  closeSetup: () => invoke('setup:close'),
+  choosePath: (tool) => invoke('setup:choosePath', tool),
+  moveToApplications: () => invoke('setup:moveToApplications'),
   async openTerminal(agent, cols, rows, listener) {
     const off = on('terminal:data', (id: string, data: Uint8Array) => id === agent && listener(data))
     try {
@@ -70,6 +75,12 @@ const api: HussHussAPI = {
   },
   terminalInput: (agent, data) => ipcRenderer.send('terminal:input', agent, data),
   resizeTerminal: (agent, cols, rows) => ipcRenderer.send('terminal:resize', agent, cols, rows),
+  onUpdate(listener) {
+    const off = on('update:state', listener)
+    ipcRenderer.send('update:subscribe')
+    return off
+  },
+  update: (action) => ipcRenderer.invoke('update:action', action),
 }
 
 contextBridge.exposeInMainWorld('husshuss', api)

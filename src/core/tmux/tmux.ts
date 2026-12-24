@@ -1,28 +1,32 @@
 import { spawn } from 'node:child_process'
-import { accessSync, constants } from 'node:fs'
-import { join } from 'node:path'
 import { TMUX_SOCKET } from '../identity'
+import { bundledTerminfoDirs } from '../tools/bundled'
+import { currentTools, locateTool, missingToolError, toolSearchPath } from '../tools/current'
 
-/** Fixed search path: an app started from Finder has no Homebrew directories in its PATH. */
-export const SEARCH_PATH = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin']
-
+/** tmux as tool discovery found it (src/core/tools): your path for it, the bundled one, or the one on your PATH. */
 export function locateTmux(): string | undefined {
-  for (const dir of SEARCH_PATH) {
-    const path = join(dir, 'tmux')
-    try {
-      accessSync(path, constants.X_OK)
-      return path
-    } catch {
-      // not in this directory
-    }
-  }
-  return undefined
+  return locateTool('tmux')
 }
 
-/** Who the user is, a fixed PATH and a UTF-8 locale. Nothing else from the app's environment (DESIGN.md §4.2). */
+/**
+ * TERMINFO_DIRS with the terminfo shipped beside the bundled tmux (I3), when that's the tmux in use, so
+ * `tmux-256color` is there even on a macOS without it. Looked up once per path.
+ */
+const terminfoFor = new Map<string, string | undefined>()
+function terminfoDirs(): string | undefined {
+  const tmux = currentTools()?.tools.tmux
+  if (tmux?.source !== 'bundled' || !tmux.path) return undefined
+  if (!terminfoFor.has(tmux.path)) terminfoFor.set(tmux.path, bundledTerminfoDirs(tmux.path))
+  return terminfoFor.get(tmux.path)
+}
+
+/**
+ * Who the user is, the PATH tool discovery built (the found tools' folders and your login shell's PATH), a UTF-8 locale and,
+ * with the bundled tmux, its terminfo. Nothing else from the app's environment (DESIGN.md §4.2).
+ */
 export function cleanEnvironment(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const clean: Record<string, string> = {
-    PATH: SEARCH_PATH.join(':'),
+    PATH: toolSearchPath(),
     LANG: 'en_US.UTF-8',
     SHELL: '/bin/zsh',
     TERM: 'xterm-256color',
@@ -31,6 +35,8 @@ export function cleanEnvironment(env: NodeJS.ProcessEnv = process.env): Record<s
     const value = env[key]
     if (value) clean[key] = value
   }
+  const terminfo = terminfoDirs()
+  if (terminfo) clean.TERMINFO_DIRS = terminfo
   return clean
 }
 
@@ -39,8 +45,11 @@ export function cleanEnvironment(env: NodeJS.ProcessEnv = process.env): Record<s
  * spaces ("Application Support") survive, and `exec` so the pane's process is the command itself.
  */
 export function shellCommand(argv: string[]): string {
-  return 'exec ' + argv.map((arg) => `'${arg.replaceAll("'", `'\\''`)}'`).join(' ')
+  return 'exec ' + argv.map(shellQuote).join(' ')
 }
+
+/** One argument for a shell command line, single-quoted. */
+export const shellQuote = (arg: string): string => `'${arg.replaceAll("'", `'\\''`)}'`
 
 export class TmuxError extends Error {
   constructor(
@@ -65,7 +74,7 @@ export class Tmux {
     readonly socket: string = TMUX_SOCKET,
     executable: string | undefined = locateTmux(),
   ) {
-    if (!executable) throw new Error('tmux is not installed')
+    if (!executable) throw missingToolError('tmux')
     this.executable = executable
   }
 

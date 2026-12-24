@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import type { AgentKind, AgentStatus } from '../core/agent/interface'
-import type { AgentInfo, Command, DiscardInfo, ProjectSettings, SearchHit } from '../preload/api'
+import type { AgentInfo, Command, DiscardInfo, DoctorReport, ProjectSettings, SearchHit } from '../preload/api'
 import { conversations, rootOf, sessionTree } from './agent-tree'
 import { Board } from './Board'
 import { badge, byProject, chatTitle, crew, projectName, statusWord, taskWord } from './columns'
@@ -13,8 +13,11 @@ import { SearchResults, Switcher } from './Search'
 import { SessionPanel } from './SessionPanel'
 import type { TeamTab } from './TeamDrawer'
 import { useTeam } from './team'
+import { Setup } from './Setup'
+import { SETUP_COMPLETED, shouldShowSetup } from './setup-logic'
 import { TerminalView } from './TerminalView'
 import { type Item, emptyTranscript, groupSteps, reduce, taskSpent } from './transcript'
+import { UpdateItem } from './UpdateItem'
 
 const STATUS_LABEL: Record<AgentStatus, string> = {
   idle: 'Idle',
@@ -57,7 +60,24 @@ export function App() {
   useEffect(() => window.husshuss.onAgents(setAgents), [])
   // A clicked notification (T39).
   useEffect(() => window.husshuss.onOpen((target) => ('agent' in target ? (setSelected(target.agent), setView('chat')) : (setReviewing(undefined), setView('review')))), [])
-  useEffect(() => void window.husshuss.kinds().then(setClis), [])
+  const refreshKinds = () =>
+    void window.husshuss.kinds().then(setClis, (error: unknown) => setError(error instanceof Error ? error.message : String(error)))
+  useEffect(refreshKinds, [])
+  // The setup screen (I2): on first launch, and whenever no CLI is usable. Reopened from the app menu's Setup….
+  const [setup, setSetup] = useState<{ report?: DoctorReport }>()
+  useEffect(() => {
+    const completed = localStorage.getItem(SETUP_COMPLETED) === '1'
+    window.husshuss.doctor().then(
+      (report) => shouldShowSetup(completed, report) && setSetup({ report }),
+      () => shouldShowSetup(completed, undefined) && setSetup({}),
+    )
+  }, [])
+  const finishSetup = (completed: boolean) => {
+    if (completed) localStorage.setItem(SETUP_COMPLETED, '1')
+    void window.husshuss.closeSetup().catch(() => undefined)
+    setSetup(undefined)
+    refreshKinds() // a CLI installed or signed in here is offered by New chat now
+  }
   const agent = agents.find((a) => a.id === selected)
   const byID = new Map(agents.map((a) => [a.id, a]))
   const session = agent && rootOf(agent, byID)
@@ -81,6 +101,7 @@ export function App() {
   const searchBox = useRef<HTMLInputElement>(null)
   const commands = useRef<(command: Command) => void>(undefined)
   commands.current = (command) => {
+    if (command === 'setup') setSetup((open) => open ?? {})
     if (command === 'switcher') setSwitching((on) => !on)
     if (command === 'search') {
       // Search lives in the chat sidebar: from the board, it opens there.
@@ -113,6 +134,13 @@ export function App() {
   )
   const requests = agents.reduce((n, a) => n + (a.requests?.length ?? 0), 0)
   const reviews = agents.filter((a) => a.pendingMerge).length
+
+  if (setup)
+    return (
+      <div className="app">
+        <Setup initial={setup.report} onReport={refreshKinds} done={finishSetup} />
+      </div>
+    )
 
   return (
     <div className="app">
@@ -213,6 +241,7 @@ export function App() {
               </nav>
             )}
             {error && <p className="notice error">{error}</p>}
+            <UpdateItem />
           </aside>
           {view === 'review' ? (
             <ReviewQueue key={reviewing} agents={agents} initial={reviewing} />

@@ -5,6 +5,7 @@ import { rootOf } from './agent-tree'
 import { type Column, board, chatTitle, crew, isWriter, projectName, statusWord } from './columns'
 import { RequestCard, allowTool } from './RequestCard'
 import { type TeamTab, TeamDrawer } from './TeamDrawer'
+import { UpdateItem } from './UpdateItem'
 import { heldNames, lastWord, useTeam, who } from './team'
 
 const COLUMNS: { id: Column; label: string; empty: string }[] = [

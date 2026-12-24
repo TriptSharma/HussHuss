@@ -367,6 +367,11 @@ button.chip:disabled { opacity: 1; }
 .side-row { display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; border: none; border-radius: 8px; background: none; text-align: left; }
 .side-row[aria-pressed='true'] { background: var(--subtle); }
 .side-label { display: flex; align-items: center; gap: 8px; }
+/* The updater (I5), at the foot of the sidebar and in the board's bar, when there's an update or it's finishing one. */
+.sidebar .side-update { margin-top: auto; }
+.side-update { display: flex; align-items: center; gap: 6px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: none; color: inherit; font: inherit; font-size: 12px; text-align: left; }
+button.side-update:hover:not(:disabled) { background: var(--subtle); }
+button.side-update:disabled { opacity: 0.7; }
 .side-label svg { opacity: 0.7; }
 .side-row .dot { width: 7px; height: 7px; }
 .count { min-width: 18px; padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, currentColor 12%, transparent); font-size: 11px; font-weight: 600; text-align: center; box-sizing: border-box; }
@@ -381,3 +386,29 @@ details.turn-stats[open] { opacity: 0.9; }
 .model-calls th { font-weight: 600; }
 .model-calls .did { max-width: 420px; overflow-wrap: anywhere; }
 .model-calls-note { margin: 4px 0 0; font-size: 11px; max-width: 640px; }
+/* The setup screen (I2): a plain checklist; colour only marks a line that fails or warns. */
+.setup-screen { min-height: 0; }
+.setup-screen .transcript { min-height: 0; }
+.setup-screen .titlebar { padding-left: 80px; }
+.setup-list > p:first-child { margin-top: 0; line-height: 1.5; }
+.checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.check { display: flex; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+.check:last-child { border-bottom: none; }
+.check .mark { flex: none; width: 16px; text-align: center; font-weight: 600; opacity: 0.6; }
+.check.fail .mark { color: var(--failed); opacity: 1; }
+.check.warn .mark { color: var(--waiting); opacity: 1; }
+.check-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.check-body p { margin: 0; line-height: 1.4; overflow-wrap: anywhere; }
+.check .command { display: flex; align-items: center; gap: 8px; }
+.check .command code { padding: 3px 6px; border-radius: 4px; background: var(--subtle); user-select: all; }
+.check .command button { font-size: 11px; padding: 1px 8px; }
+.check-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.check-actions:empty { display: none; }
+/* A line that passes keeps its fixes as quiet links. */
+.check.pass .check-actions button { padding: 0; border: none; background: none; font-size: 12px; opacity: 0.55; text-decoration: underline; }
+.setup-terminal { flex: none; height: 40vh; display: flex; flex-direction: column; border-top: 1px solid var(--border); }
+.setup-terminal-bar { margin: 0; padding: 6px 12px; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--border); font-size: 12px; }
+.setup-terminal-bar code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.setup-terminal-bar button { margin-left: auto; }
+.setup-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 10px; padding-bottom: 16px; border-top: 1px solid var(--border); max-width: none; }
+.setup-footer .muted { margin-right: auto; }

@@ -97,3 +97,20 @@ it('carries text with Unicode line separators in one piece, both ways', async ()
   expect(commands[0]).toMatchObject({ message: { text: 'say \u2028 back' } })
   await runner.end()
 })
+
+it('turns away a runner that speaks another runner protocol, and takes one from before I5 that sends none (I5)', async () => {
+  const hub = await listen()
+  const { createConnection } = await import('node:net')
+  const hello = (line: object) =>
+    new Promise<string>((resolve) => {
+      const socket = createConnection(path, () => socket.write(JSON.stringify(line) + '\n'))
+      let got = ''
+      socket.on('data', (chunk) => (got += chunk.toString()))
+      socket.on('close', () => resolve(got))
+      setTimeout(() => (socket.destroy(), resolve(got)), 500).unref()
+    })
+  hub.expect('new', { token: 't-new' })
+  expect(await hello({ hello: 'new', protocol: 99 })).toBe('') // closed without the token
+  hub.expect('old', { token: 't-old' })
+  expect(await hello({ hello: 'old' })).toContain('t-old') // no version: protocol 1, today's
+})

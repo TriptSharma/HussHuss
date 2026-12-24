@@ -1,0 +1,88 @@
+import { join } from 'node:path'
+import { type AgentCli, type DoctorReport, type InstallContext, SIGN_IN_STATUS_ARGS, type SignIn, diagnose, findAction, parseClaudeSignIn, parseCodexSignIn } from '../core/doctor'
+import type { DiscoveryHost } from '../core/tools'
+import { platformFor } from '../core/tools/platform'
+import type { ToolReport } from '../core/tools/types'
+import type { ToolsHost } from './tools'
+
+// agentd's `doctor` request (I2): the tool scan plus each installed CLI's sign-in status, as a checklist. It runs only
+// when asked, never at startup, so a slow CLI can't hold agentd up.
+
+/** How long a CLI's sign-in check may take. */
+export const SIGN_IN_TIMEOUT_MS = 10_000
+
+/** A setup terminal's id: its tmux window carries it in `@agent`, so `openTerminal` can show it like an agent's. */
+export const SETUP_TERMINAL_PREFIX = 'setup-'
+
+export const setupTerminalID = (check: string, action: string) => `${SETUP_TERMINAL_PREFIX}${check}-${action}`
+
+export class AgentdDoctor {
+  private latest?: DoctorReport
+
+  constructor(
+    private readonly tools: ToolsHost,
+    private readonly host: DiscoveryHost,
+    private readonly timeoutMs = SIGN_IN_TIMEOUT_MS,
+    /** HussHuss's own Codex folder (T46): Codex's sign-in is checked, and done, there, as its agents run. */
+    private readonly codexHome?: string,
+  ) {}
+
+  /** The checklist now; with `rescan`, after looking for the tools again (Check again). */
+  async run(rescan = false): Promise<DoctorReport> {
+    const report = rescan ? await this.tools.rescan() : this.tools.report()
+    const signIns: Partial<Record<AgentCli, SignIn>> = {}
+    await Promise.all((['claude', 'codex'] as const).map(async (cli) => report.tools[cli].path && (signIns[cli] = await this.signIn(cli, report.tools[cli].path, report))))
+    this.latest = diagnose(report, signIns, this.installContext(report))
+    return this.latest
+  }
+
+  /** The command of a fix, from the last checklist (or a new one): only commands agentd itself offered are ever run. */
+  async command(check: string, action: string): Promise<string> {
+    const found = findAction(this.latest ?? (await this.run()), check, action)
+    if (!found || (found.kind !== 'install' && found.kind !== 'signIn')) throw new Error(`There's no command ${action} for ${check}`)
+    return found.command
+  }
+
+  /** The environment of the sign-in checks and setup terminals: the agents' PATH, so a CLI under nvm finds its node. */
+  environment(report: ToolReport): Record<string, string> {
+    const env: Record<string, string> = { PATH: report.agentPath, LANG: 'en_US.UTF-8', TERM: 'xterm-256color' }
+    for (const key of ['HOME', 'USER', 'LOGNAME', 'SHELL']) {
+      const value = this.host.env[key]
+      if (value) env[key] = value
+    }
+    env.HOME ??= this.host.home
+    if (this.codexHome) env.CODEX_HOME = this.codexHome
+    return env
+  }
+
+  /** The user's login shell, for setup terminals. */
+  shell(): string {
+    return platformFor().shell(this.host)
+  }
+
+  private async signIn(cli: AgentCli, path: string, report: ToolReport): Promise<SignIn> {
+    const result = await this.host.run(path, SIGN_IN_STATUS_ARGS[cli], { timeoutMs: this.timeoutMs, env: this.environment(report) })
+    return cli === 'claude' ? parseClaudeSignIn(result) : parseCodexSignIn(result)
+  }
+
+  /** npm and Homebrew, when they're on the agents' PATH: their install commands are offered too. */
+  private installContext(report: ToolReport): InstallContext {
+    const platform = platformFor()
+    const find = (name: string) => report.agentPath.split(platform.pathDelimiter).map((dir) => join(dir, name)).find((path) => this.host.isExecutable(path))
+    return { npm: find('npm'), brew: find('brew'), codexHome: this.codexHome }
+  }
+}
+
+/**
+ * The tmux window command for a setup terminal: runs `command` in the user's login shell, interactive so their rc files
+ * set PATH as in their own terminal, then says how it went. tmux keeps the pane after it exits (`remain-on-exit`).
+ */
+export function setupCommand(shell: string, command: string): string[] {
+  const script = [
+    '"$0" -l -i -c "$1"',
+    'status=$?',
+    'echo',
+    'if [ $status -eq 0 ]; then echo "Finished. Go back to HussHuss and click Check again."; else echo "Exited with status $status."; fi',
+  ].join('; ')
+  return ['/bin/sh', '-c', script, shell, command]
+}

@@ -18,14 +18,17 @@ import {
   AgentStatusTracker,
   canFork,
 } from '../core/agent/interface'
-import { type RunnerHub, reattachRunner } from '../core/agent/runner-link'
+import { RUNNER_PROTOCOL, type RunnerHub, reattachRunner } from '../core/agent/runner-link'
 import { type ControlCall, type ControlReply, isAppTool, toolsFor } from '../core/control-protocol'
 import { APP_NAME } from '../core/identity'
 import { PaneView } from '../core/tmux/pane-view'
 import { TmuxServer } from '../core/tmux/server'
-import { type AgentInfo, type DiscardInfo, type Entry, type ProjectSettings, SPAWN_REASONS, type Spent, type SpawnReason, TASK_SIZES, type TaskInfo, type TaskSize, type TaskStatus, type UiPush, type UiRequest, addSpent } from '../core/ui-protocol'
+import { shellQuote } from '../core/tmux/tmux'
+import { type AgentInfo, type AgentdHello, type DiscardInfo, type Entry, type ProjectSettings, SPAWN_REASONS, type Spent, type SpawnReason, TASK_SIZES, type TaskInfo, type TaskSize, type TaskStatus, type UiPush, type UiRequest, addSpent } from '../core/ui-protocol'
 import { type MergeStatus, type NewAgent, type PendingMerge, type Report, type SessionBranchRow, type Snapshot, type Store, type StoredAgent, TASK_STATUSES, type Task, type WorktreeRow } from './store'
 import { teamLog } from './team'
+import { type AgentdDoctor, SETUP_TERMINAL_PREFIX, setupCommand, setupTerminalID } from './doctor'
+import type { ToolsHost } from './tools'
 import { type Worktree, type WorktreeManager, git, mainCheckout, runSetup, snapshot } from './worktrees'
 import { jsonLine } from '../core/json-line'
 
@@ -308,6 +311,10 @@ export interface AgentdOptions {
   hub?: RunnerHub
   /** Gives each session its own branch; without it, main agents run in the project folder. */
   worktrees?: WorktreeManager
+  /** Where tmux and the CLIs were found, and the paths you set for them (I1). */
+  tools?: ToolsHost
+  /** The setup checks (I2). */
+  doctor?: AgentdDoctor
 }
 
 /** agentd's core: owns the agents and serves the UI protocol (DESIGN.md §3.1). */
@@ -324,13 +331,15 @@ export class Agentd {
   /** spawn_agent calls waiting for merges before they start, by the agent id they will have (T55). Kept in memory only. */
   private readonly held = new Map<string, Held>()
 
-  private readonly adapters: AgentdOptions['adapters']
+  private adapters: AgentdOptions['adapters']
   private readonly stamp: string
   private readonly onQuit: () => void
   private readonly store: Store
-  private readonly tmux?: TmuxServer
+  private tmux?: TmuxServer
   private readonly hub?: RunnerHub
   private readonly worktrees?: WorktreeManager
+  private readonly tools?: ToolsHost
+  private readonly doctor?: AgentdDoctor
 
   constructor(options: AgentdOptions) {
     this.adapters = options.adapters
@@ -340,6 +349,17 @@ export class Agentd {
     this.tmux = options.tmux
     this.hub = options.hub
     this.worktrees = options.worktrees
+    this.tools = options.tools
+    this.doctor = options.doctor
+  }
+
+  /**
+   * After a tool scan: the adapters for the CLIs found now, for new chats, resumes and forks; running agents keep theirs.
+   * A tmux found only now is used from now on. One that replaces a tmux in use waits for agentd to restart, since its agents live on the old one's server.
+   */
+  useTools(adapters: AgentdOptions['adapters'], tmux?: TmuxServer): void {
+    this.adapters = { ...this.adapters, ...adapters }
+    if (!this.tmux && tmux) this.tmux = tmux
   }
 
   /**
@@ -513,9 +533,13 @@ export class Agentd {
     return this.tmux && (await this.tmux.windows()).find((w) => w.agentID === agentID)?.id
   }
 
-  /** Each terminal gets its own session grouped with the agents' (like the in-app view), gone when it detaches, so switching windows there moves no other terminal (T45). */
+  /**
+   * Each terminal gets its own session grouped with the agents' (like the in-app view), gone when it detaches, so switching windows there moves no other terminal (T45).
+   * By the server's own tmux's full path (the app's, when packaged: I3), so your tmux, maybe another version, never attaches; quoted if it has spaces.
+   */
   private attachCommand(window: string): string {
-    return `${this.tmux!.tmux.executable} -L ${this.tmux!.tmux.socket} new-session -t ${TmuxServer.session} \\; set destroy-unattached on \\; select-window -t ${window}`
+    const executable = this.tmux!.tmux.executable
+    return `${/^[\w/.+:@%=-]+$/.test(executable) ? executable : shellQuote(executable)} -L ${this.tmux!.tmux.socket} new-session -t ${TmuxServer.session} \\; set destroy-unattached on \\; select-window -t ${window}`
   }
 
   /** Held sub-agent results survive agentd restarting. */
@@ -1035,7 +1059,13 @@ export class Agentd {
   private async handle(connection: Connection, request: UiRequest): Promise<unknown> {
     switch (request.type) {
       case 'hello':
-        return { stamp: this.stamp, kinds: this.kinds(), labels: Object.fromEntries(this.kinds().map((kind) => [kind, this.adapters[kind]!.label])) }
+        return {
+          stamp: this.stamp,
+          kinds: this.kinds(),
+          labels: Object.fromEntries(this.kinds().map((kind) => [kind, this.adapters[kind]!.label])),
+          runnerProtocol: RUNNER_PROTOCOL,
+          running: [...this.agents.values()].filter(isRunning).length,
+        } satisfies AgentdHello
       case 'launch':
         return this.launch(request.kind, request.name, request.workingDirectory, request.readOnly ?? false, undefined, request.git)
       case 'send': {
@@ -1129,13 +1159,15 @@ export class Agentd {
         return
       }
       case 'openTerminal': {
-        const agent = this.agent(request.agent)
-        if (!agent.window || !this.tmux) throw new AgentError('notSupported', `${agent.info.name} has no terminal`)
+        // A setup terminal (I2) is found by its id in tmux; an agent's by its window.
+        const setup = String(request.agent).startsWith(SETUP_TERMINAL_PREFIX)
+        const target = setup ? await this.windowOf(request.agent) : this.agent(request.agent).window
+        if (!target || !this.tmux) throw new AgentError('notSupported', setup ? 'This setup terminal has closed' : `${this.agent(request.agent).info.name} has no terminal`)
         await connection.terminals.get(request.agent)?.close()
         let view: PaneView | undefined // stays undefined if opening fails
         view = await PaneView.open(
           this.tmux,
-          agent.window,
+          target,
           request.cols,
           request.rows,
           (bytes) => connection.send({ type: 'terminal', agent: request.agent, data: bytes.toString('base64') }),
@@ -1153,6 +1185,19 @@ export class Agentd {
         connection.terminals.delete(request.agent)
         return view?.close()
       }
+      case 'tools':
+        return this.toolsHost().report()
+      case 'rescanTools':
+        return this.toolsHost().rescan()
+      case 'setToolOverride':
+        return this.toolsHost().setOverride(request.tool, request.path === null || request.path === undefined || request.path === '' ? null : String(request.path))
+      case 'doctor':
+        return this.doctorHost().run(request.rescan === true)
+      case 'runFix':
+        return this.runFix(String(request.check), String(request.action))
+      case 'closeSetup':
+        for (const window of (await this.tmux?.windows()) ?? []) if (window.agentID?.startsWith(SETUP_TERMINAL_PREFIX)) await this.tmux!.killWindow(window.id).catch(() => undefined)
+        return
       case 'quit':
         // The agents keep running in tmux; the next agentd reattaches them.
         setImmediate(this.onQuit)
@@ -1683,6 +1728,33 @@ export class Agentd {
     const busy = agent.info.status !== 'idle'
     if (agent.restoring || (busy && !steers(agent))) return void (agent.unread.set(key, text), this.saveUnread(agent))
     agent.session.send({ text, author: 'system', ...(busy && { steer: newsNote(text) }) }).catch(() => undefined) // it ended meanwhile
+  }
+
+  private doctorHost(): AgentdDoctor {
+    if (!this.doctor) throw new AgentError('notSupported', "this agentd doesn't run setup checks")
+    return this.doctor
+  }
+
+  /**
+   * Runs a fix's command (an install or a sign-in) in a tmux window of its own, which the window shows with `openTerminal`.
+   * Running the same fix again replaces its window. Resolves with the terminal's id.
+   */
+  private async runFix(check: string, action: string): Promise<{ terminal: string }> {
+    const doctor = this.doctorHost()
+    const command = await doctor.command(check, action)
+    if (!this.tmux) throw new AgentError('notSupported', `HussHuss needs tmux to run this here. Run it in Terminal instead: ${command}`)
+    const id = setupTerminalID(check, action)
+    const old = await this.windowOf(id)
+    if (old) await this.tmux.killWindow(old).catch(() => undefined)
+    const report = this.toolsHost().report()
+    const env = doctor.environment(report)
+    await this.tmux.createWindow({ agentID: id, name: `setup ${check}`, command: setupCommand(doctor.shell(), command), directory: env.HOME ?? '/', environment: env })
+    return { terminal: id }
+  }
+
+  private toolsHost(): ToolsHost {
+    if (!this.tools) throw new AgentError('notSupported', "this agentd doesn't look for tools")
+    return this.tools
   }
 
   /** The kinds it can run: an adapter is missing when its CLI isn't installed. */

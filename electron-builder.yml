@@ -13,8 +13,39 @@ asarUnpack:
 extraResources:
   - from: config/tmux.conf
     to: tmux.conf
+  # The user check (I7): Contents/Resources/doctor.sh runs the setup screen's checks from a terminal.
+  - from: scripts/doctor.sh
+    to: doctor.sh
+  # The app's own tmux (I3), built by scripts/build-tmux.sh, which `npm run package` runs first.
+  - from: vendor/tmux/dist/bin/tmux
+    to: bin/tmux
+  - from: vendor/tmux/dist/terminfo
+    to: terminfo
+  - from: vendor/tmux/dist/terminfo-extended
+    to: terminfo-extended
+  - from: vendor/tmux/dist/licenses
+    to: licenses
 npmRebuild: false
+# Release artifacts (I4) are named HussHuss-<version>-<os>-<arch>.<ext>, so later Linux and Windows builds
+# sit beside them on the same release page (docs/PLATFORMS.md §6).
+artifactName: ${productName}-${version}-${os}-${arch}.${ext}
 mac:
   category: public.app-category.developer-tools
-  target: dir
+  # Apple Silicon only for now. `dir` is the unpacked app for local runs (dist/mac-arm64/HussHuss.app);
+  # zip is what install.sh downloads; the DMG is for people who won't pipe to bash.
+  target:
+    - target: dir
+      arch: arm64
+    - target: zip
+      arch: arm64
+    - target: dmg
+      arch: arm64
+  # No Developer ID: ad-hoc signed, which arm64 macOS requires of all code. electron-builder signs every
+  # nested binary (Electron helpers, Resources/bin/tmux) and seals the rest (app.asar.unpacked included).
   identity: '-'
+  # Hardened runtime matters only for notarization, which needs a Developer ID. Ad hoc it would only add
+  # restrictions (and need JIT entitlements for Electron), so it's off and there's no entitlements file.
+  hardenedRuntime: false
+dmg:
+  # The DMG itself stays unsigned: an ad-hoc signature on a disk image means nothing to Gatekeeper.
+  sign: false
