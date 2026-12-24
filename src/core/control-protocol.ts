@@ -185,7 +185,7 @@ export const TOOLS = [
       type: 'object',
       properties: {
         task_id: { type: 'string' },
-        checkpoint: { type: 'string', description: 'Brief progress summary for your active task, up to 1200 characters.' },
+        checkpoint: { type: 'string', description: 'Brief progress summary for your active task, up to 1200 characters. Leave it out when you mark the task done.' },
         status: { type: 'string', enum: ['todo', 'inProgress', 'done', 'failed'] },
         title: { type: 'string' },
         notes: { type: 'string' },
