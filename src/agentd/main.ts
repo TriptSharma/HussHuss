@@ -50,7 +50,7 @@ const adaptersFor = (report: ToolReport) => {
   const { claude, codex } = report.tools
   return {
     'claude-code': tmux && claude.path ? new ClaudeCodeAdapter({ tmux, script: runner, hub, mcp, claude: claude.path, refuseStart }) : undefined,
-    codex: tmux && codex.path ? new CodexAdapter({ tmux, script: runner, hub, mcp, codex: codex.path, refuseStart }) : undefined,
+    codex: tmux && codex.path ? new CodexAdapter({ tmux, script: runner, hub, mcp, codex: codex.path, home: codexHome, refuseStart }) : undefined,
   }
 }
 const host = nodeHost()

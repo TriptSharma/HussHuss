@@ -193,8 +193,13 @@ export function serveAgents(window: () => BrowserWindow): void {
     const { labels } = await hello()
     return (await kinds()).map((kind) => ({ kind, label: labels?.[kind] ?? kind }))
   })
-  ipcMain.handle('agents:new', async ({ sender }, kind: unknown) => {
+  ipcMain.handle('agents:new', async ({ sender }, kind: unknown, project: unknown) => {
     if (!(await kinds()).includes(kind as AgentKind)) throw new Error('Unknown agent kind')
+    // Another chat in a project you already have (T68): its own session branch, and no questions, as you answered them for the first.
+    if (project !== undefined) {
+      if (typeof project !== 'string' || !agents.some((a) => a.project === project)) throw new Error('Unknown project')
+      return call({ type: 'launch', kind: kind as AgentKind, name: basename(project), workingDirectory: project, readOnly: false })
+    }
     const window = BrowserWindow.fromWebContents(sender)
     const options: Electron.OpenDialogOptions = { title: 'Choose the project folder', properties: ['openDirectory', 'createDirectory'] }
     const picked = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)

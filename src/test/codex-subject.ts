@@ -7,7 +7,7 @@ import { realSubject } from './claude-subject'
 export const codexAvailable = process.env.HUSSHUSS_REAL_AGENTS === '1' && !!locateCodex() && !!locateTmux()
 
 export function codexSubject(): ContractSubject {
-  return realSubject('Codex', (runner) => new CodexAdapter({ ...runner, effort: 'low' }), {
+  return realSubject('Codex', (runner) => new CodexAdapter({ ...runner, home: undefined, effort: 'low' }), {
     turnTimeoutMs: 120_000,
     reply: (word) => `Reply with exactly the word ${word} and nothing else.`,
     writeNote: 'Without running any shell commands, use apply_patch to create note.txt in the current folder containing exactly: hi. Then reply DONE.',

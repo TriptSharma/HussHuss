@@ -29,7 +29,7 @@ const api: HussHussAPI = {
   onCommand: (listener) => on('app:command', listener),
   menu: (items) => invoke('menu:popup', items),
   kinds: () => invoke('agents:kinds'),
-  newChat: (kind) => invoke('agents:new', kind),
+  newChat: (kind, project) => invoke('agents:new', kind, project),
   watch(agent, listener) {
     // Entries that arrive before the backlog are already in it.
     let ready = false
