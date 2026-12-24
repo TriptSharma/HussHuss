@@ -475,6 +475,68 @@ describe('Agentd', () => {
     await dir.remove()
   })
 
+  it('runs several chats in one project, each on its own session branch, and merging one leaves the others alone (T68)', async () => {
+    const dir = await tempDir('agentd chats')
+    const base = await realpath(dir.path)
+    const repo = join(base, 'repo')
+    await git(base, ['init', '-q', '-b', 'main', repo])
+    for (const setting of [['user.name', 'Test'], ['user.email', 'test@example.com'], ['commit.gpgsign', 'false']]) await git(repo, ['config', ...setting])
+    await git(repo, ['commit', '-q', '--allow-empty', '-m', 'first'])
+    const store = Store.open(':memory:')
+    const agentd = new Agentd({ adapters: { fake: new FakeAgentAdapter() }, stamp: 's', onQuit: () => undefined, store, worktrees: new WorktreeManager(join(base, 'trees')) })
+    await agentd.listen(join(base, 'ui.sock'))
+    let agents: AgentInfo[] = []
+    const replies = new Map<string, string[]>()
+    const client = await UiClient.connect(join(base, 'ui.sock'), {
+      agents: (a) => (agents = a),
+      backlog: () => undefined,
+      entry: (agent, e) => e.event.type === 'textDelta' && replies.set(agent, [...(replies.get(agent) ?? []), e.event.text]),
+      closed: () => undefined,
+    })
+
+    // Three chats in the same folder, started at once: three session branches and worktrees.
+    const launch = () => client.call({ type: 'launch', kind: 'fake', name: 'repo', workingDirectory: repo, readOnly: false }) as Promise<AgentInfo>
+    const chats = await Promise.all([launch(), launch(), launch()])
+    expect(new Set(chats.map((c) => c.sessionBranch)).size).toBe(3)
+    expect(new Set(chats.map((c) => c.workingDirectory)).size).toBe(3)
+    for (const chat of chats) {
+      expect(chat.sessionBranch).toMatch(/^husshuss\/session-[0-9a-f]{8}$/)
+      expect(await git(chat.workingDirectory, ['branch', '--show-current'])).toBe(chat.sessionBranch)
+    }
+    await waitUntil('listed', () => chats.every((c) => agents.some((a) => a.id === c.id && a.project === repo && !a.parent)))
+
+    // Each runs on its own: a message to one is answered by that one only.
+    for (const [i, chat] of chats.entries()) {
+      await client.call({ type: 'watch', agent: chat.id })
+      await client.call({ type: 'send', agent: chat.id, text: `reply chat ${i}` })
+    }
+    await waitUntil('answered', () => chats.every((c, i) => replies.get(c.id)?.join('') === `chat ${i}`))
+
+    // Work in each worktree stays there; merging one chat brings only its work to your checkout.
+    for (const [i, chat] of chats.entries()) await writeFile(join(chat.workingDirectory, `${i}.txt`), `${i}\n`)
+    await client.call({ type: 'mergeSession', agent: chats[0]!.id })
+    expect(existsSync(join(repo, '0.txt'))).toBe(true)
+    expect(existsSync(join(repo, '1.txt'))).toBe(false)
+    for (const [i, chat] of chats.slice(1).entries()) {
+      expect(await git(chat.workingDirectory, ['log', '-1', '--format=%s'])).toBe('first')
+      expect(await git(chat.workingDirectory, ['status', '--porcelain'])).toBe(`?? ${i + 1}.txt`)
+      expect(existsSync(join(chat.workingDirectory, '0.txt'))).toBe(false)
+    }
+    // The next merge brings its own work, next to the first's; the merged chat goes on running.
+    await client.call({ type: 'mergeSession', agent: chats[1]!.id })
+    expect(await readdir(repo)).toEqual(expect.arrayContaining(['0.txt', '1.txt']))
+    expect(existsSync(join(repo, '2.txt'))).toBe(false)
+    expect(await git(chats[2]!.workingDirectory, ['status', '--porcelain'])).toBe('?? 2.txt')
+    await client.call({ type: 'send', agent: chats[0]!.id, text: 'reply again' })
+    await waitUntil('still running', () => replies.get(chats[0]!.id)?.join('') === 'chat 0again')
+
+    client.close()
+    await agentd.stopAll()
+    await agentd.close()
+    store.close()
+    await dir.remove()
+  })
+
   describe('merge_agent', () => {
     /** A repo with calc.py, a lead with a session branch, and helpers that act as each agent through its token. */
     async function setup() {

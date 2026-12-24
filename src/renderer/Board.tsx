@@ -21,6 +21,8 @@ interface BoardProps {
   open: (agent: string) => void
   review: (merge: string) => void
   newChat: ReactNode
+  /** Starts another chat in a project folder (T68); undefined while one is starting. */
+  newChatIn?: (project: string) => void
   error?: string
   fail: (error: unknown) => void
   /** The session whose team drawer is open (C2), and on which tab. */
@@ -30,11 +32,12 @@ interface BoardProps {
 }
 
 /** The home view (T58): every agent on one board, by what it needs from you. Questions, permissions and merges are answered on their cards. */
-export function Board({ agents, kindLabel, open, review, newChat, error, fail, team, setTeam, flow }: BoardProps) {
+export function Board({ agents, kindLabel, open, review, newChat, newChatIn, error, fail, team, setTeam, flow }: BoardProps) {
   const [project, setProject] = useState<string>()
   const [filter, setFilter] = useState('')
   const byID = new Map(agents.map((a) => [a.id, a]))
   const projects = [...new Set(agents.map(projectName))]
+  const folder = project && agents.find((a) => projectName(a) === project)?.project
   const q = filter.trim().toLowerCase()
   const shown = agents.filter((a) => {
     const root = rootOf(a, byID)
@@ -169,7 +172,11 @@ export function Board({ agents, kindLabel, open, review, newChat, error, fail, t
           ))}
         </nav>
         <input className="search" type="search" placeholder="Filter" aria-label="Filter agents" value={filter} onChange={(e) => setFilter(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && setFilter('')} />
-        <UpdateItem />
+        {folder && (
+          <button type="button" className="new-chat" disabled={!newChatIn} onClick={() => newChatIn?.(folder)}>
+            New chat in {project}
+          </button>
+        )}
         {newChat}
       </header>
       {error && <p className="notice error board-error">{error}</p>}
