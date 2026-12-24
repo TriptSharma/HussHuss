@@ -141,6 +141,21 @@ These spikes are throwaway scripts, not app code.
 - [x] **T69** Model and effort dropdowns under the message box, to change either during a chat. They list the models each signed-in CLI offers now; picking the other CLI's model moves the chat there at your next message, with its history (`reports/T69-model-picker.md`). _(From your request on 2026-12-23.)_
 - [x] **T42** Run every acceptance check in improved-prompt.md and fix what fails. **⏸ Stop and show me the results.** _Needs: T01–T41, T45, T46, T48, T52, T53_ _Done 2026-12-08: all 11 checks pass on Claude Code and Codex. Fixed along the way: the flaky T33 daemon test, error notices. Report: `reports/T42.md`. Commit 8867a1a._
 
+## M9: Antigravity (agy) adapter
+
+One Google CLI, not two: agy first, Gemini CLI only if agy fails the spike's must-haves. _(From your request on 2026-12-23.)_
+
+- [ ] **G1** Spike: agy in tmux, as T04/T05 did for Claude Code and Codex. Try `agy acp` (ACP over stdio) and the headless stream mode (`agy -p --input-format stream-json --output-format stream-json`), record sessions in `spikes/out/`, and write down in spikes/FINDINGS.md:
+  - **Must-haves:** streaming text and tool calls, permission requests answered allow and deny, cancel mid-turn, resume by conversation id, and isolation from your own agy setup (its settings, context files, MCP servers and extensions), like Codex's own `CODEX_HOME`.
+  - **Also:** fork (any message, turn end or none), token usage per model call, read-only mode, turning its own sub-agents off, passing the app's MCP server with `AGENT_TOKEN` kept off the command line, the models it lists and their efforts (for T69's picker), changing model mid-session, and how to check sign-in.
+  - **Terms:** confirm in Google's own terms that a harness may drive agy.
+  - If agy fails a must-have, repeat with Gemini CLI (`gemini --experimental-acp`) and pick the one that passes. _Needs: T69_
+- [ ] **G2** Protocol in `src/core/agent/agy/protocol.ts` (the mode G1 picks), with unit tests from G1's recordings, as `codex/protocol.ts` has. _Needs: G1_
+- [ ] **G3** Adapter in `src/core/agent/agy/adapter.ts`: launch, resume, fork if G1 found one, `listModels` and `configure`, its own home folder and sign-in check. Passes the contract suite against real agy through a `src/test/agy-subject.ts`. Wire it into the runner and agentd. _Needs: G2_
+- [ ] **G4** Tool discovery and setup checks: find `agy`, its install commands and sign-in status in the doctor, and the setup screen. _Needs: G1_
+- [ ] **G5** UI and `spawn_agent`: the kind's label, a New agy chat button, `agent_type: 'agy'`, its models in T69's picker, and a handoff to and from it. Smoke test: a Claude Code lead starts an agy sub-agent and gets its result. _Needs: G3, G4_
+- [ ] **G6** DESIGN.md §4.1 mapping column and §4.2 launch rules for agy, and a report. _Needs: G5_
+
 ## Install and distribution
 
 Unsigned (no Apple Developer ID), through GitHub Releases, Apple Silicon only for now, with tmux inside the app. Linux and Windows come later; [docs/PLATFORMS.md](docs/PLATFORMS.md) lists what to keep platform-neutral now (its §6).
