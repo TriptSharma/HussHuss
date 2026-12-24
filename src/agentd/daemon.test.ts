@@ -777,7 +777,7 @@ describe('Agentd', () => {
       await writeFile(join(adder, 'calc.py'), 'half done\n')
       await mkdir(join(adder, '__pycache__'))
       await writeFile(join(adder, '__pycache__', 'calc.pyc'), 'x')
-      expect(await merge('lead', 'adder')).toEqual({ text: 'adder has uncommitted changes in its folder, so nothing was merged. Ask it to commit them:\nM calc.py', isError: true })
+      expect(await merge('lead', 'adder')).toEqual({ text: 'adder has uncommitted changes in its folder, so nothing was merged. Ask it to commit them:\n M calc.py', isError: true })
       await git(adder, ['checkout', 'calc.py'])
 
       const merged = await merge('lead', 'adder')
