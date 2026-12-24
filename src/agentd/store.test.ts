@@ -56,6 +56,23 @@ describe('Store', () => {
     } finally { a.close(); b.close(); await dir.remove() }
   })
 
+  it('adds the handoff tables to a store from before them, and keeps its settings', async () => {
+    const dir = await tempDir('upgrade')
+    const path = join(dir.path, 'db')
+    try {
+      const old = Store.open(path)
+      old.setToolOverride('tmux', '/opt/tmux')
+      old.close()
+      const db = new DatabaseSync(path)
+      db.exec('DROP TABLE handoff; DROP TABLE task_checkpoint; PRAGMA user_version = 13') // main's schema
+      db.close()
+      const store = Store.open(path)
+      expect(store.toolOverrides()).toEqual({ tmux: '/opt/tmux' })
+      expect(store.lastHandoff('a')).toBeUndefined()
+      store.close()
+    } finally { await dir.remove() }
+  })
+
   it('migrates once, keeps conversations and requests, and survives a reopen', async () => {
     const dir = await tempDir('store test')
     const path = join(dir.path, 'husshuss.db')
@@ -90,7 +107,7 @@ describe('Store', () => {
     reopened.close()
 
     const db = new DatabaseSync(path)
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 14 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 15 })
     expect(db.prepare('SELECT count(*) n FROM project').get()).toEqual({ n: 1 }) // one project for one folder
     expect(db.prepare('SELECT count(*) n FROM session').get()).toEqual({ n: 2 })
     expect(db.prepare("SELECT status, token_hash FROM agent WHERE id = 'a1'").get()).toEqual({

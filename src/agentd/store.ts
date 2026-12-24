@@ -153,9 +153,18 @@ const MIGRATIONS = [
   `,
   // The model it runs, when one was picked for it (T63).
   `ALTER TABLE agent ADD COLUMN model TEXT`,
+  // App-wide settings, one value per key (I1): the tool paths you set, as `tool_override.<tool>`.
+  `
+  CREATE TABLE app_setting (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+  `,
+  // Handoffs. `previous_session` and `previous_model` are what a fork at a message from before one starts from.
   `CREATE TABLE handoff (
     id INTEGER PRIMARY KEY, agent TEXT NOT NULL REFERENCES agent(id), task TEXT NOT NULL REFERENCES task(id),
-    previous TEXT NOT NULL, current TEXT NOT NULL, trigger TEXT NOT NULL, at INTEGER NOT NULL, boundary INTEGER NOT NULL
+    previous TEXT NOT NULL, current TEXT NOT NULL, trigger TEXT NOT NULL, at INTEGER NOT NULL, boundary INTEGER NOT NULL,
+    previous_session TEXT NOT NULL, previous_model TEXT
   );
   CREATE INDEX handoff_agent ON handoff(agent, id);`,
   `ALTER TABLE handoff ADD COLUMN strategy TEXT;
@@ -538,12 +547,20 @@ export class Store {
       { task: string; previous: AgentKind; current: AgentKind; trigger: string; at: number; boundary: number; strategy: "D" | "I2" | null; estimate: number | null; checkpointBoundary: number } | undefined
   }
 
-  replaceSession(agent: string, task: string, previous: AgentKind, current: AgentKind, trigger: string, session: Parameters<Store['resumed']>[1], context: { strategy: 'D' | 'I2'; estimate: number }): void {
+  /** The CLI session that holds the entry before `length`, when a handoff has replaced it since. */
+  sessionBefore(agent: string, length: number): { kind: AgentKind; ref: SessionRef; model?: string } | undefined {
+    const row = this.db.prepare('SELECT previous, previous_session, previous_model FROM handoff WHERE agent = ? AND boundary >= ? ORDER BY id LIMIT 1').get(agent, length) as
+      { previous: AgentKind; previous_session: string; previous_model: string | null } | undefined
+    return row && { kind: row.previous, ref: JSON.parse(row.previous_session) as SessionRef, model: row.previous_model ?? undefined }
+  }
+
+  replaceSession(agent: string, task: string, previous: AgentKind, current: AgentKind, trigger: string, session: Parameters<Store['resumed']>[1] & { model?: string }, context: { strategy: 'D' | 'I2'; estimate: number }): void {
     this.transaction(() => {
       if (!this.tasks(agent).some(t => t.id === task && t.assignee === agent && t.status === 'inProgress')) throw new Error('Task ownership changed')
-      this.db.prepare('INSERT INTO handoff(agent,task,previous,current,trigger,at,boundary,strategy,estimate,checkpoint_boundary) VALUES(?,?,?,?,?,?,?,?,?,?)')
-        .run(agent, task, previous, current, trigger, Date.now(), this.entries(agent).length, context.strategy, context.estimate, this.checkpoint(agent, task)?.boundary ?? 0)
-      this.db.prepare('UPDATE agent SET kind=?, model=NULL WHERE id=?').run(current, agent)
+      this.db.prepare(`INSERT INTO handoff(agent,task,previous,current,trigger,at,boundary,strategy,estimate,checkpoint_boundary,previous_session,previous_model)
+        SELECT ?,?,?,?,?,?,?,?,?,?,cli_session_ref,model FROM agent WHERE id=?`)
+        .run(agent, task, previous, current, trigger, Date.now(), this.entries(agent).length, context.strategy, context.estimate, this.checkpoint(agent, task)?.boundary ?? 0, agent)
+      this.db.prepare('UPDATE agent SET kind=?, model=? WHERE id=?').run(current, session.model ?? null, agent)
       this.resumed(agent, session)
     })
   }
