@@ -12,6 +12,7 @@ import { RequestCard, allowTool } from './RequestCard'
 import { ReviewQueue } from './ReviewQueue'
 import { SearchResults, Switcher } from './Search'
 import { SessionPanel } from './SessionPanel'
+import { FilesView, GitView } from './SessionTrees'
 import type { TeamTab } from './TeamDrawer'
 import { useTeam } from './team'
 import { Setup } from './Setup'
@@ -55,6 +56,12 @@ export function App() {
   const setTree = (open: boolean) => {
     localStorage.setItem(TREE_OPEN, open ? '1' : '0')
     setTreeOpen(open)
+  }
+  // What the sidebar lists under its buttons, kept the same way: the chats, or the open chat's files or commits (T70).
+  const [side, setSide] = useState<Side>(() => SIDES.find((s) => s === localStorage.getItem(SIDE)) ?? 'chats')
+  const showSide = (next: Side) => {
+    localStorage.setItem(SIDE, next)
+    setSide(next)
   }
   const treeRef = useRef(treeOpen)
   treeRef.current = treeOpen
@@ -209,8 +216,21 @@ export function App() {
                 {reviews > 0 && <span className="count">{reviews}</span>}
               </button>
             </nav>
+            {agent && !searching && (
+              <div className="side-tabs" role="group" aria-label="Sidebar shows">
+                {SIDES.map((s) => (
+                  <button key={s} type="button" aria-pressed={side === s} onClick={() => showSide(s)}>
+                    {SIDE_LABEL[s]}
+                  </button>
+                ))}
+              </div>
+            )}
             {searching ? (
               <SearchResults hits={hits} query={query} agents={agents} kindLabel={kindLabel} open={(hit) => (open(hit.agent), setJump({ agent: hit.agent, index: hit.index, n: Date.now() }))} />
+            ) : agent && side === 'files' ? (
+              <FilesView key={agent.id} agent={agent} />
+            ) : agent && session && side === 'git' ? (
+              <GitView key={session.id} session={session} agents={sessionTree(agents, agent).map((row) => row.agent)} />
             ) : (
               <nav className="chats">
                 {byProject(conversations(agents).reverse()).map(({ project, rows }) => (
@@ -520,6 +540,10 @@ function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen
 }
 
 const TREE_OPEN = 'agentTreeOpen'
+const SIDE = 'sidebarView'
+const SIDES = ['chats', 'files', 'git'] as const
+type Side = (typeof SIDES)[number]
+const SIDE_LABEL: Record<Side, string> = { chats: 'Chats', files: 'Files', git: 'Git' }
 /** The "Show Model Calls" flag (T61), off by default. */
 const MODEL_CALLS = 'showModelCalls'
 

@@ -111,6 +111,52 @@ export interface DiscardInfo {
   files: string[]
 }
 
+/** A file git says changed: `A` added, `M` modified, `D` deleted, `R` renamed, or another of git's letters. */
+export interface FileChange {
+  status: string
+  path: string
+}
+
+export interface FolderEntry {
+  name: string
+  folder: boolean
+}
+
+/** The files where an agent works (T70). */
+export interface AgentFiles {
+  /** What's in each folder asked for, by its path from the agent's folder ('' is that folder). One that is gone is left out. */
+  folders: Record<string, FolderEntry[]>
+  /** What differs from the commit its branch started from, committed or not. Empty outside git. */
+  changes: FileChange[]
+}
+
+export interface Commit {
+  hash: string
+  parents: string[]
+  author: string
+  at: number
+  /** The branches whose last commit this is. */
+  branches: string[]
+  subject: string
+  /** The files it changed; empty for a merge, whose files are in the commits it brought. */
+  files: FileChange[]
+}
+
+/** What a session committed since it started (T70). */
+export interface SessionHistory {
+  /** The session branch, and the one checked out in your folder when it started. */
+  branch: string
+  baseBranch: string
+  /** The commit the session started from. */
+  base: Commit
+  /** Newest first, every commit before its parents: the session's, and those of its sub-agents' branches. */
+  commits: Commit[]
+  /** There are older ones than `commits` holds. */
+  more: boolean
+  /** The session's worktree, while it exists: the commit it's on, and what isn't committed in it. */
+  working?: { head: string; uncommitted: FileChange[] }
+}
+
 /** A message that matches a search (T40). */
 export interface SearchHit {
   agent: string
@@ -225,6 +271,10 @@ export type UiCall =
    * rejected, by index. `report` is the report you saw; if the sub-agent has handed in a newer one, nothing happens. Resolves with what happened.
    */
   | { type: 'review'; merge: string; report: string; approve: boolean; feedback: string; rejected: number[] }
+  /** The files where the agent works: what's in `folders`, and what changed since its branch started. Resolves with `AgentFiles` (T70). */
+  | { type: 'files'; agent: string; folders: string[] }
+  /** What the agent's session committed since it started, and from which commit. Resolves with a `SessionHistory` (T70). */
+  | { type: 'history'; agent: string }
   /** What discarding the agent's branch would lose. Resolves with a `DiscardInfo`. */
   | { type: 'discardInfo'; agent: string }
   /** Stops the agent and deletes its branch and worktree, whatever they hold. Resolves with what happened. */

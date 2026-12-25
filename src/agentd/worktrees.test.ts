@@ -54,11 +54,19 @@ describe('WorktreeManager', () => {
     expect(tree.startsFrom).toBe(`${head.slice(0, 7)} first`)
     expect(tree.uncommitted).toBe(2) // each file counts, also inside a new folder
     expect(await git(repo, ['rev-parse', 'HEAD'])).toBe(head) // nothing committed for it
-    expect(await git(repo, ['status', '--porcelain'])).toBe('M a.txt\n?? new/') // the parent's work stays where it was
+    expect(await git(repo, ['status', '--porcelain'])).toBe(' M a.txt\n?? new/') // the parent's work stays where it was
     expect(await git(repo, ['branch', '--show-current'])).toBe('main')
     expect(await readFile(join(tree.path, 'a.txt'), 'utf8')).toBe('one\n')
     expect(existsSync(join(tree.path, 'new'))).toBe(false)
     expect(await git(tree.path, ['branch', '--show-current'])).toBe(tree.branch)
+  })
+
+  it('names every file a discard would lose in full, a changed one first too', async () => {
+    const { repo, worktrees } = await fixture()
+    const tree = await worktrees.create(repo, 'kid', ID)
+    await writeFile(join(tree.path, 'a.txt'), 'changed\n')
+    await writeFile(join(tree.path, 'b.txt'), 'new\n')
+    expect(await worktrees.unsaved(tree)).toEqual({ commits: 0, files: ['a.txt', 'b.txt'] })
   })
 
   it('snapshots every file in a folder without touching it, and starts a worktree from the snapshot', async () => {
@@ -178,7 +186,7 @@ describe('WorktreeManager', () => {
     expect(session).toMatchObject({ repo, branch: 'husshuss/session-3f2a9c1e', base: head, baseBranch: 'feature' })
     expect(session!.directory).toBe(join(session!.path, 'app')) // the folder you picked, inside the worktree
     expect(await git(repo, ['rev-parse', 'HEAD'])).toBe(head) // nothing committed for you
-    expect(await git(repo, ['status', '--porcelain'])).toBe('M a.txt')
+    expect(await git(repo, ['status', '--porcelain'])).toBe(' M a.txt')
     expect(await readFile(join(session!.path, 'a.txt'), 'utf8')).toBe('one\n') // your uncommitted change isn't in it
     expect(await readFile(join(session!.directory, 'src', 'x.txt'), 'utf8')).toBe('x\n')
   })
@@ -334,7 +342,7 @@ describe('WorktreeManager.mergeBranch', () => {
   it('refuses while the target has uncommitted changes, merging nothing', async () => {
     const { repo, worktrees } = await diverged('two\n')
     await writeFile(join(repo, 'a.txt'), 'mine\n')
-    await expect(worktrees.mergeBranch(repo, 'worker', 'm', false)).rejects.toThrow('has uncommitted changes, so nothing was merged. Commit them first:\nM a.txt')
+    await expect(worktrees.mergeBranch(repo, 'worker', 'm', false)).rejects.toThrow('has uncommitted changes, so nothing was merged. Commit them first:\n M a.txt')
     expect(await readFile(join(repo, 'a.txt'), 'utf8')).toBe('mine\n')
     expect(await git(repo, ['log', '-1', '--format=%s'])).toBe('first')
   })

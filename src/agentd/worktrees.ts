@@ -43,10 +43,10 @@ function gitError(args: string[], error: { code?: string | number | null; messag
   return error.code === 'ENOENT' && !stderr ? missingToolError('git') : new GitError(args, stderr || error.message)
 }
 
-/** Runs git in `cwd` with agentd's clean environment and resolves with its trimmed stdout. */
+/** Runs git in `cwd` with agentd's clean environment and resolves with its stdout, less the end's newline: a space at the start is part of `status`'s first line. */
 export function git(cwd: string, args: string[], env: Record<string, string> = {}): Promise<string> {
   return new Promise((resolve, reject) =>
-    execFile(toolCommand('git'), args, { cwd, env: { ...cleanEnvironment(), ...env } }, (error, stdout, stderr) => (error ? reject(gitError(args, error, stderr)) : resolve(stdout.trim()))),
+    execFile(toolCommand('git'), args, { cwd, env: { ...cleanEnvironment(), ...env }, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => (error ? reject(gitError(args, error, stderr)) : resolve(stdout.trimEnd()))),
   )
 }
 
