@@ -11,7 +11,7 @@ export type Update = { commandOutput: { id: string; output: string } } | { backl
 export type OpenTarget = { agent: string } | { review: true }
 
 /** What the app menu's shortcuts ask the window to do (T41). */
-export type Command = 'newChat' | 'newCodexChat' | 'switcher' | 'search' | 'stop' | 'fork' | 'tree' | 'terminal' | 'setup'
+export type Command = 'newChat' | 'newCodexChat' | 'newAgyChat' | 'switcher' | 'search' | 'stop' | 'fork' | 'tree' | 'terminal' | 'setup'
 
 /** The in-app updater (I5), for the status bar. */
 export type UpdateStatus =

@@ -119,6 +119,7 @@ export function App() {
     }
     if (command === 'newChat' && kinds.includes('claude-code')) newChat('claude-code')
     if (command === 'newCodexChat' && kinds.includes('codex')) newChat('codex')
+    if (command === 'newAgyChat' && kinds.includes('agy')) newChat('agy')
     if (command === 'tree' && agent && view === 'chat') setTree(!treeRef.current)
   }
   useEffect(() => window.husshuss.onCommand((command) => commands.current?.(command)), [])
@@ -137,7 +138,7 @@ export function App() {
       .finally(() => setStarting(undefined))
   }
   const newChatButton = (
-    <button type="button" className="new-chat" disabled={!!starting || kinds.length === 0} title="⌘N: Claude Code · ⌥⌘N: Codex" onClick={() => pickNewChat()}>
+    <button type="button" className="new-chat" disabled={!!starting || kinds.length === 0} title="⌘N: Claude Code · ⌥⌘N: Codex · ⌥⇧⌘N: Antigravity" onClick={() => pickNewChat()}>
       {starting ? 'Starting…' : 'New chat'}
     </button>
   )
@@ -170,7 +171,7 @@ export function App() {
         <div className="panes">
           <aside className="sidebar">
             {/* Laid out as option A's mockup, with All agents for the board (T58). */}
-            <button type="button" className="new-chat side-new" disabled={!!starting || kinds.length === 0} title="⌘N: Claude Code · ⌥⌘N: Codex" onClick={() => pickNewChat()}>
+            <button type="button" className="new-chat side-new" disabled={!!starting || kinds.length === 0} title="⌘N: Claude Code · ⌥⌘N: Codex · ⌥⇧⌘N: Antigravity" onClick={() => pickNewChat()}>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
                 <path d="M12 5v14M5 12h14" />
               </svg>
