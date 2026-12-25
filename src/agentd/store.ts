@@ -160,6 +160,20 @@ const MIGRATIONS = [
     value TEXT NOT NULL
   );
   `,
+  // Handoffs. `previous_session` and `previous_model` are what a fork at a message from before one starts from.
+  `CREATE TABLE handoff (
+    id INTEGER PRIMARY KEY, agent TEXT NOT NULL REFERENCES agent(id), task TEXT NOT NULL REFERENCES task(id),
+    previous TEXT NOT NULL, current TEXT NOT NULL, trigger TEXT NOT NULL, at INTEGER NOT NULL, boundary INTEGER NOT NULL,
+    previous_session TEXT NOT NULL, previous_model TEXT
+  );
+  CREATE INDEX handoff_agent ON handoff(agent, id);`,
+  `ALTER TABLE handoff ADD COLUMN strategy TEXT;
+   ALTER TABLE handoff ADD COLUMN estimate INTEGER;
+   ALTER TABLE handoff ADD COLUMN checkpoint_boundary INTEGER NOT NULL DEFAULT 0;
+   CREATE TABLE task_checkpoint (
+     task TEXT PRIMARY KEY REFERENCES task(id), agent TEXT NOT NULL REFERENCES agent(id),
+     summary TEXT NOT NULL, boundary INTEGER NOT NULL
+   );`,
 ]
 
 /** The files in an agent's folder at one of its messages: the commit checked out, and a commit of every file then. */
@@ -249,7 +263,7 @@ export interface Merge {
 export type StoredAgent = Omit<NewAgent, 'token' | 'project' | 'fork'> & { project: string; status: AgentStatus; tokenHash: string; unread: [string, string][]; review: boolean; allowed: string[]; forkedFrom?: string }
 
 export class Store {
-  private constructor(private readonly db: DatabaseSync) {}
+  private constructor(private readonly db: DatabaseSync) { }
 
   /** Opens (or creates) the database at `path` and brings its schema up to date. `:memory:` for tests. */
   static open(path: string): Store {
@@ -483,6 +497,74 @@ export class Store {
     this.db.prepare('UPDATE report SET assumptions_json = ? WHERE id = ?').run(JSON.stringify(assumptions), report)
   }
 
+  /** Serialize claims with dependency checks, including across SQLite connections. */
+  ownership(actor: string, id: string, operation: 'claim_task' | 'release_task' | 'transfer_task', target?: string): Task {
+    let result: Task | undefined
+    this.transaction(() => {
+      const tasks = this.tasks(actor)
+      const task = tasks.find(t => t.id === id)
+      if (!task) throw new Error('No such task in this session')
+      if (operation === 'claim_task') {
+        if (task.assignee || task.status !== 'todo') throw new Error('Task already assigned or not pending')
+      } else if (task.assignee !== actor || task.status !== 'inProgress') throw new Error('Only the active owner can release or transfer this task')
+      if (operation === 'transfer_task' && (!target || target === actor || !this.db.prepare('SELECT 1 FROM agent WHERE id=? AND session_id=(SELECT session_id FROM agent WHERE id=?)').get(target, actor)))
+        throw new Error('Invalid target agent')
+      if (operation !== 'release_task' && task.blockedBy.some(dep => !tasks.some(t => t.id === dep && t.status === 'done'))) throw new Error('Task is blocked')
+      result = this.updateTask(actor, id, operation === 'release_task' ? { status: 'todo', assignee: undefined } :
+        { status: 'inProgress', assignee: operation === 'claim_task' ? actor : target })
+    })
+    return result!
+  }
+
+  automaticTransfers(task: string) {
+    return this.db.prepare("SELECT count(*) AS count, coalesce(max(at), 0) AS last FROM handoff WHERE task=? AND trigger!='manual'").get(task) as { count: number; last: number }
+  }
+
+  checkpoint(agent: string, task: string) {
+    return this.db.prepare('SELECT summary, boundary FROM task_checkpoint WHERE agent=? AND task=?').get(agent, task) as
+      { summary: string; boundary: number } | undefined
+  }
+
+  saveProgress(agent: string, task: string, summary: string, changes: Partial<Omit<Task, 'id'>>) {
+    let updated: Task | undefined
+    this.transaction(() => {
+      const current = this.tasks(agent).find(t => t.id === task)
+      if (current?.assignee !== agent || current.status !== 'inProgress') throw new Error('Only the active owner can checkpoint')
+      updated = this.updateTask(agent, task, changes)
+      // Do not acknowledge steering messages that arrived during the current turn.
+      const entries = this.entries(agent)
+      const start = entries.findLastIndex(e => e.event.type === 'turnStarted')
+      const boundary = start >= 0 && !entries.slice(start).some(e => e.event.type === 'turnFinished' || e.event.type === 'ended')
+        ? start : entries.length
+      this.db.prepare('INSERT OR REPLACE INTO task_checkpoint(task,agent,summary,boundary) VALUES(?,?,?,?)')
+        .run(task, agent, summary, boundary)
+    })
+    return updated!
+  }
+
+  lastHandoff(agent: string) {
+    return this.db.prepare('SELECT task, previous, current, trigger, at, boundary, strategy, estimate, checkpoint_boundary AS checkpointBoundary FROM handoff WHERE agent=? ORDER BY id DESC LIMIT 1').get(agent) as
+      { task: string; previous: AgentKind; current: AgentKind; trigger: string; at: number; boundary: number; strategy: "D" | "I2" | null; estimate: number | null; checkpointBoundary: number } | undefined
+  }
+
+  /** The CLI session that holds the entry before `length`, when a handoff has replaced it since. */
+  sessionBefore(agent: string, length: number): { kind: AgentKind; ref: SessionRef; model?: string } | undefined {
+    const row = this.db.prepare('SELECT previous, previous_session, previous_model FROM handoff WHERE agent = ? AND boundary >= ? ORDER BY id LIMIT 1').get(agent, length) as
+      { previous: AgentKind; previous_session: string; previous_model: string | null } | undefined
+    return row && { kind: row.previous, ref: JSON.parse(row.previous_session) as SessionRef, model: row.previous_model ?? undefined }
+  }
+
+  replaceSession(agent: string, task: string, previous: AgentKind, current: AgentKind, trigger: string, session: Parameters<Store['resumed']>[1] & { model?: string }, context: { strategy: 'D' | 'I2'; estimate: number }): void {
+    this.transaction(() => {
+      if (!this.tasks(agent).some(t => t.id === task && t.assignee === agent && t.status === 'inProgress')) throw new Error('Task ownership changed')
+      this.db.prepare(`INSERT INTO handoff(agent,task,previous,current,trigger,at,boundary,strategy,estimate,checkpoint_boundary,previous_session,previous_model)
+        SELECT ?,?,?,?,?,?,?,?,?,?,cli_session_ref,model FROM agent WHERE id=?`)
+        .run(agent, task, previous, current, trigger, Date.now(), this.entries(agent).length, context.strategy, context.estimate, this.checkpoint(agent, task)?.boundary ?? 0, agent)
+      this.db.prepare('UPDATE agent SET kind=?, model=? WHERE id=?').run(current, session.model ?? null, agent)
+      this.resumed(agent, session)
+    })
+  }
+
   /** Adds a task to the list of `agent`'s session. */
   addTask(agent: string, { title, notes, assignee, blockedBy = [], size }: Pick<Task, 'title'> & Partial<Pick<Task, 'notes' | 'assignee' | 'blockedBy' | 'size'>>): Task {
     const id = randomUUID()
@@ -502,6 +584,7 @@ export class Store {
     const now = Date.now()
     const ended = changes.status === 'done' || changes.status === 'failed'
     const next: Task = { ...task, ...changes }
+    if (next.assignee !== task.assignee || next.status !== 'inProgress') this.db.prepare('DELETE FROM task_checkpoint WHERE task=?').run(id)
     if (changes.status === 'inProgress' && next.startedAt === undefined) next.startedAt = now
     if (changes.status && ended !== (task.finishedAt !== undefined)) {
       if (ended) next.finishedAt = now

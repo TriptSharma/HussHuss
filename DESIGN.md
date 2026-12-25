@@ -330,3 +330,15 @@ A forked reader shares its folder. A forked writer stays under the original's pa
 - **Background helper complexity:** it adds a second process and the LaunchAgent setup. It's the price of agents that keep working while the app is closed.
 - **Electron's `RunAsNode` fuse:** hardening guides often turn it off, but the helpers need it (§3.5). If it's ever turned off, the helpers need their own Node.
 - **Disk use:** many worktrees, each running its setup script. Mitigations: cleanup after merge and a running-agent limit of 8.
+
+### Choosing context at handoff
+
+Once a handoff is requested, agentd selects the context independently of provider routing. It estimates the portable conversation at four UTF-8 bytes per token. Set `HUSSHUSS_HANDOFF_HISTORY_TOKENS` in the daemon environment to change the default limit of 20,000 estimated tokens. This provisional cutoff sits between the 10k and 25k Codex samples. It is not a provider context limit.
+
+- **D** at or below the limit sends task details and the available conversation, including tool inputs, outputs and recorded answers. Older handoff prompts and history lookup results are excluded to avoid recursive replay.
+- **I2** above the limit sends task details, maintained notes, the last active-owner checkpoint and a count of pending instructions. The agent can save notes and a short checkpoint together with `update_task`. The handoff prompt directs it to read pending pages before editing. This is a prompt instruction, not a filesystem lock. Without a checkpoint all preceding user and parent instructions are pending.
+- `handoff_history` reads only the caller’s own transcript as of its last switch. Use `scope: pending` for instructions, or `scope: all` with an optional literal query for older decisions and evidence. Pass the returned `next` offset until it is null. Switching owners clears the old checkpoint. No extra model call is made by the daemon to summarize or classify history.
+
+A handoff keeps the picked model when the CLI stays the same. If the new CLI can't start, the chat goes back to the old one, idle, and an agent waiting for it is told the task is unfinished. Results that arrive during the switch, and messages you send then, go to whichever CLI it ends up on. A fork at a message from before a handoff starts from the CLI session that wrote it (`handoff.previous_session`).
+
+A task belongs to its assignee while that agent runs. Once the agent has ended, anyone in the session can take or close its task, and `spawn_agent` can give it, or a failed one, to a new sub-agent. Whoever started a sub-agent can also close a task it left open when its turn ended.

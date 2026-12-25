@@ -171,6 +171,12 @@ Unsigned (no Apple Developer ID), through GitHub Releases, Apple Silicon only fo
 - [ ] **T43** Proof of completion in reports, behind a per-project setting. When it's on, a missing or failing proof blocks the merge. _Needs: T26_
 - [ ] **T44** Per-project "Use my CLI setup" setting: when on, agents load your CLAUDE.md, settings, hooks and your own MCP servers. Off by default. _Needs: T11, T17_
 
+## Project chats for research and planning
+
+- [ ] **T65** Add a **Chat only** mode inside a project for research, questions and planning. Let the agent read project files and discuss findings without creating a branch, running setup scripts, editing the project or starting writers. Keep the conversation available after restart. Test in both Git and non-Git folders and verify that the files and branches stay unchanged.
+- [ ] **T66** Let users save what they learned from a task or chat as an **Obsidian-compatible Markdown note**. Offer a project-specific notes folder, including an existing Obsidian vault. Preview and edit the title, findings, sources, decisions, open questions and next steps before saving. Link back to the originating chat or task. Save only on explicit request, including in Chat only mode. Verify that the note opens as plain Markdown, preserves source links and never silently overwrites an existing note. _Needs: T65_
+- [ ] **T67** Add **New chat** to each project and list all its sessions together. Start a fresh conversation without picking the folder again or replacing the current chat. Keep histories, task lists and agent state separate. Test by researching two topics in the same project at once, switching between them, restarting the app and resuming each independently. Closing one must leave the other intact. _Needs: T65_
+
 ## Last: long chats
 
 Do these after every other task is done.

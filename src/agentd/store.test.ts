@@ -20,6 +20,59 @@ const agent = (id: string, workingDirectory: string) => ({
 })
 
 describe('Store', () => {
+  it('keeps mid-turn corrections pending after a checkpoint and clears it on release', () => {
+    const store = Store.open(':memory:')
+    try {
+      store.addAgent(agent('a', '/tmp'))
+      const task = store.addTask('a', { title: 'Task' })
+      store.ownership('a', task.id, 'claim_task')
+      store.append('a', entry({ type: 'userMessage', message: { author: 'user', text: 'initial' } }))
+      store.append('a', entry({ type: 'turnStarted' }))
+      store.append('a', entry({ type: 'userMessage', message: { author: 'user', text: 'change', midTurn: true } }))
+      store.saveProgress('a', task.id, 'ready', { notes: 'initial requirement' })
+      expect(store.checkpoint('a', task.id)).toEqual({ summary: 'ready', boundary: 1 })
+      store.ownership('a', task.id, 'release_task')
+      expect(store.checkpoint('a', task.id)).toBeUndefined()
+    } finally { store.close() }
+  })
+
+  it('serializes claims, enforces blockers and rejects stale owners across connections', async () => {
+    const dir = await tempDir('claim')
+    const path = join(dir.path, 'db')
+    const a = Store.open(path), b = Store.open(path)
+    try {
+      a.addAgent(agent('a', dir.path))
+      a.addAgent({ ...agent('b', dir.path), parentID: 'a' })
+      const dep = a.addTask('a', { title: 'dependency' })
+      const task = a.addTask('a', { title: 'work', blockedBy: [dep.id] })
+      expect(() => a.ownership('a', task.id, 'claim_task')).toThrow(/blocked/)
+      a.updateTask('a', dep.id, { status: 'done' })
+      a.ownership('a', task.id, 'claim_task')
+      expect(() => b.ownership('b', task.id, 'claim_task')).toThrow(/assigned/)
+      a.ownership('a', task.id, 'transfer_task', 'b')
+      expect(() => a.ownership('a', task.id, 'release_task')).toThrow(/owner/)
+      b.ownership('b', task.id, 'release_task')
+      expect(a.ownership('a', task.id, 'claim_task').blockedBy).toEqual([dep.id])
+    } finally { a.close(); b.close(); await dir.remove() }
+  })
+
+  it('adds the handoff tables to a store from before them, and keeps its settings', async () => {
+    const dir = await tempDir('upgrade')
+    const path = join(dir.path, 'db')
+    try {
+      const old = Store.open(path)
+      old.setToolOverride('tmux', '/opt/tmux')
+      old.close()
+      const db = new DatabaseSync(path)
+      db.exec('DROP TABLE handoff; DROP TABLE task_checkpoint; PRAGMA user_version = 13') // main's schema
+      db.close()
+      const store = Store.open(path)
+      expect(store.toolOverrides()).toEqual({ tmux: '/opt/tmux' })
+      expect(store.lastHandoff('a')).toBeUndefined()
+      store.close()
+    } finally { await dir.remove() }
+  })
+
   it('migrates once, keeps conversations and requests, and survives a reopen', async () => {
     const dir = await tempDir('store test')
     const path = join(dir.path, 'husshuss.db')
@@ -54,7 +107,7 @@ describe('Store', () => {
     reopened.close()
 
     const db = new DatabaseSync(path)
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 13 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 15 })
     expect(db.prepare('SELECT count(*) n FROM project').get()).toEqual({ n: 1 }) // one project for one folder
     expect(db.prepare('SELECT count(*) n FROM session').get()).toEqual({ n: 2 })
     expect(db.prepare("SELECT status, token_hash FROM agent WHERE id = 'a1'").get()).toEqual({

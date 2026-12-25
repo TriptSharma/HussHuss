@@ -612,6 +612,158 @@ describe('Agentd', () => {
       return { base, repo, lead, store, worktrees, client, listed: () => agents, control, ids, spawn, commit, submit, merge, done, gates, starting, messages, snapshotted, models }
     }
 
+    it('switches to I2 for long histories and serves only the caller’s frozen pending instructions', async () => {
+      const { client, control, ids, spawn, store, done } = await setup()
+      try {
+        await spawn('lead', 'worker')
+        const agent = ids.get('worker')!
+        const { task_id } = JSON.parse((await control('worker', 'create_task', { title: 'Migration' })).text)
+        await control('worker', 'claim_task', { task_id })
+        const add = (text: string) => store.append(agent, { event: { type: 'userMessage', message: { author: 'user', text } }, status: 'idle' })
+        add('Old schedule ' + 'x'.repeat(82_000)) // over the default limit of 20,000 estimated tokens
+        const progress = await control('worker', 'update_task', { task_id, notes: '14 days', checkpoint: 'Pending launch' })
+        expect(progress.isError).toBeFalsy()
+        add('Corrected schedule')
+        const result = await client.call({ type: 'handoff', agent, task: task_id, kind: 'fake' }) as AgentInfo
+        expect(result.handoff?.strategy).toBe('I2')
+        const pending = JSON.parse((await control('worker', 'handoff_history', { scope: 'pending' })).text)
+        expect(pending.text).toContain('Corrected schedule')
+        expect(pending.text).not.toContain('Old schedule')
+        expect(pending.text).not.toContain('Continue task')
+        expect((await control('lead', 'handoff_history', {})).isError).toBe(true)
+      } finally { await done() }
+    })
+
+    it('hands a claimed task to a fresh session with dirty files and short history intact', async () => {
+      const { client, control, ids, spawn, store, done, snapshotted } = await setup()
+      try {
+        const folder = await spawn('lead', 'worker')
+        const agent = ids.get('worker')!
+        const { task_id } = JSON.parse((await control('lead', 'create_task', { title: 'Finish calc' })).text)
+        expect((await control('worker', 'claim_task', { task_id })).isError).toBeFalsy()
+        expect((await control('lead', 'claim_task', { task_id })).isError).toBe(true)
+        expect((await control('lead', 'update_task', { task_id, assignee: 'me' })).isError).toBe(true)
+        await writeFile(join(folder, 'draft.txt'), 'keep')
+        const switched = await client.call({ type: 'handoff', agent, task: task_id, kind: 'fake' }) as AgentInfo
+        expect(switched.handoff).toMatchObject({ previous: 'fake', current: 'fake', trigger: 'manual', task: task_id, strategy: 'D' })
+        expect(switched.workingDirectory).toBe(folder)
+        expect(await readFile(join(folder, 'draft.txt'), 'utf8')).toBe('keep')
+        expect(store.tasks(agent)[0]?.assignee).toBe(agent)
+        await waitUntil('fresh prompt', () => store.entries(agent).slice(store.lastHandoff(agent)!.boundary).some(e => e.event.type === 'userMessage' && e.event.message.text.includes(task_id)))
+        await snapshotted(agent)
+      } finally { await done() }
+    })
+
+    /** `worker`, a sub-agent of the lead with a claimed task, and the call that hands it off. */
+    async function claimed(model?: string) {
+      const all = await setup()
+      const started = await all.control('lead', 'spawn_agent', { task: 'reply ok', name: 'worker', writes: true, model })
+      const id = /agent_id ([\w-]+)/.exec(started.text)![1]!
+      await all.control('lead', 'wait_for_agent', { agent_id: id })
+      const { task_id } = JSON.parse((await all.control('lead', 'create_task', { title: 'Finish calc' })).text) as { task_id: string }
+      expect((await all.control('worker', 'claim_task', { task_id })).isError).toBeFalsy()
+      const handoff = (agent = id, task = task_id) => all.client.call({ type: 'handoff', agent, task, kind: 'fake' })
+      const status = (agent = id) => all.listed().find((a) => a.id === agent)?.status
+      return { ...all, id, task_id, handoff, status }
+    }
+
+    it('brings the old CLI back when the new one fails to start, and tells the agent that waits', async () => {
+      const { client, control, id, task_id, handoff, status, gates, store, done } = await claimed()
+      try {
+        await client.call({ type: 'send', agent: id, text: 'slow' })
+        await waitUntil('busy', () => status() === 'running')
+        const waiting = control('lead', 'wait_for_agent', { agent_id: id, timeout_seconds: 10 })
+        await new Promise((resolve) => setTimeout(resolve, 100)) // the wait reaches agentd
+        const broken = Promise.reject(new Error('not signed in'))
+        broken.catch(() => undefined)
+        gates.set('worker', broken)
+        await expect(handoff()).rejects.toThrow('not signed in')
+        expect((await waiting).text).toMatch(/handoff to Fake failed, so its task is unfinished\. It is on Fake, idle[^]*not signed in/)
+        expect(status()).toBe('idle')
+        expect(store.tasks(id)[0]).toMatchObject({ id: task_id, status: 'inProgress', assignee: id })
+        expect(store.lastHandoff(id)).toBeUndefined()
+        await client.call({ type: 'send', agent: id, text: 'reply still here' })
+        await waitUntil('its answer', () => store.entries(id).some((e) => e.event.type === 'textDelta' && e.event.text.includes('here')))
+      } finally { await done() }
+    })
+
+    it('lets the lead close, take or give away the task of a sub-agent that ended, and close one it left open', async () => {
+      const { client, control, id, task_id, ids, spawn, lead, store, done } = await claimed()
+      try {
+        const task = (n = 0) => store.tasks(id)[n]!
+        // Idle with the task still open: the lead can close it, but not take it.
+        expect((await control('lead', 'update_task', { task_id, assignee: 'me' })).isError).toBe(true)
+        expect((await control('lead', 'update_task', { task_id, notes: 'checked' })).isError).toBeFalsy()
+        await spawn('lead', 'other')
+        expect((await control('other', 'update_task', { task_id, status: 'done' })).isError).toBe(true)
+        // Stopped: its task is anyone's.
+        await client.call({ type: 'stop', agent: id })
+        expect((await control('lead', 'update_task', { task_id, status: 'inProgress' })).isError).toBeFalsy()
+        expect(task()).toMatchObject({ status: 'inProgress', assignee: lead.id })
+        expect((await control('lead', 'update_task', { task_id, status: 'failed' })).isError).toBeFalsy()
+        // Failed: spawn_agent gives it to another.
+        const again = await control('lead', 'spawn_agent', { task: 'reply ok', name: 'again', writes: true, task_id })
+        expect(again.isError).toBeFalsy()
+        ids.set('again', /agent_id ([\w-]+)/.exec(again.text)![1]!)
+        expect(task()).toMatchObject({ status: 'inProgress', assignee: ids.get('again') })
+        expect((await control('lead', 'spawn_agent', { task: 'reply ok', name: 'third', writes: true, task_id })).text).toMatch(/already assigned/)
+        await control('lead', 'wait_for_agent', { agent_id: ids.get('again') })
+        expect((await control('lead', 'update_task', { task_id, status: 'done' })).isError).toBeFalsy()
+      } finally { await done() }
+    })
+
+    it('gives the new CLI the result of a sub-agent the old one was waiting for', async () => {
+      const { client, control, lead, handoff, status, store, done } = await claimed()
+      try {
+        const { task_id } = JSON.parse((await control('lead', 'create_task', { title: 'Lead work' })).text) as { task_id: string }
+        await control('lead', 'claim_task', { task_id })
+        const started = await control('lead', 'spawn_agent', { task: 'slow', name: 'child', writes: false })
+        const child = /agent_id ([\w-]+)/.exec(started.text)![1]!
+        const waiting = control('lead', 'wait_for_agent', { agent_id: child })
+        await new Promise((resolve) => setTimeout(resolve, 100)) // the wait reaches agentd
+        await handoff(lead.id, task_id)
+        expect((await waiting).text).toMatch(/still working/)
+        await waitUntil('the result', () =>
+          store.entries(lead.id).slice(store.lastHandoff(lead.id)!.boundary).some((e) => e.event.type === 'userMessage' && e.event.message.text.includes('Sub-agent "child"')),
+        )
+        expect(status(child)).toBe('idle')
+        client.close()
+      } finally { await done() }
+    })
+
+    it('forks at a message from before a handoff, and keeps the picked model', async () => {
+      const { client, id, handoff, messages, models, snapshotted, done } = await claimed('fake-small')
+      try {
+        await snapshotted(id)
+        const old = messages(id).at(-1)!
+        await handoff()
+        expect(models.get('worker')).toEqual(['fake-small', 'fake-small'])
+        await waitUntil('the new CLI answered', () => messages(id).length > 1)
+        for (const message of [old, messages(id).at(-1)!]) {
+          const fork = (await client.call({ type: 'fork', agent: id, message })) as AgentInfo
+          expect(fork).toMatchObject({ kind: 'fake', model: 'fake-small' })
+        }
+      } finally { await done() }
+    })
+
+    it('opens a chat during its handoff, and sends your message to the new CLI', async () => {
+      const { client, id, handoff, gates, starting, store, done } = await claimed()
+      try {
+        starting.delete('worker')
+        const gate = Promise.withResolvers<void>()
+        gates.set('worker', gate.promise)
+        const switched = handoff()
+        await waitUntil('launching', () => starting.has('worker'))
+        await client.call({ type: 'watch', agent: id })
+        const sent = client.call({ type: 'send', agent: id, text: 'reply after' })
+        await expect(client.call({ type: 'stop', agent: id })).rejects.toThrow('Handoff in progress')
+        gate.resolve()
+        await switched
+        await sent
+        await waitUntil('your message', () => store.entries(id).slice(store.lastHandoff(id)!.boundary).some((e) => e.event.type === 'userMessage' && e.event.message.text === 'reply after'))
+      } finally { await done() }
+    })
+
     it("merges a writer into the session branch with its report, and sends a conflict back to the writer", async () => {
       const { lead, store, client, control, ids, spawn, commit, submit, merge, done } = await setup()
       const session = lead.sessionBranch!

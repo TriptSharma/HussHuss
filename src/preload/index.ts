@@ -46,6 +46,7 @@ const api: HussHussAPI = {
   respond: (agent, request, answer) => invoke('agent:respond', agent, request, answer),
   interrupt: (agent) => invoke('agent:interrupt', agent),
   stop: (agent) => invoke('agent:stop', agent),
+  handoff: (agent, task, kind) => invoke('agent:handoff', agent, task, kind),
   fork: (agent, message, text, worktree) => invoke('agent:fork', agent, message, text, worktree),
   mergeSession: (agent) => invoke('agent:mergeSession', agent),
   projectSettings: (agent) => invoke('agent:projectSettings', agent),

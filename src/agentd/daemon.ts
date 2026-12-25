@@ -1,3 +1,5 @@
+import { handoffContext, historyPage } from './handoff-context'
+import { route, type RoutingSignal } from './routing'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { chmod, mkdir, rm } from 'node:fs/promises'
@@ -35,6 +37,7 @@ import { jsonLine } from '../core/json-line'
 interface Agent {
   info: AgentInfo
   session: AgentSession
+  drained?: Promise<void>
   readOnly: boolean
   watchers: Set<Connection>
   /** Answers given here, until their `requestResolved` records them. */
@@ -325,6 +328,9 @@ export class Agentd {
   private readonly servers: Server[] = []
   /** Agents by the sha256 of their control token. */
   private readonly byToken = new Map<string, Agent>()
+  private readonly reservedTasks = new Set<string>()
+  /** Agents being handed off; each promise settles once the handoff is over, whether it worked or not. */
+  private readonly switching = new Map<string, Promise<void>>()
   private readonly resuming = new Set<string>()
   /** Merges waiting for the user's review, by merge id. */
   private readonly reviews = new Map<string, PendingMerge>()
@@ -382,7 +388,7 @@ export class Agentd {
         agent.info.attachCommand = this.attachCommand(window.id)
         agent.session = reattachRunner(this.hub, this.tmux, stored.id, window.id, stored.sessionRef, adapter.capabilities, open)
         this.byToken.set(stored.tokenHash, agent)
-        void this.pump(agent)
+        agent.drained = this.pump(agent)
         continue
       }
       const end: SessionEnd =
@@ -405,6 +411,7 @@ export class Agentd {
     const parent = stored.parentID ? this.agents.get(stored.parentID) : undefined
     const capabilities = [...(this.adapters[stored.kind]?.capabilities ?? [])]
     const info: AgentInfo = { id: stored.id, name: stored.name, kind: stored.kind, workingDirectory: stored.workingDirectory, status: stored.status, capabilities, parent: parent?.info.id }
+    info.handoff = this.store.lastHandoff(info.id)
     if (stored.sessionBranch) info.sessionBranch = stored.sessionBranch.branch
     if (stored.review) info.review = true
     if (!parent && stored.allowed.length) info.allowed = stored.allowed
@@ -431,7 +438,9 @@ export class Agentd {
       tracker,
       asks: new Map(),
     }
-    for (const { event, at = 0 } of this.store.entries(stored.id)) {
+    const boundary = this.store.lastHandoff(stored.id)?.boundary ?? 0
+    for (const [index, { event, at = 0 }] of this.store.entries(stored.id).entries()) {
+      if (index < boundary) { trackSpent(agent, event, at); continue }
       trackSpent(agent, event, at)
       if (event.type === 'ended') agent.cutOff = cutsOff(event.end, tracker.status)
       tracker.apply(event)
@@ -451,18 +460,92 @@ export class Agentd {
     return { agent, tracker, open: [...open.values()] }
   }
 
-  /** Starts a new process for an ended agent's stored session (T21): the same agent, history and place in the tree. */
+  /** Host-only integration point. No MCP or renderer caller can assert approval or override budgets. */
+  async routeTask(id: string, task: string, signal: RoutingSignal) {
+    const agent = this.agent(id)
+    const { count, last } = this.store.automaticTransfers(task)
+    const choice = route(agent.info.kind, signal, count, last, Date.now())
+    if (choice) return this.handoff(agent, task, choice.kind, choice.trigger)
+  }
+
+  /** Keep the logical agent and its branch. Rotate credentials and start a blank CLI session. */
+  private async handoff(agent: Agent, task: string, kind: AgentKind, trigger = 'manual'): Promise<AgentInfo> {
+    const { info, readOnly, parent, worktree } = agent
+    const adapter = this.adapters[kind]
+    if ((kind === 'fake' && info.kind !== 'fake') || !this.kinds().includes(kind) || !adapter) throw new Error('CLI unavailable')
+    if ([...this.switching.keys()].some(id => this.agents.get(id)?.info.workingDirectory === info.workingDirectory)) throw new Error('Folder handoff in progress')
+    if (this.resuming.has(info.id) || agent.stopping || info.removed || info.pendingMerge || info.requests?.length || info.queued?.length || this.store.report(info.id))
+      throw new Error('Resolve pending work before switching')
+    const active = this.store.tasks(info.id).filter(t => t.assignee === info.id && t.status === 'inProgress')
+    if (active.length !== 1 || active[0]?.id !== task || this.reservedTasks.has(task)) throw new Error('Select the sole active task for this agent')
+    if ([...this.agents.values()].some(a => a !== agent && !a.readOnly && isRunning(a) && a.info.workingDirectory === info.workingDirectory))
+      throw new Error('Another writer shares this folder')
+    const running = isRunning(agent)
+    const expected = agent.waiters.size > 0 || (running && info.status !== 'idle')
+    const over = Promise.withResolvers<void>()
+    this.resuming.add(info.id)
+    this.switching.set(info.id, over.promise)
+    this.reservedTasks.add(task)
+    // Its waits end with the old CLI, so a sub-agent's result is held for the new one instead of going to them.
+    for (const wake of [...agent.wakes]) wake('You are being handed off')
+    let failure: unknown
+    try {
+      if (isRunning(agent)) await agent.session.stop()
+      await agent.drained
+      if (isRunning(agent)) throw new Error('Waiting for the old CLI to stop. Retry once stopped.')
+      if (this.tmux && (await this.tmux.windows()).some(w => w.agentID === info.id && !w.isDead)) throw new Error('Previous writer is still running')
+      await agent.files
+      const context = handoffContext(this.store.entries(info.id), this.taskView(agent, active[0]!), this.store.checkpoint(info.id, task))
+      const token = randomBytes(16).toString('hex')
+      const model = kind === info.kind ? info.model : undefined // another CLI doesn't know this one's models
+      const session = await adapter.launch({ agentID: info.id, name: info.name, workingDirectory: info.workingDirectory,
+        readOnly, model, instructions: instructionsFor(readOnly, adapter.capabilities.has('steer'), parent, worktree), agentToken: token, history: [] })
+      try {
+        const window = await this.windowOf(info.id)
+        this.store.replaceSession(info.id, task, info.kind, kind, trigger, { tmuxWindow: window, sessionRef: session.ref, token, model }, context)
+        for (const [key, holder] of this.byToken) if (holder === agent) this.byToken.delete(key)
+        this.byToken.set(hash(token), agent)
+        Object.assign(agent, { session, window, turnText: new Map(), tracker: new AgentStatusTracker(), lastResult: undefined, cutOff: false, stopping: false, fromUser: undefined, steered: undefined, lastSteered: undefined })
+        Object.assign(info, { kind, model, capabilities: [...adapter.capabilities], status: 'idle', handoff: this.store.lastHandoff(info.id), attachCommand: window && this.attachCommand(window) })
+        this.broadcastAgents()
+        agent.drained = this.pump(agent)
+      } catch (error) {
+        await session.stop()
+        throw error
+      }
+      await session.send({ text: context.text, author: 'system' })
+      return info
+    } catch (error) {
+      failure = error
+    } finally {
+      this.reservedTasks.delete(task)
+      this.switching.delete(info.id)
+      this.resuming.delete(info.id)
+      if (!failure) over.resolve()
+    }
+    // The old CLI was stopped for this: bring its chat back, and tell whoever expects a result that none is coming.
+    try {
+      if (running && !isRunning(agent)) await this.resumeChat(agent).catch(() => undefined)
+      const state = isRunning(agent) ? `It is on ${this.adapters[info.kind]!.label}, idle: send it a message to go on.` : 'It has stopped.'
+      if (expected) this.deliver(agent, `${info.name}'s handoff to ${adapter.label} failed, so its task is unfinished. ${state}\n\n${failure instanceof Error ? failure.message : String(failure)}`)
+    } finally {
+      over.resolve()
+    }
+    throw failure
+  }
+
   private async resume(agent: Agent): Promise<AgentInfo> {
     const { info } = agent
     const adapter = this.adapters[info.kind]
     if (!adapter) throw new AgentError('launchFailed', `${info.kind} is not available`)
+    if (!agent.readOnly && [...this.agents.values()].some(a => a !== agent && a.info.workingDirectory === info.workingDirectory && (this.switching.has(a.info.id) || (a.info.handoff && isRunning(a))))) throw new Error('Folder in use by a handoff')
     if (isRunning(agent) || this.resuming.has(info.id)) throw new AgentError('launchFailed', `${info.name} is already running`)
     delete info.queued // undelivered: the old process took them with it
     if (info.removed) throw new AgentError('launchFailed', `${info.name}'s branch was merged or discarded and its folder removed, so it can't be resumed`)
     this.resuming.add(info.id)
     try {
       const token = randomBytes(16).toString('hex')
-      const history = this.store.entries(info.id).map(({ event }) => event)
+      const history = this.store.entries(info.id).slice(this.store.lastHandoff(info.id)?.boundary ?? 0).map(({ event }) => event)
       const config = { agentID: info.id, name: info.name, workingDirectory: info.workingDirectory, readOnly: agent.readOnly, model: info.model, instructions: instructionsFor(agent.readOnly, steers(agent), agent.parent, agent.worktree), agentToken: token, history }
       const session = await adapter.resume(agent.session.ref, config)
       const window = await this.windowOf(info.id)
@@ -473,7 +556,7 @@ export class Agentd {
       info.attachCommand = window && this.attachCommand(window)
       info.status = 'idle'
       this.broadcastAgents()
-      void this.pump(agent)
+      agent.drained = this.pump(agent)
       return info
     } finally {
       this.resuming.delete(info.id)
@@ -631,6 +714,7 @@ export class Agentd {
   }
 
   private async callTool(caller: Agent, tool: string, args: Record<string, unknown>): Promise<string> {
+    if (this.switching.has(caller.info.id)) throw new Error('Handoff in progress')
     switch (tool) {
       case 'tools':
         // Not a tool itself: the MCP shim's tools/list, with the CLIs installed and their models (T63).
@@ -657,6 +741,8 @@ export class Agentd {
         const taskID = text(args.task_id)
         const todo = taskID ? this.store.tasks(caller.info.id).find((t) => t.id === taskID) : undefined
         if (taskID && !todo) throw new Error(`no task ${taskID} in this session's list`)
+        // A task that failed, or whose agent has ended, can be given to another.
+        if (todo && (todo.status === 'done' || (todo.status !== 'failed' && this.owner(todo)) || this.reservedTasks.has(todo.id) || [...this.held.values()].some(h => h.task === todo.id))) throw new Error('Task already assigned or not pending')
         // Delegating costs more than doing a small change yourself (T62): a caller that can write needs a reason only a sub-agent gives.
         // A read-only caller (a coordinator from before T62, or a reader) can't do it itself, so it isn't asked.
         const size = args.size === undefined ? todo?.size : oneOf(args.size, TASK_SIZES, 'size')
@@ -666,9 +752,13 @@ export class Agentd {
             'Small tasks cost more delegated: a sub-agent adds about 90k tokens and 15 s of fixed steps (starting, committing, its report, your merge). Do it yourself. ' +
               'Start one for a small change only to keep it on its own branch (reason: isolation) or to run it on another CLI or model (reason: other-cli).',
           )
-        if (todo && (size !== todo.size || reason)) this.store.updateTask(caller.info.id, todo.id, { ...(size && { size }), ...(reason && { reason }) })
+        if (todo) this.store.updateTask(caller.info.id, todo.id, { status: 'todo', assignee: undefined, ...(size && { size }), ...(reason && { reason }) })
         const id = randomUUID()
-        const start = () => this.startChild(caller, id, { kind, name, task, writes, todo, model })
+        const start = async () => {
+          if (todo) this.reservedTasks.add(todo.id)
+          try { return await this.startChild(caller, id, { kind, name, task, writes, todo, model }) }
+          finally { if (todo) this.reservedTasks.delete(todo.id) }
+        }
         // A blocked task waits for the writers of what it needs (T64), so it starts the moment they're merged.
         const after = [...new Set([...this.waitsFor(caller, args.after), ...(todo ? this.inputsOf(caller, todo) : [])])]
         if (!after.length) return start()
@@ -704,6 +794,7 @@ export class Agentd {
       case 'merge_agent':
         return this.mergeAgent(caller, String(args.agent_id))
       case 'wait_for_agent': {
+        await this.switching.get(String(args.agent_id))
         const held = this.held.get(String(args.agent_id))
         // Waiting would hang: it starts only when the caller merges what it waits for.
         if (held?.caller === caller) return `${held.name} hasn't started: it starts once ${this.names(held.after)} ${held.after.length === 1 ? 'is' : 'are'} merged into your branch. Wait for and merge those first; the merge's result says when ${held.name} starts.`
@@ -767,6 +858,31 @@ export class Agentd {
         this.broadcastAgents()
         return JSON.stringify(this.taskView(caller, task), null, 2)
       }
+      case 'claim_task':
+      case 'release_task':
+      case 'transfer_task': {
+        const id = text(args.task_id)
+        if (this.reservedTasks.has(id) || [...this.held.values()].some(h => h.task === id)) throw new Error('Task reserved')
+        const target = tool === 'transfer_task' ? this.reach(caller, args.agent_id) : undefined
+        if (target && (!isRunning(target) || target.info.removed || target.stopping || this.switching.has(target.info.id))) throw new Error('Target unavailable')
+        const task = this.store.ownership(caller.info.id, id, tool, target?.info.id)
+        this.broadcastAgents()
+        if (target) {
+          try {
+            await this.sendToAgent(caller, target, `Task ${id} transferred to you. Check list_tasks and your workspace before continuing.`)
+          } catch {
+            throw new Error('Ownership transferred, but the target could not be notified. Check list_tasks before retrying.')
+          }
+        }
+        return JSON.stringify(this.taskView(caller, task))
+      }
+      case 'handoff_history': {
+        const handoff = this.store.lastHandoff(caller.info.id)
+        if (!handoff) throw new Error('No previous handoff for this agent')
+        const entries = this.store.entries(caller.info.id).slice(0, handoff.boundary)
+        const scope = args.scope === undefined ? 'all' : oneOf(args.scope, ['all', 'pending'] as const, 'scope')
+        return JSON.stringify(historyPage(entries, scope, handoff.checkpointBoundary, Number(args.offset ?? 0), text(args.query)))
+      }
       case 'update_task': {
         const id = text(args.task_id)
         const changes: Partial<Omit<Task, 'id'>> = this.taskFields(caller, args, id)
@@ -777,8 +893,25 @@ export class Agentd {
         }
         // An agent doesn't know its own agent_id: starting an unassigned task makes it yours, so its cost is measured (T61).
         const before = this.store.tasks(caller.info.id).find((t) => t.id === id)
-        if (changes.status === 'inProgress' && args.assignee === undefined && before && !before.assignee) changes.assignee = caller.info.id
-        const task = this.store.updateTask(caller.info.id, id, changes)
+        if (this.reservedTasks.has(id) || [...this.held.values()].some(h => h.task === id)) throw new Error('Task reserved')
+        const owner = before && this.owner(before)
+        if (owner && before.status === 'inProgress') {
+          // A sub-agent that finished its turn may leave its task open, so whoever started it can close it.
+          const mine = owner === caller || (owner.info.status === 'idle' && isDescendant(owner, caller))
+          if (!mine || ('assignee' in changes && changes.assignee !== before.assignee)) throw new Error('Only the owner may update active work. Use release_task or transfer_task to change owners.')
+        }
+        if (changes.status === 'inProgress' && before) {
+          if (owner && owner !== caller) throw new Error('Task already assigned')
+          const tasks = this.store.tasks(caller.info.id)
+          if ((changes.blockedBy ?? before.blockedBy).some(dep => !tasks.some(t => t.id === dep && t.status === 'done'))) throw new Error('Task is blocked')
+          if ('assignee' in changes && !changes.assignee) throw new Error('Active work needs an owner')
+        }
+        if (changes.status === 'inProgress' && args.assignee === undefined && before && !owner) changes.assignee = caller.info.id
+        const checkpoint = text(args.checkpoint)
+        if (args.checkpoint !== undefined && (!checkpoint || checkpoint.length > 1200 || (changes.status && changes.status !== 'inProgress')))
+          throw new Error('Checkpoint requires an active task and 1–1200 characters')
+        const task = checkpoint ? this.store.saveProgress(caller.info.id, id, checkpoint, changes)
+          : this.store.updateTask(caller.info.id, id, changes)
         if (!task) throw new Error(`no task ${id} in this session's list`)
         this.broadcastAgents()
         return JSON.stringify(this.taskView(caller, task), null, 2)
@@ -801,7 +934,16 @@ export class Agentd {
       await agent.session.stop().catch(() => undefined)
       throw new Error('You were stopped while it started, so it was stopped too.')
     }
-    await agent.session.send({ text: task, author: 'parent' })
+    try {
+      if (todo) this.store.ownership(child.id, todo.id, 'claim_task')
+      await agent.session.send({ text: task, author: 'parent' })
+    } catch (error) {
+      await agent.session.stop().catch(() => undefined)
+      if (todo && this.store.tasks(child.id).some(t => t.id === todo.id && t.assignee === child.id && t.status === 'inProgress'))
+        this.store.ownership(child.id, todo.id, 'release_task')
+      this.broadcastAgents()
+      throw error
+    }
     const left = agent.origin?.uncommitted ?? 0
     const where = agent.worktree
       ? `It works on its own branch, ${agent.worktree.branch}, in ${agent.info.workingDirectory}. It starts from your last commit, ${agent.origin?.commit}.` +
@@ -809,16 +951,20 @@ export class Agentd {
       : writes
         ? 'It works in your folder: yours is not in a git worktree, so it has no branch of its own, and no other writer can work there until it finishes.'
         : 'It is read-only.'
-    if (todo) {
-      this.store.updateTask(caller.info.id, todo.id, { assignee: child.id, status: 'inProgress' })
-      this.broadcastAgents()
-    }
+    if (todo) this.broadcastAgents()
     const assigned = todo ? ` It is assigned "${todo.title}", now inProgress; merging its branch marks it done.` : ''
     return `Started sub-agent "${name}" with agent_id ${child.id}. ${where}${assigned} Its result comes back when it finishes: call wait_for_agent, or it is sent to you as a message.`
   }
 
+  /** The agent a task is assigned to, unless that has ended: its task is then anyone's to take or close. */
+  private owner(task: Task): Agent | undefined {
+    const agent = task.assignee ? this.agents.get(task.assignee) : undefined
+    return agent && isRunning(agent) ? agent : undefined
+  }
+
   /** A sub-agent of the caller's, at any depth: the only agents its tools reach (DESIGN §7). The main agent's are every agent in its session. */
   private reach(caller: Agent, id: unknown): Agent {
+    if (this.switching.has(String(id))) throw new Error('Handoff in progress')
     const target = this.agents.get(String(id))
     const held = this.held.get(String(id))
     if (held && (held.caller === caller || isDescendant(held.caller, caller))) throw new Error(`${held.name} hasn't started yet: it starts once ${this.names(held.after)} ${held.after.length === 1 ? 'is' : 'are'} merged.`)
@@ -1068,7 +1214,10 @@ export class Agentd {
         } satisfies AgentdHello
       case 'launch':
         return this.launch(request.kind, request.name, request.workingDirectory, request.readOnly ?? false, undefined, request.git)
+      case 'handoff':
+        return this.handoff(this.agent(request.agent), request.task, request.kind)
       case 'send': {
+        await this.switching.get(request.agent) // a message during a handoff is for the CLI it ends up on
         const agent = this.agent(request.agent)
         if (!isRunning(agent)) await this.resumeChat(agent) // your message to an ended chat resumes it first
         // Mid-turn it waits in the runner until the turn ends, so the chat shows it as queued till then.
@@ -1144,7 +1293,7 @@ export class Agentd {
         return query ? this.store.search(query) : []
       }
       case 'team': {
-        let root = this.agent(String(request.agent))
+        let root = this.known(String(request.agent))
         while (root.parent) root = root.parent
         const members = [root, ...[...this.agents.values()].filter((a) => isDescendant(a, root))]
         const info = members.map((a) => ({ id: a.info.id, name: a.info.name, parent: a.parent?.info.id }))
@@ -1153,7 +1302,7 @@ export class Agentd {
       case 'review':
         return this.review(String(request.merge), String(request.report), request.approve === true, String(request.feedback ?? ''), Array.isArray(request.rejected) ? request.rejected.map(Number) : [])
       case 'watch': {
-        const agent = this.agent(request.agent)
+        const agent = this.known(request.agent)
         agent.watchers.add(connection)
         connection.send({ type: 'backlog', agent: request.agent, entries: this.store.entries(request.agent) })
         return
@@ -1206,6 +1355,11 @@ export class Agentd {
   }
 
   private agent(id: string): Agent {
+    if (this.switching.has(id)) throw new Error('Handoff in progress')
+    return this.known(id)
+  }
+
+  private known(id: string): Agent {
     const agent = this.agents.get(id)
     if (!agent) throw new Error(`unknown agent ${id}`)
     return agent
@@ -1269,12 +1423,14 @@ export class Agentd {
    * original's branch is gone. A reader shares its folder, as before.
    */
   private async fork(original: Agent, message?: string, text?: string, place: 'same' | 'new' = 'new'): Promise<AgentInfo> {
-    const { kind, name: from } = original.info
+    const { name: from } = original.info
+    if (message === undefined && !text?.trim()) throw new Error('Give a message to fork at, or the text to start with')
+    const entries = message === undefined ? [] : cut(this.store.entries(original.info.id), message)
+    // A message from before a handoff is in the CLI session that wrote it, so the fork starts from that one.
+    const { kind, ref, model } = (message !== undefined && this.store.sessionBefore(original.info.id, entries.length)) || { kind: original.info.kind, ref: original.session.ref, model: original.info.model }
     const adapter = this.adapters[kind]
     if (!adapter) throw new AgentError('launchFailed', `${kind} is not available`)
-    if (message === undefined && !text?.trim()) throw new Error('Give a message to fork at, or the text to start with')
     if (message !== undefined && !canFork(adapter.capabilities)) throw new AgentError('notSupported', `${from} can't be forked`)
-    const entries = message === undefined ? [] : cut(this.store.entries(original.info.id), message)
     const { readOnly, parent, project } = original
     const id = randomUUID()
     const token = randomBytes(16).toString('hex')
@@ -1284,6 +1440,7 @@ export class Agentd {
     let tree: Worktree | undefined
     const at = message === undefined ? undefined : await this.filesAt(original, message)
     if (place === 'same') {
+      if (!original.readOnly && original.info.handoff) throw new Error('Use a new worktree for a parallel writer after handoff')
       // Shares the original's branch and folder, files as they are now.
       if (original.worktree && original.info.removed) throw new AgentError('notSupported', `${from}'s branch was merged or discarded, so there's no worktree to share. Fork it into a new worktree.`)
     } else if (this.worktrees && sessionBranch) {
@@ -1295,10 +1452,9 @@ export class Agentd {
     }
     const workingDirectory = tree?.directory ?? original.info.workingDirectory
     const worktree = place === 'same' ? original.worktree : own && { branch: own.branch, path: own.path }
-    const { model } = original.info
     const config = { agentID: id, name, workingDirectory, readOnly, model, instructions: instructionsFor(readOnly, adapter.capabilities.has('steer'), parent, worktree), agentToken: token, history: entries.map(({ event }) => event) }
     const session = await this.startIn(tree, tree ? this.projectOf(original) : '', () =>
-      message === undefined ? adapter.launch(config) : adapter.fork(original.session.ref, message, config),
+      message === undefined ? adapter.launch(config) : adapter.fork(ref, message, config),
     )
     const row = { id, kind, name, workingDirectory, project, sessionBranch, worktree, readOnly, model, token, parentID: parent?.info.id, fork: { agent: original.info.id, message, entries } }
     const info = await this.register(row, session, adapter, parent, own && { commit: own.startsFrom, uncommitted: own.uncommitted })
@@ -1342,7 +1498,7 @@ export class Agentd {
     this.agents.set(id, agent)
     this.byToken.set(hash(token), agent)
     this.broadcastAgents()
-    void this.pump(agent)
+    agent.drained = this.pump(agent)
     return info
   }
 
@@ -1584,7 +1740,8 @@ export class Agentd {
   }
 
   private async pump(agent: Agent): Promise<void> {
-    for await (const event of agent.session.events) this.emit(agent, event)
+    const session = agent.session
+    for await (const event of session.events) if (session === agent.session) this.emit(agent, event)
   }
 
   /** Records one of the agent's events, from its session or from agentd itself (ask_user), and passes it on. */
@@ -1680,6 +1837,7 @@ export class Agentd {
         const report = agent.reported ? this.store.report(agent.info.id) : undefined
         // The report replaces the last message, which mostly repeats it; an unfinished turn still says how it ended.
         const result = !report ? ending : outcome.type === 'completed' ? reportText(report) : `${reportText(report)}\n\n${ending}`
+        if (live && this.switching.has(agent.info.id)) return
         if (!live) return void (agent.lastResult = result)
         this.deliver(agent, result)
         if (agent.unread.size === 0) return
@@ -1689,7 +1847,7 @@ export class Agentd {
         return void agent.session.send({ text: results, author: 'system' }).catch(() => undefined) // it ended meanwhile
       }
       case 'ended':
-        if (!live) return
+        if (!live || this.switching.has(agent.info.id)) return
         if (event.end.type === 'crashed') {
           this.settleTasks(agent, 'failed')
           this.failHolds(agent, `${agent.info.name} crashed`)
@@ -1724,9 +1882,10 @@ export class Agentd {
    * otherwise, or while its sub-agents are brought back, it's held under `key` until its turn ends.
    */
   private tell(agent: Agent, key: string, text: string): void {
-    if (!isRunning(agent)) return
+    const switching = this.switching.has(agent.info.id)
+    if (!isRunning(agent) && !switching) return
     const busy = agent.info.status !== 'idle'
-    if (agent.restoring || (busy && !steers(agent))) return void (agent.unread.set(key, text), this.saveUnread(agent))
+    if (switching || agent.restoring || (busy && !steers(agent))) return void (agent.unread.set(key, text), this.saveUnread(agent))
     agent.session.send({ text, author: 'system', ...(busy && { steer: newsNote(text) }) }).catch(() => undefined) // it ended meanwhile
   }
 

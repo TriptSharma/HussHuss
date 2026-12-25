@@ -247,6 +247,7 @@ export class RunnerSession implements AgentSession {
   private readonly startedSignal = Promise.withResolvers<void>()
   private readonly open = new Map<RequestID, UserRequest>()
   private ended = false
+  private cleaned?: Promise<void>
   private readonly endedSignal = Promise.withResolvers<void>()
   private socket?: Socket
   private readonly unsent: string[] = []
@@ -302,10 +303,11 @@ export class RunnerSession implements AgentSession {
   }
 
   async stop(): Promise<void> {
-    if (this.ended) return
+    if (this.ended) return this.cleaned
     this.write({ type: 'stop' })
     await Promise.race([this.endedSignal.promise, sleep(10_000)])
     this.finish({ type: 'stopped' }) // the runner didn't answer in time; the cleanup kills its window
+    await this.cleaned
   }
 
   private receive(event: AgentEvent): void {
@@ -333,7 +335,7 @@ export class RunnerSession implements AgentSession {
     this.events.end()
     this.socket?.destroy()
     this.endedSignal.resolve()
-    void this.cleanup(end)
+    this.cleaned = this.cleanup(end)
   }
 
   private assertLive(): void {

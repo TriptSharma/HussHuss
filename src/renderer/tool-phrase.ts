@@ -44,6 +44,10 @@ const APP_TOOLS: Record<string, (i: Input, name: (id: unknown) => string) => Phr
   list_agents: () => ({ text: 'Listed its sub-agents' }),
   create_task: (i) => ({ text: 'Added a task', detail: str(i.title) }),
   update_task: (i) => ({ text: i.status === 'done' ? 'Finished a task' : 'Updated a task', detail: str(i.title) ?? str(i.notes) }),
+  handoff_history: () => ({ text: 'Checked handoff history' }),
+  claim_task: () => ({ text: 'Claimed a task' }),
+  release_task: () => ({ text: 'Released a task' }),
+  transfer_task: (i, name) => ({ text: `Transferred a task to ${name(i.agent_id)}` }),
   list_tasks: () => ({ text: 'Checked the task list' }),
   ask_user: (i) => ({ text: 'Asked you', detail: str(i.question) }),
 }
