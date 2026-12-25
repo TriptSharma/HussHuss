@@ -40,6 +40,11 @@ export interface CliProtocol {
   steer?(text: string): string
   answer(id: RequestID, answer: Answer): string
   interrupt(): string
+  /**
+   * Its interrupt may go out before the CLI has said anything about the turn (agy: session/cancel is valid at
+   * any time, and agy can stay silent for minutes while it retries). Otherwise a Stop waits for the CLI's first line (T48).
+   */
+  readonly interruptsAnyTime?: boolean
   /** Changes the model and effort (undefined: the default) from the next model call or turn. */
   configure(model: string, effort?: string): string
 }
@@ -210,7 +215,7 @@ export async function startRunner(
     hub.cancel(config.agentID)
     const pane = window ? await tmux.capture(window).catch(() => '') : ''
     if (window) await tmux.killWindow(window).catch(() => undefined)
-    if (error instanceof AgentError && error.code === 'unknownSession') throw error
+    if (error instanceof AgentError && (error.code === 'unknownSession' || error.code === 'unknownMessage')) throw error
     throw new AgentError('launchFailed', `${String(error)}\n${pane.trim().split('\n').slice(-10).join('\n')}`)
   }
 }
@@ -244,8 +249,12 @@ const killOnStop = (tmux: TmuxServer, window: string) => async (end: SessionEnd)
   if (end.type === 'stopped') await tmux.killWindow(window).catch(() => undefined)
 }
 
-/** Codex says this when `thread/resume` or `thread/fork` names a thread it doesn't have. */
-const startError = (message: string) => (/no rollout found|invalid session id/.test(message) ? 'unknownSession' : 'launchFailed')
+/**
+ * How the CLI says resume or fork names a session it doesn't have: Codex's `thread/resume` and `thread/fork`, agy's
+ * `session/resume` (-32603) and `session/fork` (-32002). agy's fork at a step it doesn't have is -32602 (G3).
+ */
+const startError = (message: string) =>
+  /no rollout found|invalid session id|^Session not found|^Failed to read session/.test(message) ? 'unknownSession' : /has no step \S+ to fork at/.test(message) ? 'unknownMessage' : 'launchFailed'
 
 /** agentd's side of a runner: commands written before the runner (re)connects wait for it. */
 export class RunnerSession implements AgentSession {

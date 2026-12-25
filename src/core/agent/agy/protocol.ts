@@ -39,6 +39,8 @@ interface OpenText {
 }
 
 export class AgyProtocol implements CliProtocol {
+  /** session/cancel is valid at any time, and agy can be silent for minutes while it retries a 503 (G1). */
+  readonly interruptsAnyTime = true
   private write: (line: string) => void = () => undefined
   private nextID = 1
   private calls = new Map<number, { resolve: (result: Json) => void; reject: (error: Error) => void }>()

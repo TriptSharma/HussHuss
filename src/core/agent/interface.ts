@@ -1,9 +1,9 @@
 // The common agent interface (DESIGN.md §4). Everything outside an adapter sees only these types;
 // no code outside an adapter checks which CLI it is talking to.
 
-export type AgentKind = 'claude-code' | 'codex' | 'fake'
+export type AgentKind = 'claude-code' | 'codex' | 'agy' | 'fake'
 
-/** The CLI's own session: a Claude Code session id or a Codex thread id. Known from launch on. */
+/** The CLI's own session: a Claude Code session id, a Codex thread id or an agy session id. Known from launch on. */
 export interface SessionRef {
   kind: AgentKind
   id: string

@@ -7,6 +7,12 @@ import { join } from 'node:path'
 
 export const GEMINI_KEY_FILE = 'gemini-api-key'
 
+/**
+ * The agent-runner reads the key from this folder into agy's environment (G3). The key itself can't travel in
+ * the tmux window's environment: tmux gets that as `-e` arguments, and command lines are visible to every user.
+ */
+export const GEMINI_KEY_HOME_ENV = 'HUSSHUSS_GEMINI_KEY_HOME'
+
 const fileOf = (home: string) => join(home, GEMINI_KEY_FILE)
 
 /** The stored key, trimmed; undefined when there's none (or it's blank). */

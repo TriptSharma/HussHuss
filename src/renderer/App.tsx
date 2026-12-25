@@ -30,7 +30,7 @@ const STATUS_LABEL: Record<AgentStatus, string> = {
 }
 
 /** CLI names for chats whose CLI isn't installed now; installed CLIs name themselves (T63). */
-const KIND_LABEL: Record<AgentKind, string> = { 'claude-code': 'Claude Code', codex: 'Codex', fake: 'Fake' }
+const KIND_LABEL: Record<AgentKind, string> = { 'claude-code': 'Claude Code', codex: 'Codex', agy: 'Antigravity', fake: 'Fake' }
 
 export function App() {
   const [agents, setAgents] = useState<AgentInfo[]>([])
