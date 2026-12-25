@@ -7,7 +7,9 @@ import { badge, byProject, chatTitle, crew, projectName, statusWord, taskWord } 
 import { AgentsContext, ChatItem } from './ChatItem'
 import { Flow } from './Flow'
 import { chatMenu, lastReply } from './commands'
+import { Performance } from './PerformancePanel'
 import { ModelPicker } from './ModelPicker'
+import { ProviderCard } from './ProviderCard'
 import { RequestCard, allowTool } from './RequestCard'
 import { ReviewQueue } from './ReviewQueue'
 import { SearchResults, Switcher } from './Search'
@@ -142,7 +144,7 @@ export function App() {
       {starting ? 'Starting…' : 'New chat'}
     </button>
   )
-  const requests = agents.reduce((n, a) => n + (a.requests?.length ?? 0), 0)
+  const requests = agents.reduce((n, a) => n + (a.requests?.length ?? 0) + Number(!!a.providerIssue), 0)
   const reviews = agents.filter((a) => a.pendingMerge).length
 
   if (setup)
@@ -239,7 +241,7 @@ export function App() {
                         >
                           <span className="line">
                             <span className="name">{chatTitle(a)}</span>
-                            <span className={`dot ${a.requests?.length ? 'waitingInput' : a.status}`} title={word} />
+                            <span className={`dot ${a.providerIssue || a.requests?.length ? 'waitingInput' : a.status}`} title={word} />
                           </span>
                           <span className="muted sub">
                             {kindLabel[a.kind]}
@@ -417,6 +419,7 @@ function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen
           </button>
         </span>
       </header>
+      {transcript.timing && !raw && <Performance timing={transcript.timing} />}
       {editingProject && <ProjectSettingsEditor agent={agent.id} close={() => setEditingProject(false)} fail={fail} />}
       {forkAsk && ownsBranch && <ForkCard agent={agent} close={() => setForkAsk(undefined)} fork={(worktree) => (setForkAsk(undefined), startFork(forkAsk.message, forkAsk.text, worktree))} />}
       {discarding && agent.branch && <DiscardCard agent={agent} close={() => setDiscarding(false)} done={(notice) => dispatch({ notice })} fail={fail} />}
@@ -479,6 +482,7 @@ function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen
       )}
       {!treeOpen && <TaskChips agent={agent} agents={agents} select={select} fail={fail} />}
       <div className="requests column" aria-live="polite">
+        {agent.providerIssue && <ProviderCard key={agent.providerIssue.id} agent={agent} kindLabel={kindLabel} fail={fail} />}
         {requests.map(({ key, request }) => (
           <RequestCard key={key} request={request} respond={(answer) => window.husshuss.respond(agent.id, request.id, answer).catch(fail)} allow={(tool) => allowTool(agents, agent, tool).catch(fail)} />
         ))}
@@ -528,7 +532,7 @@ const MODEL_CALLS = 'showModelCalls'
 function WaitingForYou({ agent, agents, select }: { agent: AgentInfo; agents: AgentInfo[]; select: (agent: string) => void }) {
   const byID = new Map(agents.map((a) => [a.id, a]))
   const root = rootOf(agent, byID)
-  const waiting = agents.filter((a) => a.id !== agent.id && (a.status === 'waitingInput' || a.status === 'waitingPermission') && rootOf(a, byID) === root)
+  const waiting = agents.filter((a) => a.id !== agent.id && (a.providerIssue || a.status === 'waitingInput' || a.status === 'waitingPermission') && rootOf(a, byID) === root)
   if (waiting.length === 0) return null
   return (
     <p className="waiting-for-you column">
@@ -539,7 +543,7 @@ function WaitingForYou({ agent, agents, select }: { agent: AgentInfo; agents: Ag
           <button type="button" className="link" onClick={() => select(a.id)}>
             {a.name}
           </button>{' '}
-          <span className="muted">{a.status === 'waitingPermission' ? 'asks to use a tool' : 'asks a question'}</span>
+          <span className="muted">{a.providerIssue ? 'has a provider warning' : a.status === 'waitingPermission' ? 'asks to use a tool' : 'asks a question'}</span>
         </span>
       ))}
     </p>

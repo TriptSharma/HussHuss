@@ -1,8 +1,9 @@
-import { type MouseEvent, type ReactNode, useState } from 'react'
+import { Fragment, type MouseEvent, type ReactNode, useState } from 'react'
 import type { AgentKind } from '../core/agent/interface'
 import type { AgentInfo } from '../preload/api'
 import { rootOf } from './agent-tree'
 import { type Column, board, chatTitle, crew, isWriter, projectName, statusWord } from './columns'
+import { ProviderCard } from './ProviderCard'
 import { RequestCard, allowTool } from './RequestCard'
 import { type TeamTab, TeamDrawer } from './TeamDrawer'
 import { UpdateItem } from './UpdateItem'
@@ -93,14 +94,23 @@ export function Board({ agents, kindLabel, open, review, newChat, newChatIn, err
     const main = rootOf(agent, byID) === agent
     switch (column) {
       case 'needsYou':
-        return (agent.requests ?? []).map(({ request }) => (
-          <article key={`${agent.id}:${request.id}`} className={inTeam(agent) ? 'board-card needs' : 'board-card needs dim'} onClick={openCard(agent.id)}>
-            {heading(agent)}
-            <p className="card-meta">{where(agent)}</p>
-            {word(agent)}
-            <RequestCard request={request} respond={(answer) => window.husshuss.respond(agent.id, request.id, answer).catch(fail)} allow={(tool) => allowTool(agents, agent, tool).catch(fail)} />
-          </article>
-        ))
+        return <Fragment key={agent.id}>
+          {agent.providerIssue && (
+            <article key={agent.providerIssue.id} className="board-card needs" onClick={openCard(agent.id)}>
+              {heading(agent)}
+              <p className="card-meta">{where(agent)}</p>
+              <ProviderCard agent={agent} kindLabel={kindLabel} fail={fail} />
+            </article>
+          )}
+          {(agent.requests ?? []).map(({ request }) => (
+            <article key={`${agent.id}:${request.id}`} className={inTeam(agent) ? 'board-card needs' : 'board-card needs dim'} onClick={openCard(agent.id)}>
+              {heading(agent)}
+              <p className="card-meta">{where(agent)}</p>
+              {word(agent)}
+              <RequestCard request={request} respond={(answer) => window.husshuss.respond(agent.id, request.id, answer).catch(fail)} allow={(tool) => allowTool(agents, agent, tool).catch(fail)} />
+            </article>
+          ))}
+        </Fragment>
       case 'review': {
         const pending = agent.pendingMerge!
         return (
@@ -192,7 +202,7 @@ export function Board({ agents, kindLabel, open, review, newChat, newChatIn, err
       <div className="board-columns">
         {COLUMNS.map(({ id, label, empty }) => {
           const list = columns[id]
-          const count = id === 'needsYou' ? list.reduce((n, a) => n + (a.requests?.length ?? 0), 0) : list.length
+          const count = id === 'needsYou' ? list.reduce((n, a) => n + (a.requests?.length ?? 0) + Number(!!a.providerIssue), 0) : list.length
           return (
             <section key={id} className={`board-column col-${id}`} aria-label={label}>
               <h2>

@@ -7,6 +7,7 @@ import { type AgentAdapter, type AgentSession, type Capabilities, type LaunchCon
 import { askCli } from '../ask-cli'
 import { type RunnerOptions, startRunner } from '../runner-link'
 import { GEMINI_KEY_HOME_ENV, readGeminiKey } from './key'
+import { monitorAgy } from './monitor'
 import type { AgyStart } from './protocol'
 
 // Antigravity's CLI through agent-runner, speaking `agy acp` (spike G1, spikes/FINDINGS.md). The runner speaks the
@@ -97,6 +98,10 @@ export class AgyAdapter implements AgentAdapter {
       30_000,
     )
     return modelChoices(models)
+  }
+
+  monitorProvider(agentID: string, notify: Parameters<typeof monitorAgy>[1]) {
+    return monitorAgy(join(this.options.home, 'logs', agentID + '.log'), notify)
   }
 
   command(command: string) {

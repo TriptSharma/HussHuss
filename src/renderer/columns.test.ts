@@ -96,3 +96,10 @@ describe('chips', () => {
     expect(taskSteps(tasks).map(({ step, task }) => `${step} ${task.id}`)).toEqual(['1 plan', '1 ui', '1 loop', '1 gone', '2 api', '3 docs'])
   })
 })
+
+it('surfaces a stalled sub-agent on Needs you even without an ACP permission request', () => {
+  const stalled = agent('worker', { parent: 'lead', kind: 'agy', status: 'running',
+    providerIssue: { id: 'retry', reason: 'overload', since: 1, alternatives: ['codex'] } })
+  expect(board([agent('lead'), stalled]).needsYou).toEqual([stalled])
+  expect(badge(stalled).word).toBe('Needs you')
+})

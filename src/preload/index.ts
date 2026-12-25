@@ -47,6 +47,7 @@ const api: HussHussAPI = {
   },
   send: (agent, text) => invoke('agent:send', agent, text),
   respond: (agent, request, answer) => invoke('agent:respond', agent, request, answer),
+  providerChoice: (agent, issue, choice) => invoke('agent:providerChoice', agent, issue, choice),
   interrupt: (agent) => invoke('agent:interrupt', agent),
   stop: (agent) => invoke('agent:stop', agent),
   handoff: (agent, task, kind) => invoke('agent:handoff', agent, task, kind),

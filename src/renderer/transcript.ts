@@ -1,8 +1,9 @@
 // The chat transcript: agent events folded into display items. Pure, so React can replay it.
 import type { AgentEvent, AgentStatus, Answer, OutgoingMessage, RequestKind, TokenUsage, ToolCall, ToolResult, UserRequest } from '../core/agent/interface'
 import { isAppTool } from '../core/control-protocol'
+import { trackTiming, type Timing } from './performance'
 import { addSpent } from '../core/ui-protocol'
-import type { Spent, Update } from '../preload/api'
+import type { Entry, Spent, Update } from '../preload/api'
 
 /** `open`: the text is still streaming, the tool still running, the request still unanswered. A closed request's `answer` is the one given here. */
 export type Item =
@@ -25,6 +26,7 @@ export interface ModelCall {
 }
 
 export interface Transcript {
+  timing?: Timing
   items: Item[]
   status: AgentStatus
   /** The running turn's model calls so far, each one's details, what the current call has done, and when the turn started. */
@@ -42,7 +44,10 @@ export function reduce(state: Transcript, update: Update | { error: string } | {
   }
   if ('error' in update) return { ...state, items: [...state.items, notice(state.items, update.error, true)] }
   if ('notice' in update) return { ...state, items: [...state.items, notice(state.items, update.notice, false)] }
-  const { event, at, answer, status } = update.entry
+  return { ...appendEntry(state, update.entry), timing: trackTiming(state.timing, update.entry) }
+}
+
+function appendEntry(state: Transcript, { event, at, answer, status }: Entry): Transcript {
   const items = apply(state.items, event, answer, at)
   const { turn } = state
   if (event.type === 'turnStarted') return { items, status, turn: { ...addSpent(), startedAt: at } }

@@ -245,6 +245,7 @@ export function serveAgents(window: () => BrowserWindow): void {
   ipcMain.handle('agent:respond', (_event, agent: unknown, request: unknown, answer: unknown) =>
     call({ type: 'respond', agent: String(agent), request: String(request), answer: answer as Answer }),
   )
+  ipcMain.handle('agent:providerChoice', (_event, agent, issue, choice) => call({ type: 'providerChoice', agent: String(agent), issue: String(issue), choice }))
   ipcMain.handle('agent:interrupt', (_event, agent: unknown) => call({ type: 'interrupt', agent: String(agent) }))
   ipcMain.handle('agent:stop', (_event, agent: unknown) => call({ type: 'stop', agent: String(agent) }))
   ipcMain.handle('agent:handoff', (_event, agent, task, kind) => call({ type: 'handoff', agent: String(agent), task: String(task), kind }))

@@ -58,6 +58,7 @@ export interface HussHussAPI {
   /** Resumes an ended chat first, from its stored session. */
   send(agent: string, text: string): Promise<void>
   respond(agent: string, request: RequestID, answer: Answer): Promise<void>
+  providerChoice(agent: string, issue: string, choice: AgentKind | 'dismiss' | 'stop'): Promise<void>
   interrupt(agent: string): Promise<void>
   stop(agent: string): Promise<void>
   /** A new chat holding the agent's conversation up to and including its message `message`, sent `text` if given (an edited message). Without `message` it starts empty. */
