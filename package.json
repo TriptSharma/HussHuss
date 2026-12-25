@@ -3,7 +3,7 @@
   "productName": "HussHuss",
   "version": "0.1.0",
   "private": true,
-  "description": "Chat front end for Claude Code and Codex agents running in tmux",
+  "description": "Chat front end for Claude Code, Codex and Antigravity agents running in tmux",
   "main": "out/main/index.js",
   "devEngines": {
     "runtime": {

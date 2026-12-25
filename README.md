@@ -1,6 +1,6 @@
 # HussHuss
 
-A Mac app for working with Claude Code and Codex agents. You chat with one main agent. It does small work itself and gives bigger pieces to sub-agents, which run in parallel, each in its own git worktree and branch. You see every agent's chat, the task list and their questions in one window. You answer their permission requests and review what they merge.
+A Mac app for working with Claude Code, Codex and Antigravity agents. You chat with one main agent. It does small work itself and gives bigger pieces to sub-agents, which run in parallel, each in its own git worktree and branch. You see every agent's chat, the task list and their questions in one window. You answer their permission requests and review what they merge.
 
 Every agent runs inside tmux, so it keeps working when you close the window, and you can attach to any agent from a terminal. Your checkout doesn't change until you merge a session's branch.
 
@@ -8,7 +8,7 @@ For how it works inside, see [DESIGN.md](DESIGN.md).
 
 **Requirements:**
 - a Mac with Apple Silicon, on macOS 13 or later;
-- at least one of [Claude Code](https://code.claude.com/docs/en/setup) or [Codex](https://github.com/openai/codex), signed in;
+- at least one of [Claude Code](https://code.claude.com/docs/en/setup) or [Codex](https://github.com/openai/codex), signed in, or [Antigravity](https://antigravity.google/docs/cli/install) (`agy`) with a [Gemini API key](https://aistudio.google.com/apikey);
 - git, from Apple's Command Line Tools.
 
 The setup screen offers to install whichever of these are missing. HussHuss brings its own tmux.
@@ -46,16 +46,20 @@ HussHuss opens a setup screen with one line each for:
 - tmux;
 - git;
 - Claude Code, and whether it's signed in;
-- Codex, and whether it's signed in.
+- Codex, and whether it's signed in;
+- Antigravity (`agy`), and whether a Gemini API key is stored.
 
 Each line that fails has a fix:
 - **Install** or **Sign in** runs the official command in a terminal inside the app, only when you click;
 - **Copy** copies the command to run it yourself;
-- **Choose path…** points HussHuss at a copy it didn't find.
+- **Choose path…** points HussHuss at a copy it didn't find;
+- **Enter Gemini API key…** stores the key Antigravity agents use.
 
-Click **Check again** once the fix is done. You need one CLI that works, not both. **Start** opens the app. **HussHuss › Setup…** brings the screen back.
+Click **Check again** once the fix is done. You need one CLI that works, not all three. **Start** opens the app. **HussHuss › Setup…** brings the screen back.
 
 **Codex has its own sign-in for HussHuss.** HussHuss's Codex agents keep their sessions apart from yours, in `~/Library/Application Support/HussHuss/codex`. So sign in once for HussHuss with the setup screen's **Sign in**, even if Codex is already signed in in your terminal.
+
+**Antigravity agents use a Gemini API key, not your Google login.** Google doesn't allow a personal Google login to drive Antigravity from an app like HussHuss, so paste a key from [Google AI Studio](https://aistudio.google.com/apikey) with **Enter Gemini API key…**. HussHuss keeps it in `~/Library/Application Support/HussHuss/agy`, readable only by you, and its Antigravity agents keep their settings and chats there too, apart from your own `~/.gemini`. A free key works but allows only about 20 requests per model a day, and one turn uses several; a key with billing doesn't have that limit, and Google doesn't use its prompts for training.
 
 Then click **New chat**, pick a project folder (a git repository), and say what you want done.
 
@@ -75,10 +79,12 @@ Then click **New chat**, pick a project folder (a git repository), and say what 
 | macOS asks before every launch, or the app runs from a strange read-only path | It's still quarantined, or running from Downloads. Move it to Applications and follow the steps under [Or download it yourself](#or-download-it-yourself). The setup screen offers to move it. |
 | A CLI shows as missing but works in your terminal | HussHuss looks in your login shell's PATH, then in the usual install folders (Homebrew, `~/.local/bin`, npm, nvm, Volta, fnm, Bun). If yours is elsewhere, use **Choose path…** on its line. |
 | Codex agents say Codex isn't signed in for HussHuss | Sign in from the setup screen. See [First run](#first-run). |
+| An Antigravity agent's turn fails with "agent executor error: … 429" or "402" | The Gemini API key's quota or credits ran out. Wait for the daily quota to reset, pick another model, or use a key with billing. |
+| An Antigravity agent's turn hangs | Google's model is overloaded (503), and agy retries without saying so. Its log is in `~/Library/Application Support/HussHuss/agy/logs/`. Stop the turn and try another model. |
 | A git line asks for the Command Line Tools | Click **Install**, or run `xcode-select --install`, and wait for Apple's installer to finish. |
 | The window says agentd didn't start | Look in `~/Library/Application Support/HussHuss/agentd.log`, then quit and reopen HussHuss. |
 
-**Your data** is in `~/Library/Application Support/HussHuss`: chats, settings, worktrees and the app's Codex sign-in.
+**Your data** is in `~/Library/Application Support/HussHuss`: chats, settings, worktrees, the app's Codex sign-in and its Gemini API key.
 
 **Agents keep running after you quit the window.** To stop all of them before you remove the app:
 
