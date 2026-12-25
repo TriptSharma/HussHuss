@@ -51,8 +51,11 @@ export interface HussHussAPI {
   models(): Promise<CliModels[]>
   /** Changes a chat's model and effort: at once for its own CLI, at your next message for another's. */
   setModel(agent: string, kind: AgentKind, model: string, effort?: string): Promise<void>
-  /** Asks for a folder and starts an agent there; undefined when cancelled. With `project`, a folder a chat already has, starts another chat there without asking. */
+  /** Starts an agent in `project`: a folder a chat already has starts without questions; one from `pickFolder` asks about git if it needs to.
+   *  Without `project` it asks for a folder first. Undefined when cancelled. */
   newChat(kind: AgentKind, project?: string): Promise<AgentInfo | undefined>
+  /** Asks for a project folder in the native picker (T71); undefined when cancelled. */
+  pickFolder(): Promise<string | undefined>
   /** The agent's updates: its backlog first, then each event; returns the unsubscribe. */
   watch(agent: string, listener: (update: Update) => void): () => void
   /** Resumes an ended chat first, from its stored session. */
