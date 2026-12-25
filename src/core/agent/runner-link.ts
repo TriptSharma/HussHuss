@@ -40,6 +40,8 @@ export interface CliProtocol {
   steer?(text: string): string
   answer(id: RequestID, answer: Answer): string
   interrupt(): string
+  /** Changes the model and effort (undefined: the default) from the next model call or turn. */
+  configure(model: string, effort?: string): string
 }
 
 /**
@@ -56,6 +58,8 @@ export interface RunnerHello {
   hello: string
   /** Its `RUNNER_PROTOCOL`; absent from runners built before I5, which speak 1. */
   protocol?: number
+  /** It takes `configure`; absent from runners built before the model picker, which ignore it. */
+  configures?: boolean
 }
 
 /** The hub's answer: on the runner's first connection, the token and (resuming) the history to show; nothing on a reconnect. */
@@ -71,6 +75,7 @@ export type RunnerCommand =
   | { type: 'send'; message: OutgoingMessage }
   | { type: 'respond'; id: RequestID; answer: Answer }
   | { type: 'interrupt' }
+  | { type: 'configure'; model: string; effort?: string }
   | { type: 'stop' }
 
 export interface RunnerOptions {
@@ -86,6 +91,7 @@ export interface RunnerOptions {
 export interface RunnerLink {
   socket: Socket
   lines: Interface
+  configures: boolean
 }
 
 /** agentd's runner socket: hands each runner's connection to whoever expects that agent. */
@@ -122,6 +128,7 @@ export class RunnerHub {
     const hello = (line: string) => {
       lines.off('line', hello)
       let agentID = ''
+      let configures = false
       try {
         const hello = JSON.parse(line) as RunnerHello
         if ((hello.protocol ?? 1) !== RUNNER_PROTOCOL) {
@@ -130,6 +137,7 @@ export class RunnerHub {
           return void socket.destroy()
         }
         agentID = hello.hello
+        configures = hello.configures === true
       } catch {
         // not a runner
       }
@@ -138,7 +146,7 @@ export class RunnerHub {
       this.expected.delete(agentID)
       const { take: _, ...welcome } = expected
       socket.write(jsonLine(welcome satisfies HubWelcome))
-      expected.take({ socket, lines }) // synchronously, so the lines after the hello reach the session
+      expected.take({ socket, lines, configures }) // synchronously, so the lines after the hello reach the session
     }
     lines.on('line', hello)
   }
@@ -154,7 +162,7 @@ export function connectHub(path: string, agentID: string, onLine: (line: string)
     const fail = (error: Error) => (socket.destroy(), reject(error))
     socket.on('error', fail)
     socket.once('close', () => reject(new Error('agentd closed the connection')))
-    socket.once('connect', () => socket.write(jsonLine({ hello: agentID, protocol: RUNNER_PROTOCOL } satisfies RunnerHello)))
+    socket.once('connect', () => socket.write(jsonLine({ hello: agentID, protocol: RUNNER_PROTOCOL, configures: true } satisfies RunnerHello)))
     const lines = createInterface({ input: socket }).on('error', () => undefined) // readline repeats the socket's errors, and throws if nobody listens
     const welcome = (line: string) => {
       lines.off('line', welcome).on('line', onLine)
@@ -250,6 +258,7 @@ export class RunnerSession implements AgentSession {
   private cleaned?: Promise<void>
   private readonly endedSignal = Promise.withResolvers<void>()
   private socket?: Socket
+  private configures = false
   private readonly unsent: string[] = []
 
   constructor(
@@ -265,8 +274,9 @@ export class RunnerSession implements AgentSession {
   }
 
   /** The runner connected: commands flow, and its lines (Codex's start report first) become events. */
-  attach({ socket, lines }: RunnerLink): void {
+  attach({ socket, lines, configures }: RunnerLink): void {
     this.socket = socket
+    this.configures = configures
     lines.on('line', (line) => {
       const message = JSON.parse(line) as AgentEvent | RunnerStarted
       if ('started' in message) return void ((this.ref = { ...this.ref, id: message.started }), this.startedSignal.resolve())
@@ -300,6 +310,12 @@ export class RunnerSession implements AgentSession {
     if (!this.capabilities.has('interrupt')) throw new AgentError('notSupported', 'interrupt')
     this.assertLive()
     this.write({ type: 'interrupt' })
+  }
+
+  async configure(model: string, effort?: string): Promise<void> {
+    this.assertLive()
+    if (!this.configures) throw new AgentError('notSupported', 'configure')
+    this.write({ type: 'configure', model, effort })
   }
 
   async stop(): Promise<void> {

@@ -13,6 +13,7 @@ import {
   type Capability,
   type LaunchConfig,
   type MessageID,
+  type ModelChoice,
   type OutgoingMessage,
   type RequestID,
   type RequestKind,
@@ -40,6 +41,7 @@ export type AppToolCaller = (token: string, tool: string, args: Record<string, u
  * | `plan`            | asks to approve a plan                                          |
  * | `slow`            | streams 50 chunks over about 2 seconds                          |
  * | `remember <word>` | replies OK                                                      |
+ * | `model`           | replies with the model and effort it runs                      |
  * | `recall`          | replies with every remembered word in its history              |
  * | `call <tool> <json>` | calls one of the app's tools through `callTool`, as the MCP shim would |
  * | anything else     | replies `echo: <message>`                                       |
@@ -60,6 +62,13 @@ export class FakeAgentAdapter implements AgentAdapter {
     private readonly callTool?: AppToolCaller,
   ) {
     this.capabilities = new Set(capabilities)
+  }
+
+  async listModels(): Promise<ModelChoice[]> {
+    return [
+      { id: 'fake-1', label: 'Fake 1', isDefault: true, efforts: ['low', 'high'] },
+      { id: 'fake-small', label: 'Fake small', efforts: [] },
+    ]
   }
 
   async launch(config: LaunchConfig): Promise<AgentSession> {
@@ -112,6 +121,7 @@ class FakeSession implements AgentSession {
   private ended = false
   /** What it read mid-turn in the running turn. */
   private steered: string[] = []
+  private picked: { model?: string; effort?: string }
 
   constructor(
     readonly ref: SessionRef,
@@ -120,7 +130,14 @@ class FakeSession implements AgentSession {
     private readonly history: FakeEntry[],
     private readonly save: (history: FakeEntry[]) => void,
     private readonly callTool?: AppToolCaller,
-  ) {}
+  ) {
+    this.picked = { model: config.model, effort: config.effort }
+  }
+
+  async configure(model: string, effort?: string): Promise<void> {
+    if (this.ended) throw new AgentError('sessionEnded')
+    this.picked = { model, effort }
+  }
 
   async send(message: OutgoingMessage): Promise<void> {
     if (this.ended) throw new AgentError('sessionEnded')
@@ -180,12 +197,13 @@ class FakeSession implements AgentSession {
 
   private async run(message: OutgoingMessage, signal: AbortSignal): Promise<void> {
     this.steered = []
-    this.emit({ type: 'userMessage', message })
-    this.history.push({ text: message.text })
+    const { prompt, ...shown } = message
+    this.emit({ type: 'userMessage', message: shown })
+    this.history.push({ text: prompt ?? message.text })
     this.emit({ type: 'turnStarted' })
     let outcome: TurnOutcome
     try {
-      await this.script(message.text, signal)
+      await this.script(prompt ?? message.text, signal)
       for (const text of this.steered.splice(0)) await this.say(`Also read: ${text}`, signal)
       outcome = { type: 'completed' }
     } catch (error) {
@@ -244,6 +262,8 @@ class FakeSession implements AgentSession {
         return this.say('Plan approved.', signal)
       case 'slow':
         return this.say(Array.from({ length: 50 }, (_, i) => i + 1).join(' '), signal, 40)
+      case 'model':
+        return this.say(`${this.picked.model ?? 'default'} ${this.picked.effort ?? 'default'}`, signal)
       case 'remember':
         return this.say('OK', signal)
       case 'call': {

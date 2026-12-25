@@ -1,4 +1,4 @@
-import type { AgentEvent, AgentKind, AgentStatus, Answer, Capability, RequestID, RequestKind, TokenUsage, UserRequest } from './agent/interface'
+import type { AgentEvent, AgentKind, AgentStatus, Answer, Capability, ModelChoice, RequestID, RequestKind, TokenUsage, UserRequest } from './agent/interface'
 import type { CheckID } from './doctor'
 import type { ToolName } from './tools/types'
 
@@ -47,8 +47,15 @@ export interface TaskInfo {
   spent?: Spent
 }
 
+/** A signed-in CLI and the models it offers (T69). */
+export interface CliModels {
+  kind: AgentKind
+  label: string
+  models: ModelChoice[]
+}
+
 export interface AgentInfo {
-  handoff?: { strategy?: 'D' | 'I2' | null; estimate?: number | null; task: string; previous: AgentKind; current: AgentKind; trigger: string; at: number }
+  handoff?: { strategy?: 'D' | 'I2' | null; estimate?: number | null; task: string | null; previous: AgentKind; current: AgentKind; trigger: string; at: number }
   id: string
   name: string
   /** A main chat's title: the first line of your first message in it (T58). */
@@ -67,8 +74,11 @@ export interface AgentInfo {
   sessionBranch?: string
   /** Its own review setting: merges of this agent and the agents under it wait for you. The project has one too, in `ProjectSettings`. */
   review?: boolean
-  /** The model it was started on, when one was picked for it; otherwise its CLI's default (T63). */
+  /** The model and effort picked for it; without one, its CLI's default (T63, T69). */
   model?: string
+  effort?: string
+  /** Another CLI's model you picked: it takes the chat over at your next message. shortcut: in agentd's memory only, so a restart forgets the pick. */
+  next?: { kind: AgentKind; model: string; effort?: string }
   /** Every model call it made so far, added up (T61). */
   spent?: Spent
   /** On a main chat: the tools you allowed for its whole session, sub-agents included, so they don't ask you; "*" is every tool. */
@@ -190,6 +200,10 @@ export type UiCall =
    */
   /** `worktree`: for a chat with its own branch, share it ('same', files as they are now) or get a new one ('new', the default, files as they were at `message`). */
   | { type: 'handoff'; agent: string; task: string; kind: AgentKind }
+  /** Asks every installed CLI for its models. Resolves with `CliModels[]`, leaving out a CLI that's signed out or doesn't answer. */
+  | { type: 'models' }
+  /** Changes a chat's model and effort: at once for its own CLI, at your next message for another's. */
+  | { type: 'setModel'; agent: string; kind: AgentKind; model: string; effort?: string }
   | { type: 'fork'; agent: string; message?: string; text?: string; worktree?: 'same' | 'new' }
   /** Merges a main agent's session branch into what is checked out in its project folder. Resolves with what happened, as a sentence. */
   | { type: 'mergeSession'; agent: string }

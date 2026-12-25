@@ -21,6 +21,8 @@ export interface AgentAdapter {
   /** Models spawn_agent can pick, with a note on when each fits; undefined when the CLI can't list them, so any name goes to the CLI. */
   readonly models?: readonly AgentModel[]
   readonly capabilities: Capabilities
+  /** The models your account can use now, asked from the CLI each time; none when it's signed out. */
+  listModels(): Promise<ModelChoice[]>
   launch(config: LaunchConfig): Promise<AgentSession>
   /** Continues a stopped session with its history. The ref stays the same. */
   resume(session: SessionRef, config: LaunchConfig): Promise<AgentSession>
@@ -35,6 +37,19 @@ export interface AgentAdapter {
 export interface AgentModel {
   id: string
   note: string
+}
+
+/** A model the picker offers. */
+export interface ModelChoice {
+  id: string
+  label: string
+  note?: string
+  /** What the CLI runs when no model is picked. */
+  isDefault?: boolean
+  /** The effort levels it takes, lowest first; none when it has no such setting. */
+  efforts: string[]
+  /** The level it runs at when none is picked, when the CLI says. */
+  defaultEffort?: string
 }
 
 export interface AgentSession {
@@ -53,6 +68,8 @@ export interface AgentSession {
    * keeps running. Does nothing when idle. Rejects with `notSupported` without `interrupt`.
    */
   interrupt(): Promise<void>
+  /** Changes the model and effort (its default without one) from the next model call or turn. Rejects with `notSupported` when its process is from a build before this. */
+  configure(model: string, effort?: string): Promise<void>
   /** Ends the session (`ended` stopped). Safe to call twice. */
   stop(): Promise<void>
 }
@@ -67,6 +84,8 @@ export interface LaunchConfig {
   /** Identifies this agent to ControlServer (passed as `AGENT_TOKEN`). */
   agentToken: string
   model?: string
+  /** Reasoning effort, one of the model's `efforts`; the CLI's default without it. */
+  effort?: string
   /** Added to the CLI's own system instructions: the main agent's role (DESIGN.md §6). */
   instructions?: string
   /** For `resume`: the conversation so far, which the runner shows in the pane before the CLI's own output. */
@@ -139,6 +158,8 @@ export interface OutgoingMessage {
   author: 'user' | 'parent' | 'system'
   /** What the CLI gets instead when this arrives mid-turn and the CLI can read it then (T59): `text` with a note on how to take it. */
   steer?: string
+  /** What the CLI gets instead of `text`, which the chat shows: your message with the chat's history, after switching CLIs. */
+  prompt?: string
   /** On a `userMessage`: it reached the CLI mid-turn, to be read at its next tool call. */
   midTurn?: boolean
 }

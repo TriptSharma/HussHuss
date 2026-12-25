@@ -11,9 +11,11 @@ import {
   type Capabilities,
   type LaunchConfig,
   type MessageID,
+  type ModelChoice,
   type SessionRef,
   AgentError,
 } from '../interface'
+import { askCli } from '../ask-cli'
 import { type RunnerOptions, startRunner } from '../runner-link'
 
 // Claude Code through agent-runner in stream-json mode (spike T04, spikes/FINDINGS.md). The runner
@@ -74,6 +76,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     this.claude = claude
   }
 
+  async listModels(): Promise<ModelChoice[]> {
+    const ask = { type: 'control_request', request_id: 'models', request: { subtype: 'initialize' } }
+    return modelsIn(await askCli([this.claude, ...BASE_ARGS, '--no-session-persistence'], [ask], (m) => (m.type === 'control_response' ? (m.response.response as Initialized) : undefined)))
+  }
+
   launch(config: LaunchConfig): Promise<AgentSession> {
     const id = randomUUID()
     return this.start(id, config, ['--session-id', id])
@@ -98,6 +105,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const args = [...BASE_ARGS, '--settings', ISOLATION, ...sessionArgs]
     const model = config.model ?? this.options.defaultModel
     if (model) args.push('--model', model)
+    if (config.effort) args.push('--effort', config.effort)
     if (config.readOnly) args.push('--tools', READ_ONLY_TOOLS)
     // Claude Code's own sub-agents (Task, named Agent in newer versions) are hidden from the app and cost the same tokens: spawn_agent replaces them (T62).
     else args.push('--disallowedTools', 'Task', 'Agent')
@@ -113,6 +121,27 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       MCP_TOOL_TIMEOUT: String(31 * 60 * 1000), // wait_for_agent may wait up to 30 minutes
     })
   }
+}
+
+/** What `initialize` answers, as far as the models need it. */
+export interface Initialized {
+  account?: { tokenSource?: string }
+  models?: { value: string; resolvedModel?: string; displayName: string; description?: string; supportedEffortLevels?: string[] }[]
+}
+
+/** The models `initialize` lists. Its "default" entry only marks the model it stands for, unless that one isn't listed by name. */
+export function modelsIn({ account, models = [] }: Initialized): ModelChoice[] {
+  if (account?.tokenSource === 'none') return [] // signed out, it lists a few models anyway
+  const standsFor = models.find((m) => m.value === 'default')
+  const byName = models.filter((m) => m !== standsFor)
+  const isDefault = (standsFor?.resolvedModel && byName.find((m) => m.resolvedModel === standsFor.resolvedModel)) || standsFor
+  return (isDefault === standsFor ? models : byName).map((m) => ({
+    id: m.value,
+    label: m.displayName,
+    note: m.description,
+    efforts: m.supportedEffortLevels ?? [],
+    ...(m === isDefault ? { isDefault: true } : {}),
+  }))
 }
 
 /** Claude Code keeps each session at ~/.claude/projects/<folder>/<session id>.jsonl. */

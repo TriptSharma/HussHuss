@@ -133,6 +133,12 @@ describe('CodexProtocol', () => {
     expect(p.read(JSON.stringify({ id: 3, error: { code: -32600, message: 'bad thread' } }))).toEqual([{ type: 'turnFinished', outcome: { type: 'failed', message: 'bad thread' } }])
   })
 
+  it('names a picked model and effort with each later turn', async () => {
+    const { p } = await started()
+    expect(p.configure('gpt-6-sol', 'high')).toBe('')
+    expect(JSON.parse(p.user('hi'))).toMatchObject({ method: 'turn/start', params: { threadId: 'th1', model: 'gpt-6-sol', effort: 'high' } })
+  })
+
   it('fails the start when Codex refuses the thread', async () => {
     const p = new CodexProtocol(cwd, { method: 'thread/resume', params: { threadId: 'gone' } })
     const id = p.start(() => undefined)

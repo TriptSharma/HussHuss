@@ -9,7 +9,7 @@ import { buildStamp, supportDir, uiSocketPath } from '../core/paths'
 import { bundledTool } from '../core/tools/bundled'
 import { RUNNER_PROTOCOL } from '../core/agent/runner-link'
 import { handover } from '../core/agentd-handover'
-import type { AgentInfo, AgentdHello, DoctorCheck, DoctorReport, ToolName, UiCall } from '../core/ui-protocol'
+import type { AgentInfo, AgentdHello, CliModels, DoctorCheck, DoctorReport, ToolName, UiCall } from '../core/ui-protocol'
 import type { OpenTarget } from '../preload/api'
 import { notifier } from './notifier'
 
@@ -193,6 +193,11 @@ export function serveAgents(window: () => BrowserWindow): void {
     const { labels } = await hello()
     return (await kinds()).map((kind) => ({ kind, label: labels?.[kind] ?? kind }))
   })
+  // The picker's models (T69); fake ones only in development, as with the kinds.
+  ipcMain.handle('agents:models', async () => ((await call({ type: 'models' })) as CliModels[]).filter(({ kind }) => kind !== 'fake' || !app.isPackaged))
+  ipcMain.handle('agent:setModel', (_event, agent: unknown, kind: unknown, model: unknown, effort: unknown) =>
+    call({ type: 'setModel', agent: String(agent), kind: kind as AgentKind, model: String(model), effort: effort == null ? undefined : String(effort) }),
+  )
   ipcMain.handle('agents:new', async ({ sender }, kind: unknown, project: unknown) => {
     if (!(await kinds()).includes(kind as AgentKind)) throw new Error('Unknown agent kind')
     // Another chat in a project you already have (T68): its own session branch, and no questions, as you answered them for the first.

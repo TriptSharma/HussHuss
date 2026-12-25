@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
@@ -113,4 +114,25 @@ it('turns away a runner that speaks another runner protocol, and takes one from 
   expect(await hello({ hello: 'new', protocol: 99 })).toBe('') // closed without the token
   hub.expect('old', { token: 't-old' })
   expect(await hello({ hello: 'old' })).toContain('t-old') // no version: protocol 1, today's
+})
+
+it("passes a picked model on, unless the runner is from a build that doesn't know it (T69)", async () => {
+  const hub = await listen()
+  const commands: RunnerCommand[] = []
+  const linked = hub.expect('a1')
+  const runner = new HubLink(path, 'a1', (command) => commands.push(command), () => undefined, 20)
+  await runner.open()
+  const session = new RunnerSession({ kind: 'claude-code', id: 's1' }, new Set(), async () => undefined)
+  session.attach(await linked)
+  await session.configure('opus', 'max')
+  await waitUntil('the command', () => commands.length === 1)
+  expect(commands).toEqual([{ type: 'configure', model: 'opus', effort: 'max' }])
+
+  const older = hub.expect('a2')
+  const socket = connect(path, () => socket.write('{"hello":"a2","protocol":1}\n'))
+  const old = new RunnerSession({ kind: 'claude-code', id: 's2' }, new Set(), async () => undefined)
+  old.attach(await older)
+  await expect(old.configure('opus')).rejects.toMatchObject({ code: 'notSupported' })
+  socket.destroy()
+  await runner.end()
 })

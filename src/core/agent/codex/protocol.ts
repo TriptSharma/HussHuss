@@ -43,6 +43,8 @@ export class CodexProtocol implements CliProtocol {
   private items = new Map<string, Json>()
   /** JSON-RPC id of each open approval request. */
   private requests = new Map<RequestID, number | string>()
+  /** The model and effort picked since the thread opened: each turn names them, and Codex keeps them for later ones. */
+  private picked: { model?: string; effort?: string } = {}
 
   constructor(
     private readonly cwd: string,
@@ -73,7 +75,13 @@ export class CodexProtocol implements CliProtocol {
 
   user(text: string): string {
     this.turnStartCall = this.nextID++
-    return line({ id: this.turnStartCall, method: 'turn/start', params: { threadId: this.threadID, input: [{ type: 'text', text }] } })
+    return line({ id: this.turnStartCall, method: 'turn/start', params: { threadId: this.threadID, input: [{ type: 'text', text }], ...this.picked } })
+  }
+
+  /** Sent with the next turn. Codex keeps its last effort when none is named, so the app names the model's default. */
+  configure(model: string, effort?: string): string {
+    this.picked = { model, effort }
+    return ''
   }
 
   answer(id: RequestID, answer: Answer): string {

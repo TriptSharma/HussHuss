@@ -74,6 +74,10 @@ export class Runner {
     return true
   }
 
+  configure(model: string, effort?: string): void {
+    if (!this.stopping && !this.cliExited) this.toCli(this.protocol.configure(model, effort))
+  }
+
   stop(): void {
     this.stopping = true
   }
@@ -116,6 +120,6 @@ export class Runner {
     this.quiet = true
     this.emit({ type: 'userMessage', message: { text: message.text, author: message.author } })
     this.emit({ type: 'turnStarted' })
-    this.toCli(this.protocol.user(message.text))
+    this.toCli(this.protocol.user(message.prompt ?? message.text))
   }
 }

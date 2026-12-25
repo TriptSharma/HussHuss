@@ -1,8 +1,8 @@
 // The bridge between the window process and the UI. Types only, so both sides can import it.
 import type { AgentKind, Answer, RequestID } from '../core/agent/interface'
-import type { AgentInfo, DiscardInfo, DoctorCheck, DoctorReport, Entry, FixAction, PendingReview, ProjectSettings, SearchHit, Spent, TaskInfo, TeamMessage, ToolName } from '../core/ui-protocol'
+import type { AgentInfo, CliModels, DiscardInfo, DoctorCheck, DoctorReport, Entry, FixAction, PendingReview, ProjectSettings, SearchHit, Spent, TaskInfo, TeamMessage, ToolName } from '../core/ui-protocol'
 
-export type { AgentInfo, DiscardInfo, DoctorCheck, DoctorReport, Entry, FixAction, PendingReview, ProjectSettings, SearchHit, Spent, TaskInfo, TeamMessage, ToolName }
+export type { AgentInfo, CliModels, DiscardInfo, DoctorCheck, DoctorReport, Entry, FixAction, PendingReview, ProjectSettings, SearchHit, Spent, TaskInfo, TeamMessage, ToolName }
 
 /** `backlog` (every entry so far) arrives first on each watch, then one `entry` per event. */
 export type Update = { backlog: Entry[] } | { entry: Entry }
@@ -47,6 +47,10 @@ export interface HussHussAPI {
   menu(items: (MenuChoice | null)[]): Promise<string | undefined>
   /** The agent kinds "New chat" offers. */
   kinds(): Promise<{ kind: AgentKind; label: string }[]>
+  /** The models each signed-in CLI offers now (T69). */
+  models(): Promise<CliModels[]>
+  /** Changes a chat's model and effort: at once for its own CLI, at your next message for another's. */
+  setModel(agent: string, kind: AgentKind, model: string, effort?: string): Promise<void>
   /** Asks for a folder and starts an agent there; undefined when cancelled. With `project`, a folder a chat already has, starts another chat there without asking. */
   newChat(kind: AgentKind, project?: string): Promise<AgentInfo | undefined>
   /** The agent's updates: its backlog first, then each event; returns the unsubscribe. */
