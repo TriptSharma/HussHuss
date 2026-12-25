@@ -38,7 +38,7 @@ describe('cleanEnvironment and the bundled terminfo', () => {
   const report = (tmux: Partial<ToolStatus>): ToolReport => {
     const status = (tool: ToolStatus['tool']): ToolStatus => ({ tool, path: null, source: null, searched: [] })
     return {
-      tools: { tmux: { ...status('tmux'), ...tmux }, claude: status('claude'), codex: status('codex'), git: status('git') },
+      tools: { tmux: { ...status('tmux'), ...tmux }, claude: status('claude'), codex: status('codex'), agy: status('agy'), git: status('git') },
       shellPath: null,
       agentPath: '/usr/bin:/bin',
       scannedAt: 0,

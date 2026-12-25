@@ -256,6 +256,8 @@ export type UiCall =
    * `{terminal}`, an id `openTerminal` shows like an agent's. Fails when there's no tmux: the window then offers to copy the command.
    */
   | { type: 'runFix'; check: CheckID; action: string }
+  /** Stores the Gemini API key agy's agents use (G4). Resolves with the new `DoctorReport`; the key is never sent back. */
+  | { type: 'setGeminiKey'; key: string }
   /** Closes every setup terminal. */
   | { type: 'closeSetup' }
   /** Exits agentd. Its agents keep running in tmux, and the next agentd reattaches them. */

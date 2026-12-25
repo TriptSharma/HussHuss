@@ -2,11 +2,11 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { type DiscoveryHost, type Platform, platformFor } from './platform'
 import { TOOL_NAMES, type ToolName, type ToolReport, type ToolSource, type ToolStatus } from './types'
 
-// Finds tmux, claude, codex and git (I1). agentd starts detached with a bare environment, so it can't
+// Finds tmux, claude, codex, agy and git (I1). agentd starts detached with a bare environment, so it can't
 // trust its own PATH. For each tool, in order: the path you set in HussHuss; for tmux, the one bundled
 // with the app; your login shell's PATH; the folders tools are usually installed in; the system's.
 
-export const TOOL_LABEL: Record<ToolName, string> = { tmux: 'tmux', claude: 'Claude Code (claude)', codex: 'Codex (codex)', git: 'git' }
+export const TOOL_LABEL: Record<ToolName, string> = { tmux: 'tmux', claude: 'Claude Code (claude)', codex: 'Codex (codex)', agy: 'Antigravity (agy)', git: 'git' }
 
 const START = '__HUSSHUSS_PATH_START__'
 const END = '__HUSSHUSS_PATH_END__'
@@ -80,14 +80,14 @@ function notFound(tool: ToolName, input: ResolveInput, searched: string[]): stri
 }
 
 /**
- * The PATH for agents and tmux panes: the found tools' folders first, Claude Code's and Codex's before the rest (codex
+ * The PATH for agents and tmux panes: the found tools' folders first, Claude Code's, Codex's and agy's before the rest (codex
  * under nvm runs with the node it was installed with), then your login shell's PATH, then the system's. A tool in a system folder isn't put
  * first: that would put /usr/bin ahead of Homebrew for everything else.
  */
 export function agentPath(tools: ToolStatus[], shellDirs: string[], platform: Platform = platformFor()): string {
   const system = platform.systemDirs()
   // The agent CLIs first: their folder may hold the node they need, and tmux's (often Homebrew's) may hold another.
-  const first = (t: ToolStatus) => (t.tool === 'claude' || t.tool === 'codex' ? 0 : 1)
+  const first = (t: ToolStatus) => (t.tool === 'claude' || t.tool === 'codex' || t.tool === 'agy' ? 0 : 1)
   const toolDirs = [...tools].sort((a, b) => first(a) - first(b)).flatMap((t) => (t.path ? [dirname(t.path)] : [])).filter((d) => !system.includes(d))
   return unique([...toolDirs, ...shellDirs, ...system]).join(platform.pathDelimiter)
 }

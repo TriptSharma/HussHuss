@@ -64,6 +64,7 @@ const api: HussHussAPI = {
   decideReview: (merge, report, approve, feedback, rejected) => invoke('review:decide', merge, report, approve, feedback, rejected),
   doctor: (rescan) => invoke('setup:doctor', rescan === true),
   runFix: (check, action) => invoke('setup:runFix', check, action),
+  setGeminiKey: (key) => invoke('setup:setGeminiKey', key),
   closeSetup: () => invoke('setup:close'),
   choosePath: (tool) => invoke('setup:choosePath', tool),
   moveToApplications: () => invoke('setup:moveToApplications'),

@@ -18,6 +18,8 @@ export function Setup({ initial, onReport, done }: { initial?: DoctorReport; onR
   const [checking, setChecking] = useState(false)
   const [error, setError] = useState<string>()
   const [notice, setNotice] = useState<string>()
+  const [keying, setKeying] = useState(false)
+  const [key, setKey] = useState('')
   const [terminal, setTerminal] = useState<{ id: string; command: string }>()
 
   const use = (next: DoctorReport | undefined) => {
@@ -45,7 +47,8 @@ export function Setup({ initial, onReport, done }: { initial?: DoctorReport; onR
   const act = (line: DoctorCheck, action: FixAction) => {
     setError(undefined)
     setNotice(undefined)
-    if (action.kind === 'choosePath') window.husshuss.choosePath(action.tool).then(use, (e: unknown) => setError(message(e)))
+    if (action.kind === 'geminiKey') setKeying(true)
+    else if (action.kind === 'choosePath') window.husshuss.choosePath(action.tool).then(use, (e: unknown) => setError(message(e)))
     else if (action.kind === 'moveToApplications')
       window.husshuss.moveToApplications().then((moved) => !moved && setNotice('Not moved. You can also drag HussHuss to Applications in Finder and open it from there.'), (e: unknown) => setError(message(e)))
     else
@@ -55,12 +58,24 @@ export function Setup({ initial, onReport, done }: { initial?: DoctorReport; onR
       )
   }
 
+  const saveKey = () => {
+    setError(undefined)
+    window.husshuss.setGeminiKey(key).then(
+      (next) => {
+        use(next)
+        setKey('')
+        setKeying(false)
+      },
+      (e: unknown) => setError(message(e)),
+    )
+  }
+
   return (
     <main className="chat setup-screen">
       <header className="titlebar">Set up HussHuss</header>
       <div className="transcript">
         <div className="column setup-list">
-          <p>HussHuss runs Claude Code and Codex for you, each in its own tmux window. It needs tmux, git, and at least one of the two CLIs, signed in.</p>
+          <p>HussHuss runs Claude Code, Codex and Antigravity for you, each in its own tmux window. It needs tmux, git, and at least one of the three CLIs, signed in.</p>
           {!report && !error && <p className="muted">Checking…</p>}
           {report && (
             <ul className="checks">
@@ -87,10 +102,30 @@ export function Setup({ initial, onReport, done }: { initial?: DoctorReport; onR
                             </button>
                           </p>
                         ))}
+                      {keying && line.id === 'agy-signin' && (
+                        <form
+                          className="command key-form"
+                          onSubmit={(e) => {
+                            e.preventDefault()
+                            saveKey()
+                          }}
+                        >
+                          <input type="password" autoComplete="off" spellCheck={false} aria-label="Gemini API key" placeholder="Paste your Gemini API key" value={key} onChange={(e) => setKey(e.target.value)} />
+                          <button type="submit" disabled={!key.trim()}>
+                            Save key
+                          </button>
+                          <button type="button" onClick={() => (setKey(''), setKeying(false))}>
+                            Cancel
+                          </button>
+                          <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">
+                            Get a key
+                          </a>
+                        </form>
+                      )}
                       <p className="check-actions">
                         {lineActions(line).map((action) => (
                           <button key={action.id} type="button" title={'command' in action ? `Runs ${action.command} in a terminal here` : undefined} onClick={() => act(line, action)}>
-                            {line.status === 'ok' && action.kind === 'signIn' ? 'Sign in again' : action.label}
+                            {line.status === 'ok' && action.kind === 'signIn' ? 'Sign in again' : line.status === 'ok' && action.kind === 'geminiKey' ? 'Replace key…' : action.label}
                           </button>
                         ))}
                       </p>

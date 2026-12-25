@@ -272,6 +272,7 @@ export function serveAgents(window: () => BrowserWindow): void {
   const doctor = async (rescan: boolean) => withAppLocation((await call({ type: 'doctor', rescan })) as DoctorReport)
   ipcMain.handle('setup:doctor', (_event, rescan: unknown) => doctor(rescan === true))
   ipcMain.handle('setup:runFix', async (_event, check: unknown, action: unknown) => ((await call({ type: 'runFix', check: String(check) as DoctorCheck['id'], action: String(action) })) as { terminal: string }).terminal)
+  ipcMain.handle('setup:setGeminiKey', async (_event, key: unknown) => withAppLocation((await call({ type: 'setGeminiKey', key: String(key) })) as DoctorReport))
   ipcMain.handle('setup:close', () => call({ type: 'closeSetup' }))
   ipcMain.handle('setup:choosePath', async ({ sender }, tool: unknown) => {
     const name = String(tool) as ToolName

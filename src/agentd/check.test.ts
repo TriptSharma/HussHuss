@@ -13,7 +13,7 @@ import { Store } from './store'
 
 function toolReport(found: Partial<Record<ToolName, string>>): ToolReport {
   const status = (tool: ToolName): ToolStatus => ({ tool, path: found[tool] ?? null, source: found[tool] ? 'shell' : null, version: found[tool] ? '1.0' : undefined, error: found[tool] ? undefined : `${tool} isn't installed`, searched: [] })
-  return { tools: { tmux: status('tmux'), git: status('git'), claude: status('claude'), codex: status('codex') }, shellPath: ['/usr/bin'], agentPath: '/usr/bin:/bin', scannedAt: 0 }
+  return { tools: { tmux: status('tmux'), git: status('git'), claude: status('claude'), codex: status('codex'), agy: status('agy') }, shellPath: ['/usr/bin'], agentPath: '/usr/bin:/bin', scannedAt: 0 }
 }
 
 /** A stand-in agentd on a Unix socket: answers each request with `answer(type)`, as the UI protocol does. */
@@ -105,7 +105,7 @@ describe('the user check (I7)', () => {
     expect(lines).toContain('        Install: xcode-select --install')
     expect(lines).toContain('        Install with Homebrew: brew install --cask codex')
     expect(lines).toContain('        Or set its path: HussHuss › Setup… › Choose path…')
-    expect(summary(report)).toBe('Not ready: git, Claude Code, Codex.')
+    expect(summary(report)).toBe('Not ready: git, Claude Code, Codex, Antigravity.')
 
     const ready = diagnose(toolReport({ tmux: '/t/tmux', git: '/usr/bin/git', codex: '/c/codex' }), { codex: { state: 'signedIn' } })
     // Claude Code isn't needed once Codex works: an optional line that's missing is skipped, not failed.
