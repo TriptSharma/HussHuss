@@ -89,6 +89,8 @@ export interface HussHussAPI {
   doctor(rescan?: boolean): Promise<DoctorReport>
   /** Runs a fix's command in a terminal of its own; resolves with its id for `openTerminal`. Fails without tmux. */
   runFix(check: DoctorCheck['id'], action: string): Promise<string>
+  /** Stores the Gemini API key for Antigravity's agents; resolves with the new checks. The key isn't read back. */
+  setGeminiKey(key: string): Promise<DoctorReport>
   /** Closes the setup terminals. */
   closeSetup(): Promise<void>
   /** Asks for the tool's executable and uses it (`setToolOverride`); resolves with the new checks, or undefined when cancelled. */

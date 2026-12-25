@@ -417,3 +417,4 @@ details.turn-stats[open] { opacity: 0.9; }
 .setup-terminal-bar button { margin-left: auto; }
 .setup-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 10px; padding-bottom: 16px; border-top: 1px solid var(--border); max-width: none; }
 .setup-footer .muted { margin-right: auto; }
+.key-form input { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--subtle); color: inherit; font: inherit; }

@@ -32,6 +32,9 @@ const mcp = { script: join(__dirname, 'mcp.js'), socket: control }
 // Codex agents' own CODEX_HOME (T46); Codex refuses one that doesn't exist, `codex login` included.
 const codexHome = join(dirname(socket), 'codex')
 mkdirSync(codexHome, { recursive: true, mode: 0o700 })
+// The app's own agy folder (G4): the Gemini API key its agents use, apart from the user's own agy login.
+const agyHome = join(dirname(socket), 'agy')
+mkdirSync(agyHome, { recursive: true, mode: 0o700 })
 const hub = new RunnerHub(join(dirname(socket), 'runner.sock'))
 // Once an update has replaced the app under this agentd, its runners would start from the new build: refuse
 // until the new app replaces this agentd (I5). Not under `npm run dev`, where the executable is node_modules' Electron.
@@ -70,7 +73,7 @@ tools
       hub,
       worktrees: new WorktreeManager(join(dirname(socket), 'worktrees')),
       tools,
-      doctor: new AgentdDoctor(tools, host, undefined, codexHome),
+      doctor: new AgentdDoctor(tools, host, undefined, codexHome, agyHome),
     })
     return agentd.listen(socket)
   }) // refuses when another agentd answers, so the runner socket is free after it

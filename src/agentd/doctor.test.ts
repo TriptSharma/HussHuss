@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { chmod, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { describe, expect, it } from 'vitest'
@@ -21,7 +23,7 @@ const AGENT_PATH = '/opt/homebrew/bin:/usr/bin:/bin'
 
 function toolReport(found: Partial<Record<ToolName, string>>, errors: Partial<Record<ToolName, string>> = {}): ToolReport {
   const status = (tool: ToolName): ToolStatus => ({ tool, path: found[tool] ?? null, source: found[tool] ? 'shell' : null, version: found[tool] ? '1.0' : undefined, error: errors[tool] ?? (found[tool] ? undefined : `${tool} isn't installed`), searched: [] })
-  return { tools: { tmux: status('tmux'), git: status('git'), claude: status('claude'), codex: status('codex') }, shellPath: AGENT_PATH.split(':'), agentPath: AGENT_PATH, scannedAt: 0 }
+  return { tools: { tmux: status('tmux'), git: status('git'), claude: status('claude'), codex: status('codex'), agy: status('agy') }, shellPath: AGENT_PATH.split(':'), agentPath: AGENT_PATH, scannedAt: 0 }
 }
 
 function fakeTools(report: ToolReport): ToolsHost & { rescans: number } {
@@ -63,12 +65,13 @@ describe('doctor', () => {
     const report = await new AgentdDoctor(fakeTools(toolReport(BASE)), host).run()
     expect(report).toMatchObject({ ready: false, usable: [] })
     const checks = byID(report)
-    expect(Object.keys(checks)).toEqual(['tmux', 'git', 'claude', 'codex'])
+    expect(Object.keys(checks)).toEqual(['tmux', 'git', 'claude', 'codex', 'agy'])
     expect(checks.tmux).toMatchObject({ status: 'ok', required: true })
     expect(checks.claude).toMatchObject({ status: 'missing', required: true })
     expect(checks.claude!.message).toContain('at least one')
     expect(checks.claude!.actions.map((a) => ('command' in a ? a.command : a.kind))).toEqual(['curl -fsSL https://claude.ai/install.sh | bash', 'npm install -g @anthropic-ai/claude-code', 'choosePath'])
     expect(checks.codex!.actions.map((a) => ('command' in a ? a.command : a.kind))).toEqual(['curl -fsSL https://chatgpt.com/codex/install.sh | sh', 'npm install -g @openai/codex', 'choosePath'])
+    expect(checks.agy!.actions.map((a) => ('command' in a ? a.command : a.kind))).toEqual(['curl -fsSL https://antigravity.google/cli/install.sh | bash', 'choosePath'])
     expect(calls).toEqual([]) // nothing to ask about sign-in
   })
 
@@ -100,7 +103,7 @@ describe('doctor', () => {
     const { host, calls } = fakeHost({ '/c/claude': SIGNED_IN_CLAUDE, '/c/codex': SIGNED_IN_CODEX })
     const report = await new AgentdDoctor(fakeTools(toolReport({ ...BASE, claude: '/c/claude', codex: '/c/codex' })), host).run()
     expect(report).toMatchObject({ ready: true, usable: ['claude', 'codex'] })
-    expect(report.checks.map((c) => `${c.id}:${c.status}`)).toEqual(['tmux:ok', 'git:ok', 'claude:ok', 'claude-signin:ok', 'codex:ok', 'codex-signin:ok'])
+    expect(report.checks.map((c) => `${c.id}:${c.status}`)).toEqual(['tmux:ok', 'git:ok', 'claude:ok', 'claude-signin:ok', 'codex:ok', 'codex-signin:ok', 'agy:missing'])
     expect(byID(report)['codex-signin']!.message).toBe('Signed in (Logged in using ChatGPT).')
     // Run with the agents' PATH and a time limit, and none of agentd's other environment.
     expect(calls.map((c) => [c.command, c.args])).toEqual([
@@ -111,6 +114,34 @@ describe('doctor', () => {
       expect(call.timeoutMs).toBe(10_000)
       expect(call.env).toMatchObject({ PATH: AGENT_PATH, HOME: '/Users/me' })
       expect(call.env.SECRET_TOKEN).toBeUndefined()
+    }
+  })
+
+  it('agy: installed is not enough, it needs a stored Gemini key (never `agy login`); the cask is offered with Homebrew', async () => {
+    const agyHome = mkdtempSync(join(tmpdir(), 'agy-doctor-'))
+    try {
+      const { host, calls } = fakeHost({}, ['/opt/homebrew/bin/brew'])
+      const doctor = new AgentdDoctor(fakeTools(toolReport({ ...BASE, agy: '/opt/homebrew/bin/agy' })), host, undefined, undefined, agyHome)
+      let report = await doctor.run()
+      expect(report).toMatchObject({ ready: false, usable: [] })
+      expect(byID(report).agy).toMatchObject({ status: 'ok', required: true })
+      const signin = byID(report)['agy-signin']!
+      expect(signin).toMatchObject({ status: 'missing', required: true, actions: [{ kind: 'geminiKey', url: 'https://aistudio.google.com/apikey' }] })
+      expect(calls).toEqual([]) // agy is never asked for its own login status
+      await expect(doctor.command('agy-signin', 'gemini-key')).rejects.toThrow()
+
+      report = await doctor.setGeminiKey('fake-key')
+      expect(report).toMatchObject({ ready: true, usable: ['agy'] })
+      expect(byID(report)['agy-signin']).toMatchObject({ status: 'ok', message: 'A Gemini API key is stored.' })
+      expect(JSON.stringify(report)).not.toContain('fake-key')
+      // With agy usable, the other CLIs are optional.
+      expect(byID(report).claude).toMatchObject({ required: false })
+
+      const { host: noAgy } = fakeHost({}, ['/opt/homebrew/bin/brew'])
+      const missing = byID(await new AgentdDoctor(fakeTools(toolReport(BASE)), noAgy).run())
+      expect(missing.agy!.actions.map((a) => ('command' in a ? a.command : a.kind))).toEqual(['curl -fsSL https://antigravity.google/cli/install.sh | bash', 'brew install --cask antigravity-cli', 'choosePath'])
+    } finally {
+      rmSync(agyHome, { recursive: true, force: true })
     }
   })
 

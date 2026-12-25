@@ -1,9 +1,9 @@
 // What tool discovery reports (I1). Shared by agentd and the UI protocol, so it holds types only.
 
 /** The external programs HussHuss runs. */
-export type ToolName = 'tmux' | 'claude' | 'codex' | 'git'
+export type ToolName = 'tmux' | 'claude' | 'codex' | 'agy' | 'git'
 
-export const TOOL_NAMES: readonly ToolName[] = ['tmux', 'claude', 'codex', 'git']
+export const TOOL_NAMES: readonly ToolName[] = ['tmux', 'claude', 'codex', 'agy', 'git']
 
 /**
  * Where a tool was found: the path you set in HussHuss, the tmux bundled with the app, your login

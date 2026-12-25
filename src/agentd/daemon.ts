@@ -1459,6 +1459,8 @@ export class Agentd {
         return this.toolsHost().setOverride(request.tool, request.path === null || request.path === undefined || request.path === '' ? null : String(request.path))
       case 'doctor':
         return this.doctorHost().run(request.rescan === true)
+      case 'setGeminiKey':
+        return this.doctorHost().setGeminiKey(String(request.key))
       case 'runFix':
         return this.runFix(String(request.check), String(request.action))
       case 'closeSetup':

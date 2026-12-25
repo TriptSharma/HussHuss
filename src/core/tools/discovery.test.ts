@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { SHELL_PATH_SCRIPT, ToolDiscovery, agentPath, parseShellPath, parseVersion, readLoginShellPath, resolveTool } from './discovery'
+import { SHELL_PATH_SCRIPT, TOOL_LABEL, ToolDiscovery, agentPath, parseShellPath, parseVersion, readLoginShellPath, resolveTool } from './discovery'
 import { runWithTimeout } from './host'
 import { type DiscoveryHost, type RunResult, newestFirst, platformFor } from './platform'
 import type { ToolName } from './types'
@@ -167,6 +167,23 @@ describe('agentPath', () => {
       { tool: 'claude' as const, path: null, source: null, searched: [] },
     ]
     expect(agentPath(tools, ['/opt/homebrew/bin', '/usr/bin'], mac)).toBe(`${nvm}:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin`)
+  })
+})
+
+describe('agy', () => {
+  it('is labelled, and found in ~/.local/bin (the install script) or Homebrew (the cask wrapper)', () => {
+    expect(TOOL_LABEL.agy).toBe('Antigravity (agy)')
+    expect(resolve('agy', [`${HOME}/.local/bin/agy`])).toMatchObject({ path: `${HOME}/.local/bin/agy`, source: 'known' })
+    expect(resolve('agy', ['/opt/homebrew/bin/agy'])).toMatchObject({ path: '/opt/homebrew/bin/agy', source: 'known' })
+    expect(resolve('agy', []).error).toMatch(/^Antigravity \(agy\) isn't installed/)
+  })
+
+  it("puts agy's folder with the agent CLIs, ahead of git's and tmux's", () => {
+    const tools = [
+      { tool: 'tmux' as const, path: '/opt/homebrew/bin/tmux', source: 'known' as const, searched: [] },
+      { tool: 'agy' as const, path: `${HOME}/.local/bin/agy`, source: 'known' as const, searched: [] },
+    ]
+    expect(agentPath(tools, ['/usr/bin'], mac).split(':').slice(0, 2)).toEqual([`${HOME}/.local/bin`, '/opt/homebrew/bin'])
   })
 })
 

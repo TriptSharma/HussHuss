@@ -21,6 +21,15 @@ describe('shouldShowSetup', () => {
   })
 })
 
+describe('agy lines', () => {
+  it('keeps the key entry on a line that passes, so the key can be replaced', () => {
+    const key: DoctorCheck['actions'] = [{ kind: 'geminiKey', id: 'gemini-key', label: 'Enter Gemini API key…', url: 'https://aistudio.google.com/apikey' }]
+    expect(lineActions(check('agy-signin', 'missing', true, key))).toEqual(key)
+    expect(lineActions(check('agy-signin', 'ok', true, key))).toEqual(key)
+    expect(summary(report(true, ['claude', 'codex', 'agy']))).toBe('Ready. You can start chats with Claude Code, Codex, Antigravity.')
+  })
+})
+
 describe('lines', () => {
   it('reads each status', () => {
     expect(lineState(check('git', 'ok'))).toBe('pass')
@@ -45,8 +54,8 @@ describe('summary', () => {
     expect(summary(report(true, ['claude', 'codex']))).toBe('Ready. You can start chats with Claude Code and Codex.')
   })
   it('says what is missing', () => {
-    expect(summary(report(false, []))).toBe('Install and sign in to Claude Code or Codex (one is enough).')
+    expect(summary(report(false, []))).toBe('Install and sign in to Claude Code, Codex or Antigravity (one is enough).')
     expect(summary(report(false, ['claude'], [check('git', 'missing')]))).toBe('HussHuss needs git.')
-    expect(summary(report(false, [], [check('tmux', 'missing'), check('git', 'missing')]))).toBe('HussHuss needs tmux and git, and install and sign in to Claude Code or Codex (one is enough).')
+    expect(summary(report(false, [], [check('tmux', 'missing'), check('git', 'missing')]))).toBe('HussHuss needs tmux and git, and install and sign in to Claude Code, Codex or Antigravity (one is enough).')
   })
 })

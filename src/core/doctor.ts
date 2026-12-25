@@ -4,18 +4,25 @@ import type { ToolName, ToolReport } from './tools/types'
 // checklist, with the fixes for each line. The window's setup screen only renders it, and so can setup.sh's user check
 // (I7). Commands are chosen here, per platform (PLATFORMS.md §6); macOS is the only one filled in.
 
-export type CheckID = 'tmux' | 'git' | 'claude' | 'claude-signin' | 'codex' | 'codex-signin' | 'app-location'
+export type CheckID = 'tmux' | 'git' | 'claude' | 'claude-signin' | 'codex' | 'codex-signin' | 'agy' | 'agy-signin' | 'app-location'
 
 export type CheckStatus = 'ok' | 'missing' | 'warning'
 
 /** The agent CLIs: at least one must be installed and signed in. */
-export type AgentCli = 'claude' | 'codex'
+export type AgentCli = 'claude' | 'codex' | 'agy'
+
+/** The CLIs whose sign-in is asked of the CLI itself. agy's is whether a Gemini API key is stored (G4). */
+export type LoginCli = Exclude<AgentCli, 'agy'>
+
+export const AGENT_CLIS: readonly AgentCli[] = ['claude', 'codex', 'agy']
 
 export type FixAction =
   /** A command to run in a terminal the user watches (`terminal`), or to copy. `id` names it for `runFix`. */
   | { kind: 'install' | 'signIn'; id: string; label: string; command: string }
   /** Pick the tool's executable with a file picker; sets HussHuss's path for it (`setToolOverride`). */
   | { kind: 'choosePath'; id: string; label: string; tool: ToolName }
+  /** The setup screen asks for the Gemini API key (a password field, sent to agentd, never read back); `url` is where to get one. */
+  | { kind: 'geminiKey'; id: string; label: string; url: string }
   /** The window moves the app into Applications (`app.moveToApplicationsFolder()`). */
   | { kind: 'moveToApplications'; id: string; label: string }
 
@@ -50,7 +57,7 @@ export interface SignIn {
 }
 
 /** The arguments that print a CLI's sign-in status. */
-export const SIGN_IN_STATUS_ARGS: Record<AgentCli, string[]> = { claude: ['auth', 'status', '--json'], codex: ['login', 'status'] }
+export const SIGN_IN_STATUS_ARGS: Record<LoginCli, string[]> = { claude: ['auth', 'status', '--json'], codex: ['login', 'status'] }
 
 /** Reads `claude auth status --json`: JSON with `loggedIn` (exit 1 when signed out). */
 export function parseClaudeSignIn(result: { stdout: string; code: number | null; timedOut: boolean }): SignIn {
@@ -73,7 +80,7 @@ export function parseCodexSignIn(result: { stdout: string; stderr?: string; code
   return { state: 'unknown', detail: "Codex's sign-in status couldn't be read" }
 }
 
-export const CLI_LABEL: Record<AgentCli, string> = { claude: 'Claude Code', codex: 'Codex' }
+export const CLI_LABEL: Record<AgentCli, string> = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity' }
 
 /** What the platform offers for installing: whether npm and Homebrew were found on the agents' PATH. */
 export interface InstallContext {
@@ -82,6 +89,8 @@ export interface InstallContext {
   /** HussHuss's own Codex folder (T46): its agents' login, apart from the user's `~/.codex`. */
   codexHome?: string
 }
+
+export const GEMINI_KEY_URL = 'https://aistudio.google.com/apikey'
 
 /** The official install commands (checked 2026-12 against code.claude.com/docs/en/setup and github.com/openai/codex). */
 function installActions(tool: ToolName, context: InstallContext): FixAction[] {
@@ -97,6 +106,11 @@ function installActions(tool: ToolName, context: InstallContext): FixAction[] {
     if (context.npm) add('install-npm', 'Install with npm', 'npm install -g @openai/codex')
     if (context.brew) add('install-brew', 'Install with Homebrew', 'brew install --cask codex')
   }
+  // agy: the Homebrew cask's wrapper is /opt/homebrew/bin/agy; the script installs to ~/.local/bin/agy.
+  if (tool === 'agy') {
+    add('install', 'Install', 'curl -fsSL https://antigravity.google/cli/install.sh | bash')
+    if (context.brew) add('install-brew', 'Install with Homebrew', 'brew install --cask antigravity-cli')
+  }
   // Opens Apple's installer for the Command Line Tools, which bring git.
   if (tool === 'git') add('install', 'Install', 'xcode-select --install')
   // tmux comes inside the app (I3); a missing one means a development build or a broken bundle.
@@ -110,16 +124,18 @@ const shellWord = (arg: string) => (/^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg
 const choosePath = (tool: ToolName): FixAction => ({ kind: 'choosePath', id: 'choose-path', label: 'Choose path…', tool })
 
 /** The sign-in command, run with the CLI found: Claude Code's `auth login` and Codex's `login` open the browser. */
-function signInAction(cli: AgentCli, path: string, codexHome?: string): FixAction {
+function signInAction(cli: LoginCli, path: string, codexHome?: string): FixAction {
   const args = cli === 'claude' ? ['auth', 'login'] : ['login']
   const env = cli === 'codex' && codexHome ? `CODEX_HOME=${shellWord(codexHome)} ` : ''
   return { kind: 'signIn', id: 'sign-in', label: 'Sign in', command: env + [path, ...args].map(shellWord).join(' ') }
 }
 
+const keyAction = (): FixAction => ({ kind: 'geminiKey', id: 'gemini-key', label: 'Enter Gemini API key…', url: GEMINI_KEY_URL })
+
 /** The checklist from a tool scan and the sign-in checks of the CLIs that are installed. */
 export function diagnose(report: ToolReport, signIns: Partial<Record<AgentCli, SignIn>>, context: InstallContext = {}, now = Date.now()): DoctorReport {
   const { tools } = report
-  const usable = (['claude', 'codex'] as const).filter((cli) => tools[cli].path && signIns[cli]?.state !== 'signedOut')
+  const usable = AGENT_CLIS.filter((cli) => tools[cli].path && signIns[cli]?.state !== 'signedOut')
   const checks: DoctorCheck[] = []
   const found = (tool: ToolName) => {
     const status = tools[tool]
@@ -134,18 +150,25 @@ export function diagnose(report: ToolReport, signIns: Partial<Record<AgentCli, S
 
   checks.push(toolCheck('tmux', 'tmux', true))
   checks.push(toolCheck('git', 'git', true))
-  for (const cli of ['claude', 'codex'] as const) {
+  for (const cli of AGENT_CLIS) {
     const label = CLI_LABEL[cli]
-    const other = cli === 'claude' ? 'codex' : 'claude'
-    // Only one CLI is needed: the other is optional once one works.
-    const required = !usable.includes(other)
+    const others = AGENT_CLIS.filter((c) => c !== cli)
+    // Only one CLI is needed: the others are optional once one works.
+    const required = !others.some((c) => usable.includes(c))
     const check = toolCheck(cli, label, required)
-    if (check.status === 'missing') check.message = `${label} isn't installed, or HussHuss can't find it.${required ? ' Install Claude Code or Codex: HussHuss needs at least one.' : ' Optional: you can use ' + CLI_LABEL[other] + '.'}`
+    if (check.status === 'missing') check.message = `${label} isn't installed, or HussHuss can't find it.${required ? ' Install Claude Code or Codex (or Antigravity): HussHuss needs at least one.' : ' Optional: you can use ' + others.filter((c) => usable.includes(c)).map((c) => CLI_LABEL[c]).join(' or ') + '.'}`
     checks.push(check)
     const path = tools[cli].path
     if (!path) continue
     const signIn = signIns[cli] ?? { state: 'unknown' }
-    const signInCheck: DoctorCheck = { id: `${cli}-signin`, title: `${label} sign-in`, status: 'ok', message: '', required, actions: [signInAction(cli, path, context.codexHome)] }
+    const signInCheck: DoctorCheck = { id: `${cli}-signin`, title: `${label} sign-in`, status: 'ok', message: '', required, actions: [cli === 'agy' ? keyAction() : signInAction(cli, path, context.codexHome)] }
+    if (cli === 'agy') {
+      // Never `agy login`: a personal Google login may not drive an orchestrator, so agents use a Gemini API key.
+      if (signIn.state === 'signedIn') signInCheck.message = 'A Gemini API key is stored.'
+      else Object.assign(signInCheck, { status: 'missing', message: 'No Gemini API key yet. Antigravity agents sign in with one, not with your Google login.' })
+      checks.push(signInCheck)
+      continue
+    }
     if (signIn.state === 'signedIn') signInCheck.message = `Signed in${signIn.detail ? ` (${signIn.detail})` : ''}.`
     else if (signIn.state === 'signedOut') Object.assign(signInCheck, { status: 'missing', message: `Not signed in. Sign in opens ${label}'s sign-in in your browser.` })
     else Object.assign(signInCheck, { status: 'warning', message: `${signIn.detail ?? "Couldn't tell whether you're signed in"}. Chats may ask you to sign in.` })
