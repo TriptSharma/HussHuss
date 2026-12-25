@@ -69,7 +69,7 @@ The first scaffold (T08–T10) was Swift. We switched before any UI existed, whe
 | Component | Process | Job |
 |---|---|---|
 | `TmuxController` | agentd | Runs the dedicated tmux server, creates and kills windows, reads control-mode (`-C`) notifications, and finds running agents after a restart. Built in T09 as `Tmux`, `TmuxServer` and `TmuxControlClient` (see §3.4). |
-| `AgentAdapter` (Claude Code, Codex) | agentd | Implements the common interface (§4) by building the runner command line and translating each CLI's events. The only place that knows about a specific CLI. |
+| `AgentAdapter` (Claude Code, Codex, agy) | agentd | Implements the common interface (§4) by building the runner command line and translating each CLI's events. The only place that knows about a specific CLI. |
 | `agent-runner` | tmux window | Connects the CLI's stdio to agentd and shows the readable transcript in the pane. |
 | MCP shim | started by the CLI | A small stdio MCP server that forwards tool calls to `ControlServer`, carrying the agent's token. |
 | `ControlServer` | agentd | Handles MCP tool calls, checks the token and the caller's allowed scope, and calls the Orchestrator. |
@@ -182,34 +182,35 @@ Changes from the v1 sketch, settled while building T10:
 
 **Contract tests** (`src/core/agent/contract.test.ts`): 11 checks covering streaming order, a tool call that writes a file, permission allow and deny (including a wrong-kind answer and a double answer), a question, a plan revised then approved, interrupt (mid-stream and with an open request), messages sent mid-turn, stop, resume and fork. A capability that's off is checked to reject with `notSupported`. Each adapter supplies a `ContractSubject`: the prompts that make its agent do each behaviour. The fake adapter (`FakeAgentAdapter`, also for UI work) runs the suite as three subjects: like Claude Code, like Codex, and with no fork or interrupt.
 
-### 4.1 Adapter mapping (tested in spikes T04–T06)
+### 4.1 Adapter mapping (tested in spikes T04–T06 and G1)
 
-| Interface | Claude Code 2.1.331 | Codex 0.173.0 |
-|---|---|---|
-| Process | `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio` | `codex app-server` (JSON-RPC over stdio, newline-delimited) |
-| `sessionStarted` | `system` / `init` event with `session_id` | `thread/start` returns `thread.id` |
-| `send` | a `{"type":"user",…}` line on stdin | `turn/start` |
-| `textDelta` | `stream_event` text deltas | `item/agentMessage/delta` |
-| Tool calls | `assistant` tool_use and `user` tool_result | `item/started` / `item/completed` (commandExecution, fileChange, mcpToolCall) |
-| Permission card | `can_use_tool` control request; answer allow, or deny with a reason | `item/commandExecution/requestApproval`, `item/fileChange/requestApproval`; answer accept or decline |
-| Question card | AskUserQuestion through `can_use_tool`; answer with `answers` | Built-in tool is off by default, so use the app's `ask_user` MCP tool |
-| Plan card | ExitPlanMode through `can_use_tool` with the plan text; deny with a message means "request changes" | Not supported, so `planApproval` is off |
-| `interrupt` | `interrupt` control request, sent once the turn's first event arrives: one sent earlier is answered and dropped (T48) | `turn/interrupt` with the turn's id, sent once `turn/started` arrives: Codex refuses it earlier, even after `turn/start`'s reply names the turn (T48) |
-| `turnFinished` | `result` event | `turn/completed` (status completed or interrupted) |
-| Read-only | `--tools Read,Grep,Glob,AskUserQuestion`, plus the app's MCP tools | `sandbox: read-only`, `approvalPolicy: never` |
-| Own sub-agents | Off: a writable agent runs with `--disallowedTools Task Agent`, so its sub-agents go through `spawn_agent`, where the app sees them and their cost (T62) | Off: `agents.enabled = false` |
-| Model | `--model opus\|sonnet\|haiku`, the aliases that follow each family's latest model | `model` in the thread's config, any name |
-| The picker's models (T69) | `initialize`'s `models`; signed out when its `account.tokenSource` is `none` | `model/list`, after `login status` says it's signed in |
-| Changing model and effort (T69) | `set_model` and `apply_flag_settings` control requests, from the next model call; `--model` and `--effort` at a start | `model` and `effort` on each `turn/start`; `model` and `model_reasoning_effort` at a start |
-| Tokens per model call (T61) | `message_start` and `message_delta` usage, timed from when the call's input was sent | `thread/tokenUsage/updated`, the change since the last one (untested, T46) |
-| App MCP tools | `--mcp-config <json> --strict-mcp-config` | `mcp_servers` in the thread's `config` (JSON; `-c` splits keys at every dot), with `env_vars = ["AGENT_TOKEN"]` so the token stays off command lines; auto-accept the `mcpServer/elicitation/request` approvals for the app's own server |
-| `resume` | `--resume <id>` | `thread/resume` |
-| `fork` | `--resume <id> --resume-session-at <message-uuid> --fork-session` (hidden flag); fallback: a cut-down transcript copy | `thread/fork` with `lastTurnId` |
+| Interface | Claude Code 2.1.331 | Codex 0.173.0 | agy 1.6.3 (G1–G3) |
+|---|---|---|---|
+| Process | `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio` | `codex app-server` (JSON-RPC over stdio, newline-delimited) | `agy acp --disable-telemetry --gemini-dir <app agy folder> --log-file <folder>/logs/<agent>.log --agent husshuss-{writer,writer-shell,reader}` (ACP: JSON-RPC over stdio, newline-delimited); signed in with a Gemini API key (`authenticate` `gemini-api-key`), never a personal Google login |
+| `sessionStarted` | `system` / `init` event with `session_id` | `thread/start` returns `thread.id` | `session/new` returns `sessionId` |
+| `send` | a `{"type":"user",…}` line on stdin | `turn/start` | `session/prompt`; held while a turn runs (no steer yet) |
+| `textDelta` | `stream_event` text deltas | `item/agentMessage/delta` | `session/update` `agent_message_chunk`, with `messageId` `step-N` |
+| Tool calls | `assistant` tool_use and `user` tool_result | `item/started` / `item/completed` (commandExecution, fileChange, mcpToolCall) | `tool_call` / `tool_call_update` per `toolCallId` (`completed` or `failed`); the app's tools as `call_mcp_tool` |
+| Permission card | `can_use_tool` control request; answer allow, or deny with a reason | `item/commandExecution/requestApproval`, `item/fileChange/requestApproval`; answer accept or decline | `session/request_permission`; answer the `allow_once`/`allow_always` or `reject_once` option. Edits ask through an `ask: write_file(*)` rule (`agentMode` unset is auto, which doesn't ask) |
+| Question card | AskUserQuestion through `can_use_tool`; answer with `answers` | Built-in tool is off by default, so use the app's `ask_user` MCP tool | Off: `ask_question` isn't in the agents' tools, so questions use the app's `ask_user` |
+| Plan card | ExitPlanMode through `can_use_tool` with the plan text; deny with a message means "request changes" | Not supported, so `planApproval` is off | Not supported, so `planApproval` is off |
+| `interrupt` | `interrupt` control request, sent once the turn's first event arrives: one sent earlier is answered and dropped (T48) | `turn/interrupt` with the turn's id, sent once `turn/started` arrives: Codex refuses it earlier, even after `turn/start`'s reply names the turn (T48) | `session/cancel` (a notification), sent at once (`interruptsAnyTime`); open requests answered `cancelled` |
+| `turnFinished` | `result` event | `turn/completed` (status completed or interrupted) | `session/prompt`'s reply: `stopReason` `end_turn` or `cancelled`. A model error (402, 429) comes as agent text "⚠ agent executor error: …" with `end_turn`, and is reported `failed`. On 503 agy retries silently, and the turn hangs |
+| Read-only | `--tools Read,Grep,Glob,AskUserQuestion`, plus the app's MCP tools | `sandbox: read-only`, `approvalPolicy: never` | The `husshuss-reader` custom agent: read_file, search_web, manage_task, update_steps, plus the app's MCP tools |
+| Own sub-agents | Off: a writable agent runs with `--disallowedTools Task Agent`, so its sub-agents go through `spawn_agent`, where the app sees them and their cost (T62) | Off: `agents.enabled = false` | Off: custom agents in `<folder>/agents/` list their `tools:` without invoke_subagent, swarm, run_workflow and the rest (permission rules can't name them) |
+| Model | `--model opus\|sonnet\|haiku`, the aliases that follow each family's latest model | `model` in the thread's config, any name | `session/set_model` with `<family>-<level>` ids, e.g. `gemini-4-hydrogen-low` |
+| The picker's models (T69) | `initialize`'s `models`; signed out when its `account.tokenSource` is `none` | `model/list`, after `login status` says it's signed in | A short-lived `agy acp` `session/new`'s `availableModels`, grouped into families with their levels as efforts; none without a key |
+| Changing model and effort (T69) | `set_model` and `apply_flag_settings` control requests, from the next model call; `--model` and `--effort` at a start | `model` and `effort` on each `turn/start`; `model` and `model_reasoning_effort` at a start | `session/set_model` `<family>-<effort>`, or `session/set_config_option` `model` for a family alone |
+| Tokens per model call (T61) | `message_start` and `message_delta` usage, timed from when the call's input was sent | `thread/tokenUsage/updated`, the change since the last one (untested, T46) | `usage_update` `_meta.antigravity.turnUsage`, the turn's running total, so each call is the change; input = inputTokens + cachedReadTokens |
+| App MCP tools | `--mcp-config <json> --strict-mcp-config` | `mcp_servers` in the thread's `config` (JSON; `-c` splits keys at every dot), with `env_vars = ["AGENT_TOKEN"]` so the token stays off command lines; auto-accept the `mcpServer/elicitation/request` approvals for the app's own server | stdio entry in `session/new`'s `mcpServers`; the shim inherits `AGENT_TOKEN`; allowed by an `allow: mcp(husshuss/*)` rule |
+| `resume` | `--resume <id>` | `thread/resume` | `session/resume` (-32002 or "Failed to read session" → unknownSession) |
+| `fork` | `--resume <id> --resume-session-at <message-uuid> --fork-session` (hidden flag); fallback: a cut-down transcript copy | `thread/fork` with `lastTurnId` | `session/fork` with `_meta.jetbrains.air.fork.messageId`: branches after the turn holding that message, so `forkAtTurnEnd` |
 
 ### 4.2 Launch rules (from the spikes)
 
 - **Clean environment.** Start every agent with HOME, USER, the PATH tool discovery builds, LANG and TERM, plus `AGENT_TOKEN`. Never pass on the helper's or app's other variables.
 - **No stray MCP servers.** Use `--strict-mcp-config` for Claude Code. Codex agents run with the app's own `CODEX_HOME` (§9 Q7), start with `--disable apps --disable plugins`, and have configured MCP servers turned off. This keeps the app's agents isolated from the user's CLI setup.
+- **agy's own folder.** agy agents run with `--gemini-dir` set to the app's agy folder and `--log-file` inside it, so your `~/.gemini` config, conversations and MCP servers aren't read or written (G1). Their login is a Gemini API key stored there (`gemini-api-key`, mode 0600) and given to agy only in its environment: the runner reads it, because tmux passes a window's environment on its command line. The adapter rewrites `antigravity-cli/settings.json` and the custom agents in `agents/` on each launch.
 - **Quote everything.** Every path passed to tmux is shell-quoted, because the app's folders live under "Application Support".
 - **Raw keyboard.** The runner reads pane input in raw mode with bracketed paste (`ESC[?2004h`), because terminal line mode drops anything past 1024 bytes. Keep OPOST on so output newlines still work, decode UTF-8 incrementally, buffer escape sequences split across reads, and restore the terminal on exit and on SIGTERM/SIGHUP. The runner reports `runner_started` when it's ready for input.
 - **MCP shim.** Answer unknown methods such as `server/discover` with "method not found", so clients fall back to `initialize`.
