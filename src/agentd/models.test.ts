@@ -25,11 +25,13 @@ async function setup() {
   const store = Store.open(join(dir.path, 'db'))
   const own = new FakeAgentAdapter()
   const other = new OtherCli(['forkAtAnyMessage', 'interrupt'])
+  const third = new OtherCli(['forkAtAnyMessage', 'interrupt'])
+  third.listModels = async () => [{ id: 'agy-1', label: 'Agy 1', isDefault: true, efforts: ['low'], defaultEffort: 'low' }]
   let agents: AgentInfo[] = []
   let agentd!: Agentd
   let client!: UiClient
   const start = async () => {
-    agentd = new Agentd({ adapters: { 'claude-code': own, codex: other }, stamp: 's', onQuit: () => undefined, store })
+    agentd = new Agentd({ adapters: { 'claude-code': own, codex: other, agy: third }, stamp: 's', onQuit: () => undefined, store })
     await agentd.reattach()
     await agentd.listen(path)
     client = await UiClient.connect(path, { agents: (list) => (agents = list), backlog: () => undefined, entry: () => undefined, closed: () => undefined })
@@ -39,7 +41,7 @@ async function setup() {
   const call: UiClient['call'] = (request) => client.call(request)
   const { id } = (await call({ type: 'launch', kind: 'claude-code', name: 'chat', workingDirectory: dir.path })) as AgentInfo
   const info = (agent = id) => agents.find((a) => a.id === agent)!
-  const pick = (kind: 'claude-code' | 'codex', model: string, effort?: string, agent = id) => call({ type: 'setModel', agent, kind, model, effort })
+  const pick = (kind: 'claude-code' | 'codex' | 'agy', model: string, effort?: string, agent = id) => call({ type: 'setModel', agent, kind, model, effort })
   const said = (agent = id) => store.entries(agent).map(({ event }) => (event.type === 'textDelta' ? event.text : event.type === 'messageFinished' ? '\n' : '')).join('')
   /** Sends `text` and returns the reply to it. */
   const ask = async (text: string, agent = id) => {
@@ -58,13 +60,13 @@ it('lists the models of the CLIs signed in now, and leaves out one that fails', 
   const { call, own, other, done } = await setup()
   try {
     const kinds = async () => ((await call({ type: 'models' })) as CliModels[]).map(({ kind, models }) => [kind, ...models.map((m) => m.id)])
-    expect(await kinds()).toEqual([['claude-code', 'fake-1', 'fake-small'], ['codex', 'other-1']])
+    expect(await kinds()).toEqual([['claude-code', 'fake-1', 'fake-small'], ['codex', 'other-1'], ['agy', 'agy-1']])
     other.signedIn = false
-    expect(await kinds()).toEqual([['claude-code', 'fake-1', 'fake-small']])
+    expect(await kinds()).toEqual([['claude-code', 'fake-1', 'fake-small'], ['agy', 'agy-1']])
     other.signedIn = true
     vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     own.listModels = () => Promise.reject(new Error('no answer'))
-    expect(await kinds()).toEqual([['codex', 'other-1']])
+    expect(await kinds()).toEqual([['codex', 'other-1'], ['agy', 'agy-1']])
   } finally { await done() }
 })
 
@@ -163,5 +165,18 @@ it('restarts an agent whose runner is from a build before the picker, only betwe
     await pick('claude-code', 'fake-small')
     expect(await ask('model')).toBe('fake-small default')
     expect(await ask('recall')).toBe('plum')
+  } finally { await done() }
+})
+
+it('hands a chat over to a third CLI (agy) and back', async () => {
+  const { info, pick, ask, done } = await setup()
+  try {
+    await ask('remember plum')
+    await pick('agy', 'agy-1', 'low')
+    expect(await ask('what was it?')).toContain('remember plum')
+    expect(info()).toMatchObject({ kind: 'agy', model: 'agy-1', handoff: { previous: 'claude-code', current: 'agy' } })
+    await pick('claude-code', 'fake-1')
+    await ask('and now?')
+    expect(info()).toMatchObject({ kind: 'claude-code', handoff: { previous: 'agy', current: 'claude-code' } })
   } finally { await done() }
 })

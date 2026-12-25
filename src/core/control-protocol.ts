@@ -38,7 +38,7 @@ export const TOOLS = [
       properties: {
         task: { type: 'string', description: 'Everything the sub-agent needs: it sees nothing of this conversation.' },
         name: { type: 'string', description: 'A short name for it, shown in the app.' },
-        agent_type: { type: 'string', enum: ['claude-code', 'codex'], description: 'Which CLI runs it: Claude Code or Codex. Default: the same as you.' },
+        agent_type: { type: 'string', enum: ['claude-code', 'codex', 'agy'], description: 'Which CLI runs it: Claude Code, Codex or Antigravity (agy). Default: the same as you.' },
         model: { type: 'string', description: "Which model it runs. Default: its CLI's default." },
         task_id: { type: 'string', description: "A task from the task list for it to do: it becomes the task's assignee, and the task inProgress." },
         after: {

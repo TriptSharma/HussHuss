@@ -25,12 +25,12 @@ describe('MCP shim', () => {
   })
 
   it("lists agentd's CLIs and models for spawn_agent (T63)", async () => {
-    const tools = toolsFor([{ kind: 'claude-code', label: 'Claude Code', models: [{ id: 'haiku', note: 'cheapest' }] }, { kind: 'codex', label: 'Codex' }])
+    const tools = toolsFor([{ kind: 'claude-code', label: 'Claude Code', models: [{ id: 'haiku', note: 'cheapest' }] }, { kind: 'codex', label: 'Codex' }, { kind: 'agy', label: 'Antigravity' }])
     const call = async (tool: string) => ({ text: tool === 'tools' ? JSON.stringify(tools) : 'done' })
     const list = (await answer({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, call)) as { result: { tools: { name: string; inputSchema: { properties: Record<string, { enum?: string[]; description?: string }> } }[] } }
     const spawn = list.result.tools.find((t) => t.name === 'spawn_agent')!.inputSchema.properties
-    expect(spawn.agent_type?.enum).toEqual(['claude-code', 'codex'])
-    expect(spawn.model?.description).toContain('Claude Code: haiku, cheapest. Codex: any model name it accepts.')
+    expect(spawn.agent_type?.enum).toEqual(['claude-code', 'codex', 'agy'])
+    expect(spawn.model?.description).toContain('Claude Code: haiku, cheapest. Codex: any model name it accepts. Antigravity: any model name it accepts.')
   })
 
   it('refuses unknown methods so the CLI falls back (server/discover)', async () => {
