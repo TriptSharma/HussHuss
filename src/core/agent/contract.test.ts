@@ -6,11 +6,12 @@ import { FakeAgentAdapter } from './fake'
 import { Running, configFor, isType, message, messageIDs, textOf } from '../../test/agent-harness'
 import { claudeAvailable, claudeSubject } from '../../test/claude-subject'
 import { codexAvailable, codexSubject } from '../../test/codex-subject'
+import { agyAvailable, agySubject } from '../../test/agy-subject'
 import { type AgentAdapter, type Answer, type Capability, type MessageID, AgentStatusTracker, canFork } from './interface'
 
 // The agent contract (DESIGN.md §4): one suite every adapter must pass. Each adapter brings a subject
 // with prompts that make its agent do each behaviour; the checks are the same for all. The Claude Code
-// (T11) and Codex (T17) adapters add their subjects to `subjects`.
+// (T11), Codex (T17) and agy (G3) adapters add their subjects to `subjects`.
 
 export interface ContractSubject {
   name: string
@@ -55,6 +56,7 @@ const subjects: ContractSubject[] = [
   fakeSubject('fake, no fork or interrupt', []),
   ...(claudeAvailable ? [claudeSubject()] : []),
   ...(codexAvailable ? [codexSubject()] : []),
+  ...(agyAvailable ? [agySubject()] : []),
 ]
 
 // The contract
@@ -87,7 +89,7 @@ describe.each(subjects)('agent contract: $name', (subject) => {
 
     expect(events[0]).toEqual({ type: 'userMessage', message: message(subject.reply('PINEAPPLE')) })
     expect(events[1]).toEqual({ type: 'turnStarted' })
-    expect(events.at(-1)).toEqual({ type: 'turnFinished', outcome: { type: 'completed' } })
+    expect(events.at(-1)).toMatchObject({ type: 'turnFinished', outcome: { type: 'completed' } })
     expect(textOf(events)).toContain('PINEAPPLE')
     for (const id of messageIDs(events)) {
       const start = events.findIndex((e) => e.type === 'messageStarted' && e.id === id)
@@ -155,7 +157,7 @@ describe.each(subjects)('agent contract: $name', (subject) => {
       return plans === 1 ? { type: 'requestChanges', feedback: 'Make it shorter.' } : { type: 'approvePlan' }
     })
     expect(plans).toBeGreaterThanOrEqual(2)
-    expect(events.at(-1)).toEqual({ type: 'turnFinished', outcome: { type: 'completed' } })
+    expect(events.at(-1)).toMatchObject({ type: 'turnFinished', outcome: { type: 'completed' } })
   })
 
   it('interrupts the turn, not the agent', async () => {

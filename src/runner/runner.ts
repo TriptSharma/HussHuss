@@ -68,7 +68,7 @@ export class Runner {
   /** False when no turn is running. */
   interrupt(): boolean {
     if (!this.turnRunning) return false
-    if (this.quiet) this.stopHeld = true
+    if (this.quiet && !this.protocol.interruptsAnyTime) this.stopHeld = true
     else this.toCli(this.protocol.interrupt())
     for (const id of [...this.open.keys()]) this.dispatch({ type: 'requestResolved', id })
     return true
