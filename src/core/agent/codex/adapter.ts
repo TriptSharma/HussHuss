@@ -3,7 +3,7 @@ import { accessSync, constants, copyFileSync, mkdirSync, readdirSync } from 'nod
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
-import { CONTROL_SOCKET_ENV, MCP_SERVER } from '../../control-protocol'
+import { CONTROL_SOCKET_ENV, MCP_SERVER, RUN_COMMAND } from '../../control-protocol'
 import { locateTool, missingToolError } from '../../tools/current'
 import { type AgentAdapter, type AgentSession, type Capabilities, type LaunchConfig, type MessageID, type ModelChoice, type SessionRef, AgentError } from '../interface'
 import { askCli } from '../ask-cli'
@@ -124,15 +124,19 @@ export class CodexAdapter implements AgentAdapter {
     // the model picks them, and they inherit the parent's sandbox and stream into the parent's chat.
     const effort = config.effort ?? this.options.effort
     const overrides = { mcp_servers: this.mcpServers(config.readOnly), agents: { enabled: false }, ...(effort ? { model_reasoning_effort: effort } : {}) }
+    const commands = !!this.options.mcp && !config.readOnly
+    const instructions = commands
+      ? [config.instructions, `For shell commands in functions.exec, call directly without an ALL_TOOLS lookup: text((await tools.mcp__${MCP_SERVER}__${RUN_COMMAND.name}({command: "..."})).content). ${RUN_COMMAND.description} Input: ${JSON.stringify(RUN_COMMAND.inputSchema)}`].filter(Boolean).join('\n\n')
+      : config.instructions
     start.params = {
       ...start.params,
       cwd: config.workingDirectory,
       ...policy,
       ...(config.model ? { model: config.model } : {}),
-      ...(config.instructions ? { developerInstructions: config.instructions } : {}),
+      ...(instructions ? { developerInstructions: instructions } : {}),
       config: overrides,
     }
-    return startRunner(this.options, { kind: this.kind, id }, this.capabilities, config, this.appServer(!!this.options.mcp && !config.readOnly), this.environment(), start)
+    return startRunner(this.options, { kind: this.kind, id }, this.capabilities, config, this.appServer(commands), this.environment(), start)
   }
 
   /**
