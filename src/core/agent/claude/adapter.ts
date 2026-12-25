@@ -101,6 +101,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     return this.start(id, config, ['--resume', session.id, '--resume-session-at', entry, '--fork-session', '--session-id', id])
   }
 
+  command(command: string) {
+    return { summary: 'Local shell with your account permissions, outside Claude’s shell checks', argv: ['/bin/zsh', '-f', '-c', command] }
+  }
+
   private start(id: string, config: LaunchConfig, sessionArgs: string[]): Promise<AgentSession> {
     const args = [...BASE_ARGS, '--settings', ISOLATION, ...sessionArgs]
     const model = config.model ?? this.options.defaultModel
@@ -108,12 +112,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     if (config.effort) args.push('--effort', config.effort)
     if (config.readOnly) args.push('--tools', READ_ONLY_TOOLS)
     // Claude Code's own sub-agents (Task, named Agent in newer versions) are hidden from the app and cost the same tokens: spawn_agent replaces them (T62).
-    else args.push('--disallowedTools', 'Task', 'Agent')
+    else args.push('--disallowedTools', 'Task', 'Agent', ...(this.options.mcp ? ['Bash', 'PowerShell'] : []))
     if (config.instructions) args.push('--append-system-prompt', config.instructions)
     const { mcp } = this.options
     if (mcp) {
       // The token is not here: the shim inherits AGENT_TOKEN, and command lines are visible to every user.
-      const server = { command: process.execPath, args: [mcp.script], env: { ELECTRON_RUN_AS_NODE: '1', [CONTROL_SOCKET_ENV]: mcp.socket } }
+      const server = { command: process.execPath, args: [mcp.script], env: { ELECTRON_RUN_AS_NODE: '1', HUSSHUSS_COMMANDS: config.readOnly ? '0' : '1', [CONTROL_SOCKET_ENV]: mcp.socket } }
       args.push('--mcp-config', JSON.stringify({ mcpServers: { [MCP_SERVER]: server } }), '--allowedTools', `mcp__${MCP_SERVER}`)
     }
     return startRunner(this.options, { kind: this.kind, id }, this.capabilities, config, [this.claude, ...args], {

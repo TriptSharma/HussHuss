@@ -15,6 +15,8 @@ export type RequestID = string
 export type ToolCallID = string
 
 export interface AgentAdapter {
+  /** Wrapper for app-run commands, preserving the CLI's execution boundary. */
+  command?(command: string): { summary: string; argv: string[]; env?: Record<string, string> }
   readonly kind: AgentKind
   /** Its CLI's name, as the app and spawn_agent show it (T63). */
   readonly label: string

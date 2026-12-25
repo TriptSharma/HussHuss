@@ -392,7 +392,7 @@ function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen
         <div className="heading">
           <span className="title">{agent.parent ? agent.name : chatTitle(agent)}</span>
           <span className="muted">
-            {[agent.parent && `in ${chatTitle(root)}`, agent.project && projectName(agent), kindLabel[agent.kind], agent.model, root.allowed?.includes('*') && 'tools run without asking'].filter(Boolean).join(' · ')}
+            {[agent.parent && `in ${chatTitle(root)}`, agent.project && projectName(agent), kindLabel[agent.kind], agent.model, root.allowed?.includes('*') && 'tools except run_command run without asking'].filter(Boolean).join(' · ')}
             {(agent.branch ?? agent.sessionBranch) && (
               <>
                 {' · '}

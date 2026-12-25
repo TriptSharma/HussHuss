@@ -5,7 +5,7 @@ import type { AgentInfo, CliModels, DiscardInfo, DoctorCheck, DoctorReport, Entr
 export type { AgentInfo, CliModels, DiscardInfo, DoctorCheck, DoctorReport, Entry, FixAction, PendingReview, ProjectSettings, SearchHit, Spent, TaskInfo, TeamMessage, ToolName }
 
 /** `backlog` (every entry so far) arrives first on each watch, then one `entry` per event. */
-export type Update = { backlog: Entry[] } | { entry: Entry }
+export type Update = { commandOutput: { id: string; output: string } } | { backlog: Entry[] } | { entry: Entry }
 
 /** Where a click on a notification takes you (T39): an agent's chat, or the review queue. */
 export type OpenTarget = { agent: string } | { review: true }

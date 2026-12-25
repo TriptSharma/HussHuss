@@ -12,6 +12,26 @@ const call = { id: 'c1', name: 'Write', summary: 'note.txt', inputJSON: '{"file_
 const diff = { path: 'note.txt', unified: '@@ -0,0 +1 @@\n+hi\n' }
 
 describe('transcript', () => {
+  it('replays command start time and closes on the result without counting a model call', () => {
+    const running = reduce(emptyTranscript, { backlog: [
+      entry({ type: 'turnStarted' }),
+      { ...entry({ type: 'toolCallStarted', call: { ...call, name: 'Bash' } }), at: 1234 },
+    ] })
+    expect(running.items).toMatchObject([{ open: true, startedAt: 1234 }])
+    const done = play([{ type: 'toolCallFinished', id: call.id, result: { isError: false, output: 'ok' } }], running)
+    expect(done.items).toMatchObject([{ open: false }])
+    expect(done.turn?.calls).toBe(0)
+  })
+
+  it('keeps command previews local to their own approval row', () => {
+    const request = { id: 'cmd', kind: { type: 'permission' as const, tool: 'run_command', summary: 'Shell', inputJSON: '{}' } }
+    const before = play([{ type: 'turnStarted' }, { type: 'request', request }, { type: 'requestResolved', id: request.id }])
+    const live = reduce(before, { commandOutput: { id: request.id, output: 'working' } })
+    expect(live.items).toMatchObject([{ output: 'working' }])
+    expect(live.turn).toBe(before.turn)
+    expect(reduce(live, { commandOutput: { id: request.id, output: '' } }).items).toMatchObject([{ output: '' }])
+  })
+
   it('streams text deltas into one message', () => {
     const t = play([
       { type: 'userMessage', message: { text: 'reply hi there', author: 'user' } },

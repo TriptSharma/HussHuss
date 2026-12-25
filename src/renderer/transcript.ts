@@ -9,8 +9,8 @@ export type Item =
   | { kind: 'user'; key: string; message: OutgoingMessage }
   /** `endsTurn`: the last thing a completed turn said, where an agent that forks only at turn ends can fork. */
   | { kind: 'text'; key: string; text: string; open: boolean; endsTurn?: boolean }
-  | { kind: 'tool'; key: string; call: ToolCall; result?: ToolResult; open: boolean }
-  | { kind: 'request'; key: string; request: UserRequest; open: boolean; answer?: Answer }
+  | { kind: 'tool'; key: string; call: ToolCall; result?: ToolResult; open: boolean; startedAt?: number }
+  | { kind: 'request'; key: string; request: UserRequest; open: boolean; output?: string; answer?: Answer }
   | { kind: 'notice'; key: string; text: string; error: boolean }
   /** What a finished turn spent (T61); `wall` is the turn's own time, tool runs and waits included. */
   | { kind: 'stats'; key: string; spent: Spent; wall?: number; calls?: ModelCall[] }
@@ -36,10 +36,14 @@ export const emptyTranscript: Transcript = { items: [], status: 'idle' }
 /** `error` and `notice` are local: a call the main process rejected, or what a merge did. */
 export function reduce(state: Transcript, update: Update | { error: string } | { notice: string }): Transcript {
   if ('backlog' in update) return update.backlog.reduce((t, entry) => reduce(t, { entry }), emptyTranscript)
+  if ('commandOutput' in update) {
+    const { id, output } = update.commandOutput
+    return { ...state, items: state.items.map(item => item.kind === 'request' && item.key === id ? { ...item, output } : item) }
+  }
   if ('error' in update) return { ...state, items: [...state.items, notice(state.items, update.error, true)] }
   if ('notice' in update) return { ...state, items: [...state.items, notice(state.items, update.notice, false)] }
   const { event, at, answer, status } = update.entry
-  const items = apply(state.items, event, answer)
+  const items = apply(state.items, event, answer, at)
   const { turn } = state
   if (event.type === 'turnStarted') return { items, status, turn: { ...addSpent(), startedAt: at } }
   if (event.type === 'toolCallStarted') return { items, status, turn: turn && { ...turn, did: [...(turn.did ?? []), clip(`${event.call.name.replace(/^mcp__husshuss__/, '')} ${event.call.summary}`.trim())] } }
@@ -85,7 +89,7 @@ export function spentLine(spent: Spent, wall?: number): { line: string; detail: 
   return { line: parts.join(' · '), detail }
 }
 
-function apply(items: Item[], event: AgentEvent, answer?: Answer): Item[] {
+function apply(items: Item[], event: AgentEvent, answer?: Answer, at?: number): Item[] {
   switch (event.type) {
     case 'userMessage':
       return [...items, { kind: 'user', key: `u${items.length}`, message: event.message }]
@@ -97,7 +101,7 @@ function apply(items: Item[], event: AgentEvent, answer?: Answer): Item[] {
     case 'messageFinished':
       return update(items, event.id, (item) => ({ ...item, open: false }))
     case 'toolCallStarted':
-      return [...items, { kind: 'tool', key: event.call.id, call: event.call, open: true }]
+      return [...items, { kind: 'tool', key: event.call.id, call: event.call, open: true, startedAt: at }]
     case 'toolCallFinished':
       return update(items, event.id, (item) => (item.kind === 'tool' ? { ...item, result: event.result, open: false } : item))
     case 'usage':

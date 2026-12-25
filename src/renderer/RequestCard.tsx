@@ -32,7 +32,7 @@ export function RequestCard({ request, respond, allow }: { request: UserRequest;
   const { kind } = request
   switch (kind.type) {
     case 'permission':
-      return <PermissionCard kind={kind} busy={busy} answer={answer} allow={allowFor} />
+      return <PermissionCard kind={kind} busy={busy} answer={answer} allow={kind.tool === 'run_command' ? undefined : allowFor} />
     case 'question':
       return <QuestionCard kind={kind} busy={busy} answer={answer} />
     case 'plan':
@@ -46,7 +46,7 @@ function PermissionCard({ kind, busy, answer, allow }: CardProps<'permission'>) 
       <p>
         Allow <strong>{kind.tool}</strong> <span className="mono">{kind.summary}</span>?
       </p>
-      <details>
+      <details open={kind.tool === 'run_command'}>
         <summary className="muted">Input</summary>
         <pre>{prettyJSON(kind.inputJSON)}</pre>
       </details>
@@ -62,7 +62,7 @@ function PermissionCard({ kind, busy, answer, allow }: CardProps<'permission'>) 
             <button type="button" disabled={busy} title={`Don't ask again for ${kind.tool} in this session, its sub-agents included`} onClick={() => allow(kind.tool)}>
               Allow {kind.tool} this session
             </button>
-            <button type="button" disabled={busy} title="Don't ask before any tool runs in this session. Questions and plans still come to you." onClick={() => allow('*')}>
+            <button type="button" disabled={busy} title="Don't ask before any tool runs in this session. Commands, questions and plans still come to you." onClick={() => allow('*')}>
               Allow all this session
             </button>
           </>

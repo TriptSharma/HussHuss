@@ -19,6 +19,12 @@ export const MCP_SERVER = 'husshuss'
 /** The env var that tells the shim where the control socket is. */
 export const CONTROL_SOCKET_ENV = 'HUSSHUSS_CONTROL'
 
+export const RUN_COMMAND = {
+  name: 'run_command',
+  description: 'Run a finite foreground shell command in your working directory. Waits for exit and returns the exit status and last 8000 characters of output. No polling needed.',
+  inputSchema: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'], additionalProperties: false },
+} as const
+
 export const TOOLS = [
   {
     name: 'spawn_agent',
@@ -226,10 +232,11 @@ export interface CliChoice {
 }
 
 /** The tools with spawn_agent's CLIs and models filled in from what agentd has installed (T63). */
-export function toolsFor(clis: CliChoice[]): object[] {
+export function toolsFor(clis: CliChoice[], commands = false): object[] {
   const choices = clis.map((c) => `${c.kind} (${c.label})`).join(', ')
   const models = clis.map((c) => (c.models ? `${c.label}: ${c.models.map((m) => `${m.id}, ${m.note}`).join('; ')}.` : `${c.label}: any model name it accepts.`)).join(' ')
-  return TOOLS.map((tool) =>
+  const tools = commands ? [...TOOLS, RUN_COMMAND] : TOOLS
+  return tools.map((tool) =>
     tool.name !== 'spawn_agent'
       ? tool
       : {

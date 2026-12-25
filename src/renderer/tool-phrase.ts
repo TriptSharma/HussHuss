@@ -49,6 +49,7 @@ const APP_TOOLS: Record<string, (i: Input, name: (id: unknown) => string) => Phr
   release_task: () => ({ text: 'Released a task' }),
   transfer_task: (i, name) => ({ text: `Transferred a task to ${name(i.agent_id)}` }),
   list_tasks: () => ({ text: 'Checked the task list' }),
+  run_command: (i) => ({ text: 'Shell', detail: str(i.command) }),
   ask_user: (i) => ({ text: 'Asked you', detail: str(i.question) }),
 }
 

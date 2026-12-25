@@ -82,8 +82,16 @@ export class CodexAdapter implements AgentAdapter {
   }
 
   /** Your `notify` program would run after every agent's turn. */
-  private appServer(): string[] {
-    return [this.codex, ...DISABLED_FEATURES, '-c', 'notify=[]', 'app-server']
+  private appServer(managedShell = false): string[] {
+    return [this.codex, ...DISABLED_FEATURES, ...(managedShell ? ['--disable', 'shell_tool', '--disable', 'unified_exec'] : []), '-c', 'notify=[]', 'app-server']
+  }
+
+  command(command: string) {
+    return {
+      summary: 'Codex workspace sandbox',
+      argv: [this.codex, 'sandbox', '-c', 'sandbox_mode="workspace-write"', '-c', 'sandbox_workspace_write.network_access=false', '--', '/bin/zsh', '-f', '-c', command],
+      env: this.environment(),
+    }
   }
 
   launch(config: LaunchConfig): Promise<AgentSession> {
@@ -115,7 +123,7 @@ export class CodexAdapter implements AgentAdapter {
     // Codex's own sub-agents (`collaboration.spawn_agent`, on by default) shadow HussHuss's spawn_agent:
     // the model picks them, and they inherit the parent's sandbox and stream into the parent's chat.
     const effort = config.effort ?? this.options.effort
-    const overrides = { mcp_servers: this.mcpServers(), agents: { enabled: false }, ...(effort ? { model_reasoning_effort: effort } : {}) }
+    const overrides = { mcp_servers: this.mcpServers(config.readOnly), agents: { enabled: false }, ...(effort ? { model_reasoning_effort: effort } : {}) }
     start.params = {
       ...start.params,
       cwd: config.workingDirectory,
@@ -124,7 +132,7 @@ export class CodexAdapter implements AgentAdapter {
       ...(config.instructions ? { developerInstructions: config.instructions } : {}),
       config: overrides,
     }
-    return startRunner(this.options, { kind: this.kind, id }, this.capabilities, config, this.appServer(), this.environment(), start)
+    return startRunner(this.options, { kind: this.kind, id }, this.capabilities, config, this.appServer(!!this.options.mcp && !config.readOnly), this.environment(), start)
   }
 
   /**
@@ -132,14 +140,14 @@ export class CodexAdapter implements AgentAdapter {
    * `~/.codex`, which agents don't read (T46). They go in the thread's `config` as JSON, not as `-c`:
    * Codex splits `-c` keys at every dot, quoted or not.
    */
-  private mcpServers(): Record<string, unknown> {
+  private mcpServers(readOnly: boolean): Record<string, unknown> {
     const servers: Record<string, unknown> = {}
     const { mcp } = this.options
     if (mcp) {
       servers[MCP_SERVER] = {
         command: process.execPath,
         args: [mcp.script],
-        env: { ELECTRON_RUN_AS_NODE: '1', [CONTROL_SOCKET_ENV]: mcp.socket },
+        env: { ELECTRON_RUN_AS_NODE: '1', HUSSHUSS_COMMANDS: readOnly ? '0' : '1', [CONTROL_SOCKET_ENV]: mcp.socket },
         // The token is not here: the shim inherits AGENT_TOKEN, and command lines are visible to every user.
         env_vars: ['AGENT_TOKEN'],
         tool_timeout_sec: 1860, // wait_for_agent may wait up to 30 minutes

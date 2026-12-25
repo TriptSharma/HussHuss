@@ -89,6 +89,7 @@ const handlers = {
     } else if (left !== waiting) onWaiting((waiting = left))
   },
   backlog: (agent: string, entries: unknown) => broadcast('agent:backlog', agent, entries),
+  commandOutput: (agent: string, id: string, output: string) => broadcast('agent:commandOutput', agent, { id, output }),
   entry: (agent: string, entry: unknown) => broadcast('agent:entry', agent, entry),
   terminal: (agent: string, data: string) => broadcast('terminal:data', agent, Buffer.from(data, 'base64')),
   closed() {

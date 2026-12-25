@@ -1,4 +1,4 @@
-import { type ComponentProps, createContext, memo, useContext, useRef, useState } from 'react'
+import { type ComponentProps, createContext, memo, useContext, useEffect, useRef, useState } from 'react'
 import Markdown, { type Components, type ExtraProps } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { FileDiff, OutgoingMessage } from '../core/agent/interface'
@@ -163,6 +163,16 @@ export const components: Components = {
   a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noreferrer" />,
 }
 
+// Local to this row. No progress events enter the transcript or wake an agent.
+function CommandElapsed({ startedAt }: { startedAt: number }) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 15_000)
+    return () => clearInterval(timer)
+  }, [])
+  return <span className="muted phrase" title="Elapsed since the command was requested, including approval time">{duration(Math.max(0, now - startedAt))}</span>
+}
+
 function ToolCallView({ item, names }: { item: Extract<Item, { kind: 'tool' }>; names?: Names }) {
   const { call, result } = item
   const phrase = toolPhrase(call, names)
@@ -174,7 +184,10 @@ function ToolCallView({ item, names }: { item: Extract<Item, { kind: 'tool' }>; 
       <details>
         <summary>
           <span className={`dot ${state}`} role="img" aria-label={item.open ? 'running' : result?.isError ? 'failed' : 'finished'} />
-          <span className="phrase">{phrase.text}</span> {phrase.detail && <span className="muted">{phrase.detail}</span>}
+          {item.open && item.startedAt !== undefined && (call.name === 'Bash' || call.name === 'commandExecution' || isAppTool(call.name, 'run_command')) ? (
+            <><span className="phrase">Running</span><CommandElapsed startedAt={item.startedAt} /></>
+          ) : <span className="phrase">{phrase.text}</span>}
+          {phrase.detail && <span className="muted">{phrase.detail}</span>}
           {isAppTool(call.name, 'spawn_agent') && <Started output={result?.output} />}
         </summary>
         <p className="label">Tool</p>
@@ -270,10 +283,11 @@ function DiffView({ diff }: { diff: FileDiff }) {
 /** The request's record in the transcript; while open, its card sits above the composer. */
 function RequestLine({ item }: { item: Extract<Item, { kind: 'request' }> }) {
   return (
-    <p className={item.open ? 'request open' : 'request'}>
+    <div className={item.open ? 'request open' : 'request'}>
       {requestTitle(item.request.kind)}
       <span className="muted"> — {item.open ? 'waiting for your answer' : answerSummary(item.request.kind, item.answer)}</span>
-    </p>
+      {item.output && <pre style={{ maxHeight: '14em', overflow: 'auto' }}>{item.output}</pre>}
+    </div>
   )
 }
 

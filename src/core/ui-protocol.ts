@@ -264,6 +264,7 @@ export type UiCall =
 export type UiRequest = UiCall & { id: number }
 
 export type UiPush =
+  | { type: 'commandOutput'; agent: string; id: string; output: string }
   | { type: 'reply'; id: number; result?: unknown; error?: { code: string; message: string } }
   /** Sent on connect and whenever an agent is added or changes status. */
   | { type: 'agents'; agents: AgentInfo[] }

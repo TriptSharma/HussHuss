@@ -214,6 +214,14 @@ Changes from the v1 sketch, settled while building T10:
 - **Raw keyboard.** The runner reads pane input in raw mode with bracketed paste (`ESC[?2004h`), because terminal line mode drops anything past 1024 bytes. Keep OPOST on so output newlines still work, decode UTF-8 incrementally, buffer escape sequences split across reads, and restore the terminal on exit and on SIGTERM/SIGHUP. The runner reports `runner_started` when it's ready for input.
 - **MCP shim.** Answer unknown methods such as `server/discover` with "method not found", so clients fall back to `initialize`.
 
+### 4.3 Foreground shell commands
+
+Writable agents with HussHuss MCP use `run_command`. Claude Code excludes Bash and PowerShell. Codex disables shell_tool and unified_exec. Read-only agents keep their previous restricted tools and agentd rejects direct command calls from them. Restart an existing CLI session to apply the launch flags.
+
+Each command requires its own approval, even with session-wide tool approval. Review the command and working directory. Claude commands run as the local user outside Claude's shell checks. Codex commands use `codex sandbox` with workspace writes enabled and network access disabled. A sandbox launch failure ends the call.
+
+The 30-minute deadline includes approval time. The daemon starts a foreground process group with a clean environment and no interactive input. Interrupting the turn or losing the control connection cancels the command. The UI shows an elapsed timer and receives a rolling preview separately from the event history. The CLI receives one final result with the exit status and up to 8,000 characters of combined output. Only that result enters the agent's tool history.
+
 ## 5. Data model (SQLite)
 
 | Table | Key columns |

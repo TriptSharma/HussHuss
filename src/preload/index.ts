@@ -35,6 +35,7 @@ const api: HussHussAPI = {
   watch(agent, listener) {
     // Entries that arrive before the backlog are already in it.
     let ready = false
+    const offOutput = on('agent:commandOutput', (id: string, commandOutput: { id: string; output: string }) => id === agent && ready && listener({ commandOutput }))
     const offEntry = on('agent:entry', (id: string, entry: Entry) => id === agent && ready && listener({ entry }))
     const offBacklog = on('agent:backlog', (id: string, backlog: Entry[]) => {
       if (id !== agent) return
@@ -42,7 +43,7 @@ const api: HussHussAPI = {
       listener({ backlog })
     })
     void invoke('agent:watch', agent)
-    return () => (offEntry(), offBacklog())
+    return () => (offOutput(), offEntry(), offBacklog())
   },
   send: (agent, text) => invoke('agent:send', agent, text),
   respond: (agent, request, answer) => invoke('agent:respond', agent, request, answer),

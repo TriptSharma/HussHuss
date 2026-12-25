@@ -2,7 +2,7 @@ import { connect } from 'node:net'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { APP_NAME } from '../core/identity'
-import { type ControlCall, type ControlReply, MCP_SERVER, TOOLS } from '../core/control-protocol'
+import { type ControlCall, type ControlReply, MCP_SERVER, RUN_COMMAND, TOOLS } from '../core/control-protocol'
 import { jsonLine } from '../core/json-line'
 
 /** agentd's tool list, with the CLIs and models it has (T63); the built-in list if it can't say. */
@@ -13,7 +13,8 @@ async function toolList(call: (tool: string, args: Record<string, unknown>) => P
   } catch {
     // an agentd from before T63, or none: the built-in list
   }
-  return TOOLS
+  // Some CLIs list tools before agentd registers the new session's token.
+  return process.env.HUSSHUSS_COMMANDS === '1' ? [...TOOLS, RUN_COMMAND] : TOOLS
 }
 
 // A stdio MCP server (JSON-RPC, one message per line) that forwards tool calls to agentd's control
