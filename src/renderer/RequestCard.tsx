@@ -32,7 +32,7 @@ export function RequestCard({ request, respond, allow }: { request: UserRequest;
   const { kind } = request
   switch (kind.type) {
     case 'permission':
-      return <PermissionCard kind={kind} busy={busy} answer={answer} allow={kind.tool === 'run_command' ? undefined : allowFor} />
+      return <PermissionCard key={request.id} kind={kind} busy={busy} answer={answer} allow={kind.tool === 'run_command' ? undefined : allowFor} />
     case 'question':
       return <QuestionCard kind={kind} busy={busy} answer={answer} />
     case 'plan':
@@ -41,6 +41,7 @@ export function RequestCard({ request, respond, allow }: { request: UserRequest;
 }
 
 function PermissionCard({ kind, busy, answer, allow }: CardProps<'permission'>) {
+  const [network, setNetwork] = useState(false)
   return (
     <section className="card" aria-label="Permission request">
       <p>
@@ -50,12 +51,18 @@ function PermissionCard({ kind, busy, answer, allow }: CardProps<'permission'>) 
         <summary className="muted">Input</summary>
         <pre>{prettyJSON(kind.inputJSON)}</pre>
       </details>
+      {kind.managedCommand && (
+        <label>
+          <input type="checkbox" checked={network} disabled={busy} onChange={e => setNetwork(e.target.checked)} />
+          Allow outbound TCP and DNS once. This command and its children could send project data to other hosts.
+        </label>
+      )}
       <div className="actions">
         <button type="button" disabled={busy} onClick={() => answer({ type: 'deny' })}>
           Deny
         </button>
-        <button type="button" disabled={busy} onClick={() => answer({ type: 'allow' })}>
-          Allow
+        <button type="button" disabled={busy} onClick={() => answer(network ? { type: 'allow', network: true } : { type: 'allow' })}>
+          {network ? 'Allow once with network' : kind.managedCommand ? 'Allow once offline' : 'Allow'}
         </button>
         {allow && (
           <>

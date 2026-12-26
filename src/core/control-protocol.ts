@@ -23,7 +23,7 @@ export const RUN_COMMAND = {
   name: 'run_command',
   // Keep the first shell command available without loading every MCP schema in Claude.
   _meta: { 'anthropic/alwaysLoad': true },
-  description: 'Run a finite foreground shell command in your working directory. Waits for exit and returns the exit status and last 8000 characters of output. No polling needed.',
+  description: 'Run a finite foreground command in a workspace sandbox, offline unless the user enables network for this call. Git metadata is read-only. No privilege escalation. Waits for exit and returns the exit status and last 8000 characters of output. No polling needed.',
   inputSchema: {
     type: 'object',
     properties: {

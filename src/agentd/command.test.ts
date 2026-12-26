@@ -6,10 +6,9 @@ import type { AgentInfo, Entry } from '../core/ui-protocol'
 import { callControl } from '../mcp/server'
 import { tempDir, waitUntil } from '../test/helpers'
 import { commandOptions, QuotaError, runCommand } from './command'
+import { commandPlan as command } from './command-safety'
 import { Agentd } from './daemon'
 import { Store } from './store'
-
-const command = (script: string) => ({ argv: ['/bin/sh', '-c', script], summary: 'Test shell' })
 
 describe('run_command', () => {
   it('flags the G3 wait loops before launch and lets users review intentional delays', () => {
@@ -41,7 +40,7 @@ describe('run_command', () => {
     await expect(runCommand(command('echo ready; sleep 10'), process.cwd(), controller.signal, () => controller.abort())).rejects.toThrow('cancelled')
   })
 
-  it('requires per-command approval, streams only to watchers and refuses read-only callers', async () => {
+  it('approves inspections, asks for scripts, streams only to watchers and refuses read-only callers', async () => {
     const dir = await tempDir('commands')
     const control = join(dir.path, 'control.sock')
     const ui = join(dir.path, 'ui.sock')
@@ -51,7 +50,7 @@ describe('run_command', () => {
       const attempts = args.command === 'exit 7' ? 4 : args.command === quota ? 2 : 1
       for (let i = 1; i < attempts; i++) await call()
       return call()
-    }), { command })
+    }), { managedCommands: true })
     const quota = 'echo "Error 429: daily quota exceeded" >&2; exit 1'
     const store = Store.open(':memory:')
     const daemon = new Agentd({ adapters: { fake }, store, stamp: 'test', onQuit: () => {} })
@@ -108,6 +107,10 @@ describe('run_command', () => {
       await approve('deny', 8)
       await waitUntil('budget reset', () => results().length === 7)
       expect(results()[6]?.output).toContain('denied')
+      await send(agent, 'pwd')
+      await waitUntil('automatic inspection', () => results().length === 8)
+      expect(results()[7]?.output).toContain('Exit 0')
+      expect(events.filter(({ event }) => event.type === 'request')).toHaveLength(8)
     } finally {
       client.close()
       await daemon.close()

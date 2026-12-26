@@ -91,6 +91,7 @@ describe('transcript', () => {
       { text: 'Size?', options: [], multiSelect: false },
     ]
     const permission = { type: 'permission' as const, tool: 'Bash', summary: 'ls', inputJSON: '{}' }
+    expect(answerSummary({ type: 'permission', tool: 'run_command', managedCommand: true, summary: '', inputJSON: '{}' }, { type: 'allow', network: true })).toBe('Allowed once with network')
     expect(answerSummary(permission, undefined)).toBe('Closed')
     expect(answerSummary(permission, { type: 'deny' })).toBe('Denied')
     expect(answerSummary({ type: 'question', questions: questions.slice(0, 1) }, { type: 'answers', answers: ['red, blue'] })).toBe('red, blue')
