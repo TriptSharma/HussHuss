@@ -53,7 +53,7 @@ scripts/test-install.sh  # install.sh against dist/ served on 127.0.0.1, into te
 ## Before the first release
 
 - **The repository in `install.sh`.** `HUSSHUSS_REPO` at the top says `TriptSharma/HussHuss`. The copy attached to each release gets the repository it was built in from the workflow, so a fork's releases point at the fork. `HUSSHUSS_REPO=owner/repo` in the environment overrides both.
-- **Decide `-L` vs `-S` for the tmux socket** (reports/I3.md recommends `-S` before the first release).
+- **Decide `-L` vs `-S` for the tmux socket** The recommendation is `-S <supportDir>/tmux.sock`. `-L husshuss` puts the socket under `$TMUX_TMPDIR` or `/tmp`, and agentd always uses `/tmp` because it runs tmux with a clean environment, so a copied attach command finds no server if your shell sets `TMUX_TMPDIR`. An absolute `-S` path avoids that and is out of reach of `/tmp` cleaners. The change touches `Tmux.baseArgs`, the attach command, the socket checks in tests and `setup.sh`. Making it after release would orphan running servers and their agents, so make it before the first release or never.
 - **Set up release signing** (below), so that the first release's users only ever take signed updates.
 
 ## Release signing
