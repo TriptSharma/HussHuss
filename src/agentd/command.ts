@@ -35,7 +35,15 @@ export function runCommand({ argv, env }: CommandSpec, cwd: string, signal: Abor
     let output = ''
     let trimmed = false
     let pending: NodeJS.Timeout | undefined
+    // Only watchers see this status. Keep the command buffer and MCP result untouched.
+    const started = performance.now()
+    const heartbeat = setTimeout(() => {
+      const elapsed = Math.round((performance.now() - started) / 1000)
+      heartbeat.refresh()
+      preview(`Still running · ${elapsed}s elapsed${output ? '\n' + output : ''}`)
+    }, 10_000)
     const collect = (chunk: string) => {
+      heartbeat.refresh()
       output += chunk
       if (output.length > 8000) {
         trimmed = true
@@ -71,6 +79,7 @@ export function runCommand({ argv, env }: CommandSpec, cwd: string, signal: Abor
     child.once('error', reject)
     child.once('close', (code, killed) => {
       signal.removeEventListener('abort', stop)
+      clearTimeout(heartbeat)
       clearTimeout(deadline)
       clearTimeout(pending)
       if (failure) {

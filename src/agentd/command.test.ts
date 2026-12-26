@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { FakeAgentAdapter } from '../core/agent/fake'
 import { UiClient } from '../core/ui-client'
 import type { AgentInfo, Entry } from '../core/ui-protocol'
@@ -34,6 +34,23 @@ describe('run_command', () => {
     expect(await run('printf "%s" "${AGENT_TOKEN-unset}"')).toBe('Exit 0\nunset')
     expect(await run("printf '%09000d' 0")).toBe('Exit 0\n[earlier output omitted]\n' + '0'.repeat(8000))
     await expect(run('echo oops >&2; exit 3')).rejects.toThrow('Exit 3\noops')
+  })
+
+  it('sends repeated silent heartbeats only to the preview and stops at exit', async () => {
+    vi.useFakeTimers()
+    try {
+      const previews: string[] = []
+      const result = runCommand(command('sleep 0.1; echo done'), process.cwd(), new AbortController().signal, text => previews.push(text))
+      vi.advanceTimersByTime(9999)
+      expect(previews).toEqual([])
+      vi.advanceTimersByTime(10001)
+      expect(previews).toEqual(['Still running · 10s elapsed', 'Still running · 20s elapsed'])
+      await expect(result).resolves.toBe('Exit 0\ndone\n')
+      vi.advanceTimersByTime(30000)
+      expect(previews).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('interrupts a running process group on abort', async () => {
