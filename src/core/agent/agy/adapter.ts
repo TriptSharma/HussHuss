@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { CONTROL_SOCKET_ENV, MCP_SERVER } from '../../control-protocol'
+import { CONTROL_SOCKET_ENV, MCP_SERVER, RUN_COMMAND } from '../../control-protocol'
 import { locateTool, missingToolError } from '../../tools/current'
 import { type AgentAdapter, type AgentSession, type Capabilities, type LaunchConfig, type MessageID, type ModelChoice, type SessionRef, AgentError } from '../interface'
 import { askCli } from '../ask-cli'
@@ -48,6 +48,13 @@ export const agentName = (agent: AgentName) => `${MCP_SERVER}-${agent}`
 /** `skills: []` keeps any skills you have in `~/.agents`, which agy reads outside --gemini-dir, away from it. */
 export const agentFile = (agent: AgentName): string =>
   `---\nname: ${agentName(agent)}\ndescription: A ${MCP_SERVER} agent${agent === 'reader' ? ' that only reads' : ''}.\ntools: [${TOOLS[agent].join(', ')}]\nskills: []\n---\n`
+
+// agy lists MCP names but otherwise directs the model to read a schema file first.
+const COMMAND_INSTRUCTIONS = [
+  `For shell commands use call_mcp_tool directly with ServerName="${MCP_SERVER}", ToolName="${RUN_COMMAND.name}" and Arguments={"command":"..."}.`,
+  `The schema is provided here, so skip the schema file read for this tool. ${RUN_COMMAND.description}`,
+  `Arguments schema: ${JSON.stringify(RUN_COMMAND.inputSchema)}`,
+].join(' ')
 
 const LEVELS = ['low', 'medium', 'high', 'xhigh']
 const LEVEL = /-(low|medium|high|xhigh)$/
@@ -136,10 +143,11 @@ export class AgyAdapter implements AgentAdapter {
     const agent: AgentName = config.readOnly ? 'reader' : mcp ? 'writer' : 'writer-shell'
     const model = config.model ?? this.options.model
     const effort = config.effort ?? (config.model ? undefined : this.options.effort)
+    const instructions = agent === 'writer' ? [config.instructions, COMMAND_INSTRUCTIONS].filter(Boolean).join('\n\n') : config.instructions
     const spec: AgyStart = {
       ...start,
       mcpServers: this.mcpServers(config.readOnly),
-      ...(config.instructions ? { instructions: config.instructions } : {}),
+      ...(instructions ? { instructions } : {}),
       ...(model ? { model } : {}),
       ...(effort ? { effort } : {}),
     }
