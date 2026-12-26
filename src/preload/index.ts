@@ -32,6 +32,7 @@ const api: HussHussAPI = {
   models: () => invoke('agents:models'),
   setModel: (agent, kind, model, effort) => invoke('agent:setModel', agent, kind, model, effort),
   newChat: (kind, project) => invoke('agents:new', kind, project),
+  pickFolder: () => invoke('dialog:pickFolder'),
   watch(agent, listener) {
     // Entries that arrive before the backlog are already in it.
     let ready = false
@@ -57,6 +58,8 @@ const api: HussHussAPI = {
   setProjectSettings: (agent, script, review) => invoke('agent:setProjectSettings', agent, script, review),
   setReview: (agent, on) => invoke('agent:setReview', agent, on),
   allowTools: (agent, tools) => invoke('agent:allowTools', agent, tools),
+  files: (agent, folders) => invoke('agent:files', agent, folders),
+  history: (agent) => invoke('agent:history', agent),
   discardInfo: (agent) => invoke('agent:discardInfo', agent),
   discard: (agent) => invoke('agent:discard', agent),
   reviewDiff: (merge) => invoke('review:diff', merge),

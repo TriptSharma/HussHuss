@@ -199,18 +199,29 @@ export function serveAgents(window: () => BrowserWindow): void {
   ipcMain.handle('agent:setModel', (_event, agent: unknown, kind: unknown, model: unknown, effort: unknown) =>
     call({ type: 'setModel', agent: String(agent), kind: kind as AgentKind, model: String(model), effort: effort == null ? undefined : String(effort) }),
   )
-  ipcMain.handle('agents:new', async ({ sender }, kind: unknown, project: unknown) => {
-    if (!(await kinds()).includes(kind as AgentKind)) throw new Error('Unknown agent kind')
-    // Another chat in a project you already have (T68): its own session branch, and no questions, as you answered them for the first.
-    if (project !== undefined) {
-      if (typeof project !== 'string' || !agents.some((a) => a.project === project)) throw new Error('Unknown project')
-      return call({ type: 'launch', kind: kind as AgentKind, name: basename(project), workingDirectory: project, readOnly: false })
-    }
+  // The New chat page's Open folder… (T71): only a folder you picked here, or a project a chat already has, starts a chat.
+  const pickedFolders = new Set<string>()
+  const pickFolder = async (sender: Electron.WebContents) => {
     const window = BrowserWindow.fromWebContents(sender)
     const options: Electron.OpenDialogOptions = { title: 'Choose the project folder', properties: ['openDirectory', 'createDirectory'] }
     const picked = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)
     const folder = picked.filePaths[0]
     if (picked.canceled || !folder) return undefined
+    pickedFolders.add(folder)
+    return folder
+  }
+  ipcMain.handle('dialog:pickFolder', ({ sender }) => pickFolder(sender))
+  ipcMain.handle('agents:new', async ({ sender }, kind: unknown, project: unknown) => {
+    if (!(await kinds()).includes(kind as AgentKind)) throw new Error('Unknown agent kind')
+    if (project !== undefined && typeof project !== 'string') throw new Error('Unknown project')
+    // Another chat in a project you already have (T68): its own session branch, and no questions, as you answered them for the first.
+    if (project !== undefined && agents.some((a) => a.project === project)) {
+      return call({ type: 'launch', kind: kind as AgentKind, name: basename(project), workingDirectory: project, readOnly: false })
+    }
+    if (project !== undefined && !pickedFolders.has(project)) throw new Error('Unknown project')
+    const window = BrowserWindow.fromWebContents(sender)
+    const folder = project ?? (await pickFolder(sender))
+    if (!folder) return undefined
     // The main agent coordinates and reads; its sub-agents do the writing (DESIGN.md §6).
     const launch = (git?: 'ask' | 'init') => call({ type: 'launch', kind: kind as AgentKind, name: basename(folder), workingDirectory: folder, readOnly: false, git })
     try {
@@ -261,6 +272,8 @@ export function serveAgents(window: () => BrowserWindow): void {
     call({ type: 'allowTools', agent: String(agent), tools: Array.isArray(tools) ? tools.map(String) : [] }),
   )
   ipcMain.handle('agent:setReview', (_event, agent: unknown, on: unknown) => call({ type: 'setReview', agent: String(agent), on: on === true }))
+  ipcMain.handle('agent:files', (_event, agent: unknown, folders: unknown) => call({ type: 'files', agent: String(agent), folders: Array.isArray(folders) ? folders.map(String) : [] }))
+  ipcMain.handle('agent:history', (_event, agent: unknown) => call({ type: 'history', agent: String(agent) }))
   ipcMain.handle('agent:discardInfo', (_event, agent: unknown) => call({ type: 'discardInfo', agent: String(agent) }))
   ipcMain.handle('agent:discard', (_event, agent: unknown) => call({ type: 'discard', agent: String(agent) }))
   ipcMain.handle('review:diff', (_event, merge: unknown) => call({ type: 'reviewDiff', merge: String(merge) }))
