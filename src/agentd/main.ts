@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
+import { AgyAdapter } from '../core/agent/agy/adapter'
 import { ClaudeCodeAdapter } from '../core/agent/claude/adapter'
 import { CodexAdapter } from '../core/agent/codex/adapter'
 import { FakeAgentAdapter } from '../core/agent/fake'
@@ -32,6 +33,10 @@ const mcp = { script: join(__dirname, 'mcp.js'), socket: control }
 // Codex agents' own CODEX_HOME (T46); Codex refuses one that doesn't exist, `codex login` included.
 const codexHome = join(dirname(socket), 'codex')
 mkdirSync(codexHome, { recursive: true, mode: 0o700 })
+// The app's own agy folder (G4): the Gemini API key its agents use, apart from the user's own agy login, and (G3) its
+// --gemini-dir, with the settings, custom agents and conversations.
+const agyHome = join(dirname(socket), 'agy')
+mkdirSync(agyHome, { recursive: true, mode: 0o700 })
 const hub = new RunnerHub(join(dirname(socket), 'runner.sock'))
 // Once an update has replaced the app under this agentd, its runners would start from the new build: refuse
 // until the new app replaces this agentd (I5). Not under `npm run dev`, where the executable is node_modules' Electron.
@@ -47,10 +52,11 @@ const adaptersFor = (report: ToolReport) => {
   // A tmux found later is used once; replacing one in use waits for a restart (Agentd.useTools).
   const tmuxPath = report.tools.tmux.path
   if (!tmux && tmuxPath) tmux = new TmuxServer(new Tmux(tmuxConfig, undefined, tmuxPath))
-  const { claude, codex } = report.tools
+  const { claude, codex, agy } = report.tools
   return {
     'claude-code': tmux && claude.path ? new ClaudeCodeAdapter({ tmux, script: runner, hub, mcp, claude: claude.path, refuseStart }) : undefined,
     codex: tmux && codex.path ? new CodexAdapter({ tmux, script: runner, hub, mcp, codex: codex.path, home: codexHome, refuseStart }) : undefined,
+    agy: tmux && agy.path ? new AgyAdapter({ tmux, script: runner, hub, mcp, agy: agy.path, home: agyHome, refuseStart }) : undefined,
   }
 }
 const host = nodeHost()
@@ -70,7 +76,7 @@ tools
       hub,
       worktrees: new WorktreeManager(join(dirname(socket), 'worktrees')),
       tools,
-      doctor: new AgentdDoctor(tools, host, undefined, codexHome),
+      doctor: new AgentdDoctor(tools, host, undefined, codexHome, agyHome),
     })
     return agentd.listen(socket)
   }) // refuses when another agentd answers, so the runner socket is free after it

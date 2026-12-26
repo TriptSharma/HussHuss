@@ -1,9 +1,9 @@
 // The common agent interface (DESIGN.md §4). Everything outside an adapter sees only these types;
 // no code outside an adapter checks which CLI it is talking to.
 
-export type AgentKind = 'claude-code' | 'codex' | 'fake'
+export type AgentKind = 'claude-code' | 'codex' | 'agy' | 'fake'
 
-/** The CLI's own session: a Claude Code session id or a Codex thread id. Known from launch on. */
+/** The CLI's own session: a Claude Code session id, a Codex thread id or an agy session id. Known from launch on. */
 export interface SessionRef {
   kind: AgentKind
   id: string
@@ -14,7 +14,12 @@ export type MessageID = string
 export type RequestID = string
 export type ToolCallID = string
 
+export type ProviderIssue = 'quota' | 'overload'
+
 export interface AgentAdapter {
+  monitorProvider?(agentID: string, notify: (issue: ProviderIssue) => void): { progress(): void; close(failure?: string): void }
+  /** Wrapper for app-run commands, preserving the CLI's execution boundary. */
+  command?(command: string): { summary: string; argv: string[]; env?: Record<string, string> }
   readonly kind: AgentKind
   /** Its CLI's name, as the app and spawn_agent show it (T63). */
   readonly label: string

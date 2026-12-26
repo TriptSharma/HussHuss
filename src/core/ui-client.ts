@@ -23,6 +23,7 @@ export class UiClient {
     private readonly handlers: {
       agents(agents: AgentInfo[]): void
       backlog(agent: string, entries: Entry[]): void
+      commandOutput?(agent: string, id: string, output: string): void
       entry(agent: string, entry: Entry): void
       /** Raw terminal bytes, base64-encoded. */
       terminal?(agent: string, data: string): void
@@ -84,6 +85,8 @@ export class UiClient {
         return this.handlers.agents(push.agents)
       case 'backlog':
         return this.handlers.backlog(push.agent, push.entries)
+      case 'commandOutput':
+        return this.handlers.commandOutput?.(push.agent, push.id, push.output)
       case 'entry':
         return this.handlers.entry(push.agent, push.entry)
       case 'terminal':

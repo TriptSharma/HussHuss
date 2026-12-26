@@ -1,7 +1,7 @@
 #!/bin/zsh
 # The user check (I7): is HussHuss ready to start a chat on this Mac? The same checklist as the app's setup screen
-# (HussHuss › Setup…), from a terminal: tmux (the copy bundled with the app), git, Claude Code and Codex, and whether
-# each CLI is signed in. Also checks the app itself: where it is, its signature, and macOS's quarantine flag.
+# (HussHuss › Setup…), from a terminal: tmux (the copy bundled with the app), git, Claude Code, Codex and Antigravity, and whether
+# each CLI is signed in (for Antigravity: whether a Gemini API key is stored). Also checks the app itself: where it is, its signature, and macOS's quarantine flag.
 # Safe to run more than once: it installs nothing and changes no setting.
 #
 # Usage: doctor.sh [--app <path to HussHuss.app>] [--source] [--local] [--json]

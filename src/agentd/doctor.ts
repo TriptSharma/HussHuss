@@ -1,5 +1,6 @@
 import { join } from 'node:path'
-import { type AgentCli, type DoctorReport, type InstallContext, SIGN_IN_STATUS_ARGS, type SignIn, diagnose, findAction, parseClaudeSignIn, parseCodexSignIn } from '../core/doctor'
+import { hasGeminiKey, writeGeminiKey } from '../core/agent/agy/key'
+import { AGENT_CLIS, type AgentCli, type DoctorReport, type InstallContext, SIGN_IN_STATUS_ARGS, type SignIn, diagnose, findAction, parseClaudeSignIn, parseCodexSignIn } from '../core/doctor'
 import type { DiscoveryHost } from '../core/tools'
 import { platformFor } from '../core/tools/platform'
 import type { ToolReport } from '../core/tools/types'
@@ -25,13 +26,15 @@ export class AgentdDoctor {
     private readonly timeoutMs = SIGN_IN_TIMEOUT_MS,
     /** HussHuss's own Codex folder (T46): Codex's sign-in is checked, and done, there, as its agents run. */
     private readonly codexHome?: string,
+    /** HussHuss's own agy folder (G4): holds the Gemini API key its agents sign in with. */
+    private readonly agyHome?: string,
   ) {}
 
   /** The checklist now; with `rescan`, after looking for the tools again (Check again). */
   async run(rescan = false): Promise<DoctorReport> {
     const report = rescan ? await this.tools.rescan() : this.tools.report()
     const signIns: Partial<Record<AgentCli, SignIn>> = {}
-    await Promise.all((['claude', 'codex'] as const).map(async (cli) => report.tools[cli].path && (signIns[cli] = await this.signIn(cli, report.tools[cli].path, report))))
+    await Promise.all(AGENT_CLIS.map(async (cli) => report.tools[cli].path && (signIns[cli] = await this.signIn(cli, report.tools[cli].path, report))))
     this.latest = diagnose(report, signIns, this.installContext(report))
     return this.latest
   }
@@ -60,7 +63,16 @@ export class AgentdDoctor {
     return platformFor().shell(this.host)
   }
 
+  /** Stores the Gemini API key agy's agents use. Resolves with the new checklist; the key goes no further. */
+  async setGeminiKey(key: string): Promise<DoctorReport> {
+    if (!this.agyHome) throw new Error("this agentd has no folder for Antigravity's key")
+    writeGeminiKey(this.agyHome, key)
+    return this.run()
+  }
+
   private async signIn(cli: AgentCli, path: string, report: ToolReport): Promise<SignIn> {
+    // agy has no usable sign-in status: what matters is whether a key is stored.
+    if (cli === 'agy') return { state: this.agyHome && hasGeminiKey(this.agyHome) ? 'signedIn' : 'signedOut' }
     const result = await this.host.run(path, SIGN_IN_STATUS_ARGS[cli], { timeoutMs: this.timeoutMs, env: this.environment(report) })
     return cli === 'claude' ? parseClaudeSignIn(result) : parseCodexSignIn(result)
   }

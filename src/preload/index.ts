@@ -36,6 +36,7 @@ const api: HussHussAPI = {
   watch(agent, listener) {
     // Entries that arrive before the backlog are already in it.
     let ready = false
+    const offOutput = on('agent:commandOutput', (id: string, commandOutput: { id: string; output: string }) => id === agent && ready && listener({ commandOutput }))
     const offEntry = on('agent:entry', (id: string, entry: Entry) => id === agent && ready && listener({ entry }))
     const offBacklog = on('agent:backlog', (id: string, backlog: Entry[]) => {
       if (id !== agent) return
@@ -43,10 +44,11 @@ const api: HussHussAPI = {
       listener({ backlog })
     })
     void invoke('agent:watch', agent)
-    return () => (offEntry(), offBacklog())
+    return () => (offOutput(), offEntry(), offBacklog())
   },
   send: (agent, text) => invoke('agent:send', agent, text),
   respond: (agent, request, answer) => invoke('agent:respond', agent, request, answer),
+  providerChoice: (agent, issue, choice) => invoke('agent:providerChoice', agent, issue, choice),
   interrupt: (agent) => invoke('agent:interrupt', agent),
   stop: (agent) => invoke('agent:stop', agent),
   handoff: (agent, task, kind) => invoke('agent:handoff', agent, task, kind),
@@ -66,6 +68,7 @@ const api: HussHussAPI = {
   decideReview: (merge, report, approve, feedback, rejected) => invoke('review:decide', merge, report, approve, feedback, rejected),
   doctor: (rescan) => invoke('setup:doctor', rescan === true),
   runFix: (check, action) => invoke('setup:runFix', check, action),
+  setGeminiKey: (key) => invoke('setup:setGeminiKey', key),
   closeSetup: () => invoke('setup:close'),
   choosePath: (tool) => invoke('setup:choosePath', tool),
   moveToApplications: () => invoke('setup:moveToApplications'),

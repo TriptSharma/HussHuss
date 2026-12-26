@@ -6,7 +6,7 @@
 #
 # Checks Node and npm (package.json's devEngines), the project's dependencies, git and the Command Line Tools,
 # and Homebrew's tmux, which `npm run dev` and the tmux tests use (the packaged app brings its own, I3). Then it
-# runs the user check on the development build: scripts/doctor.sh --source (Claude Code, Codex and their sign-in).
+# runs the user check on the development build: scripts/doctor.sh --source (Claude Code, Codex, Antigravity and their sign-in).
 # Users of the installed app want scripts/doctor.sh (npm run doctor), or HussHuss › Setup… in the app.
 
 set -u

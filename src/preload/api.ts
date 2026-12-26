@@ -5,13 +5,13 @@ import type { AgentFiles, AgentInfo, CliModels, Commit, DiscardInfo, DoctorCheck
 export type { AgentFiles, AgentInfo, CliModels, Commit, DiscardInfo, DoctorCheck, DoctorReport, Entry, FileChange, FixAction, PendingReview, ProjectSettings, SearchHit, SessionHistory, Spent, TaskInfo, TeamMessage, ToolName }
 
 /** `backlog` (every entry so far) arrives first on each watch, then one `entry` per event. */
-export type Update = { backlog: Entry[] } | { entry: Entry }
+export type Update = { commandOutput: { id: string; output: string } } | { backlog: Entry[] } | { entry: Entry }
 
 /** Where a click on a notification takes you (T39): an agent's chat, or the review queue. */
 export type OpenTarget = { agent: string } | { review: true }
 
 /** What the app menu's shortcuts ask the window to do (T41). */
-export type Command = 'newChat' | 'newCodexChat' | 'switcher' | 'search' | 'stop' | 'fork' | 'tree' | 'terminal' | 'setup'
+export type Command = 'newChat' | 'newCodexChat' | 'newAgyChat' | 'switcher' | 'search' | 'stop' | 'fork' | 'tree' | 'terminal' | 'setup'
 
 /** The in-app updater (I5), for the status bar. */
 export type UpdateStatus =
@@ -61,6 +61,7 @@ export interface HussHussAPI {
   /** Resumes an ended chat first, from its stored session. */
   send(agent: string, text: string): Promise<void>
   respond(agent: string, request: RequestID, answer: Answer): Promise<void>
+  providerChoice(agent: string, issue: string, choice: AgentKind | 'dismiss' | 'stop'): Promise<void>
   interrupt(agent: string): Promise<void>
   stop(agent: string): Promise<void>
   /** A new chat holding the agent's conversation up to and including its message `message`, sent `text` if given (an edited message). Without `message` it starts empty. */
@@ -96,6 +97,8 @@ export interface HussHussAPI {
   doctor(rescan?: boolean): Promise<DoctorReport>
   /** Runs a fix's command in a terminal of its own; resolves with its id for `openTerminal`. Fails without tmux. */
   runFix(check: DoctorCheck['id'], action: string): Promise<string>
+  /** Stores the Gemini API key for Antigravity's agents; resolves with the new checks. The key isn't read back. */
+  setGeminiKey(key: string): Promise<DoctorReport>
   /** Closes the setup terminals. */
   closeSetup(): Promise<void>
   /** Asks for the tool's executable and uses it (`setToolOverride`); resolves with the new checks, or undefined when cancelled. */

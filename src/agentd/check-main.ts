@@ -30,7 +30,9 @@ async function main(): Promise<number> {
   // Codex agents' own CODEX_HOME (T46), which agentd makes on start: Codex refuses one that doesn't exist, `codex login` included.
   const codexHome = join(dirname(socket), 'codex')
   mkdirSync(codexHome, { recursive: true, mode: 0o700 })
-  result ??= await checkLocally({ host: nodeHost(), overrides: readOverrides(join(dirname(socket), 'husshuss.db')), bundledTmux: values['bundled-tmux'], codexHome })
+  const agyHome = join(dirname(socket), 'agy')
+  mkdirSync(agyHome, { recursive: true, mode: 0o700 })
+  result ??= await checkLocally({ host: nodeHost(), overrides: readOverrides(join(dirname(socket), 'husshuss.db')), bundledTmux: values['bundled-tmux'], codexHome, agyHome })
   const selfTest = await tmuxSelfTest(result.tools, config)
 
   if (values.json) {

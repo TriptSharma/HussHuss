@@ -26,18 +26,18 @@ export function lineState(check: DoctorCheck): LineState {
 /** The fixes to offer on a line. A line that passes only keeps Choose path… (and Sign in again, for a sign-in). */
 export function lineActions(check: DoctorCheck): FixAction[] {
   if (check.status !== 'ok') return check.actions
-  return check.actions.filter((action) => action.kind === 'choosePath' || action.kind === 'signIn')
+  return check.actions.filter((action) => action.kind === 'choosePath' || action.kind === 'signIn' || action.kind === 'geminiKey')
 }
 
-const NAMES = { claude: 'Claude Code', codex: 'Codex' } as const
+const NAMES = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity' } as const
 
 /** The sentence above the Start button. */
 export function summary(report: DoctorReport): string {
   const missing = report.checks.filter((c) => c.required && c.status === 'missing' && (c.id === 'tmux' || c.id === 'git')).map((c) => c.title)
-  if (report.ready) return `Ready. You can start chats with ${report.usable.map((cli) => NAMES[cli]).join(' and ')}.`
+  if (report.ready) return `Ready. You can start chats with ${report.usable.map((cli) => NAMES[cli]).join(report.usable.length > 2 ? ', ' : ' and ')}.`
   const parts: string[] = []
   if (missing.length) parts.push(`HussHuss needs ${missing.join(' and ')}`)
-  if (report.usable.length === 0) parts.push('install and sign in to Claude Code or Codex (one is enough)')
+  if (report.usable.length === 0) parts.push('install and sign in to Claude Code, Codex or Antigravity (one is enough)')
   const text = parts.join(', and ')
   return text.charAt(0).toUpperCase() + text.slice(1) + '.'
 }

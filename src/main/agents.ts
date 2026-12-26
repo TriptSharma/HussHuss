@@ -89,6 +89,7 @@ const handlers = {
     } else if (left !== waiting) onWaiting((waiting = left))
   },
   backlog: (agent: string, entries: unknown) => broadcast('agent:backlog', agent, entries),
+  commandOutput: (agent: string, id: string, output: string) => broadcast('agent:commandOutput', agent, { id, output }),
   entry: (agent: string, entry: unknown) => broadcast('agent:entry', agent, entry),
   terminal: (agent: string, data: string) => broadcast('terminal:data', agent, Buffer.from(data, 'base64')),
   closed() {
@@ -255,6 +256,7 @@ export function serveAgents(window: () => BrowserWindow): void {
   ipcMain.handle('agent:respond', (_event, agent: unknown, request: unknown, answer: unknown) =>
     call({ type: 'respond', agent: String(agent), request: String(request), answer: answer as Answer }),
   )
+  ipcMain.handle('agent:providerChoice', (_event, agent, issue, choice) => call({ type: 'providerChoice', agent: String(agent), issue: String(issue), choice }))
   ipcMain.handle('agent:interrupt', (_event, agent: unknown) => call({ type: 'interrupt', agent: String(agent) }))
   ipcMain.handle('agent:stop', (_event, agent: unknown) => call({ type: 'stop', agent: String(agent) }))
   ipcMain.handle('agent:handoff', (_event, agent, task, kind) => call({ type: 'handoff', agent: String(agent), task: String(task), kind }))
@@ -284,6 +286,7 @@ export function serveAgents(window: () => BrowserWindow): void {
   const doctor = async (rescan: boolean) => withAppLocation((await call({ type: 'doctor', rescan })) as DoctorReport)
   ipcMain.handle('setup:doctor', (_event, rescan: unknown) => doctor(rescan === true))
   ipcMain.handle('setup:runFix', async (_event, check: unknown, action: unknown) => ((await call({ type: 'runFix', check: String(check) as DoctorCheck['id'], action: String(action) })) as { terminal: string }).terminal)
+  ipcMain.handle('setup:setGeminiKey', async (_event, key: unknown) => withAppLocation((await call({ type: 'setGeminiKey', key: String(key) })) as DoctorReport))
   ipcMain.handle('setup:close', () => call({ type: 'closeSetup' }))
   ipcMain.handle('setup:choosePath', async ({ sender }, tool: unknown) => {
     const name = String(tool) as ToolName

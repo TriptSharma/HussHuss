@@ -14,7 +14,7 @@ export const projectName = (agent: AgentInfo): string => agent.project?.split('/
 
 /** Status in words (T58): a main chat that finished its turn is waiting for your next message. */
 export function statusWord(agent: AgentInfo, main: boolean): string {
-  if (agent.requests?.length) return 'Needs you'
+  if (agent.providerIssue || agent.requests?.length) return 'Needs you'
   switch (agent.status) {
     case 'idle':
       return main ? 'Your turn' : 'Idle'
@@ -32,7 +32,7 @@ export function statusWord(agent: AgentInfo, main: boolean): string {
 
 /** An agent's state as a chip (T58): `tone` colours it. A request comes first, then a merge waiting for review. */
 export function badge(agent: AgentInfo, main = false): { word: string; tone: string } {
-  if (agent.requests?.length) return { word: 'Needs you', tone: 'waitingInput' }
+  if (agent.providerIssue || agent.requests?.length) return { word: 'Needs you', tone: 'waitingInput' }
   if (agent.pendingMerge) return { word: 'Ready to merge', tone: 'review' }
   return { word: statusWord(agent, main), tone: agent.status }
 }
@@ -74,12 +74,12 @@ export function board(agents: AgentInfo[]): Record<Column, AgentInfo[]> {
   const byID = new Map(agents.map((a) => [a.id, a]))
   const columns: Record<Column, AgentInfo[]> = { needsYou: [], working: [], review: [], finished: [] }
   for (const agent of [...agents].reverse()) {
-    if (agent.requests?.length) columns.needsYou.push(agent)
+    if (agent.providerIssue || agent.requests?.length) columns.needsYou.push(agent)
     else if (agent.pendingMerge) columns.review.push(agent)
     else if (agent.status === 'running' || agent.status === 'waitingInput' || agent.status === 'waitingPermission') columns.working.push(agent)
     else if (rootOf(agent, byID) === agent) columns.finished.push(agent)
   }
-  const since = (a: AgentInfo) => Math.min(...(a.requests ?? []).map((r) => r.since))
+  const since = (a: AgentInfo) => Math.min(a.providerIssue?.since ?? Infinity, ...(a.requests ?? []).map((r) => r.since))
   columns.needsYou.sort((a, b) => since(a) - since(b))
   return columns
 }

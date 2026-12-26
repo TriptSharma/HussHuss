@@ -2,6 +2,8 @@ import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
 import { basename } from 'node:path'
 import { createInterface } from 'node:readline'
 import { parseArgs } from 'node:util'
+import { GEMINI_KEY_HOME_ENV, readGeminiKey } from '../core/agent/agy/key'
+import { type AgyStart, AgyProtocol } from '../core/agent/agy/protocol'
 import { ClaudeProtocol } from '../core/agent/claude/protocol'
 import { type CodexStart, CodexProtocol } from '../core/agent/codex/protocol'
 import type { AgentEvent } from '../core/agent/interface'
@@ -27,6 +29,7 @@ if (!values.hub || !values.agent || !command) {
 function protocolFor(kind: string | undefined): CliProtocol {
   if (kind === 'claude-code') return new ClaudeProtocol(process.cwd())
   if (kind === 'codex' && values.start) return new CodexProtocol(process.cwd(), JSON.parse(values.start) as CodexStart)
+  if (kind === 'agy' && values.start) return new AgyProtocol(process.cwd(), JSON.parse(values.start) as AgyStart)
   process.stderr.write(`unknown protocol: ${kind}\n`)
   process.exit(2)
 }
@@ -84,8 +87,10 @@ function onCommand(message: RunnerCommand): void {
 /** Starts the CLI once agentd has handed over the agent's token, which the CLI passes to the app's MCP shim. */
 function startCli(token: string | undefined): void {
   // Without the variable that makes Electron run as Node.
-  const { ELECTRON_RUN_AS_NODE: _, ...environment } = process.env
-  const child = spawn(command!, args, { env: { ...environment, ...(token ? { AGENT_TOKEN: token } : {}) }, stdio: ['pipe', 'pipe', 'pipe'] })
+  const { ELECTRON_RUN_AS_NODE: _, [GEMINI_KEY_HOME_ENV]: keyHome, ...environment } = process.env
+  // agy's Gemini API key, read here: in the window's environment it would be on tmux's command line.
+  const key = keyHome ? readGeminiKey(keyHome) : undefined
+  const child = spawn(command!, args, { env: { ...environment, ...(token ? { AGENT_TOKEN: token } : {}), ...(key ? { GEMINI_API_KEY: key } : {}) }, stdio: ['pipe', 'pipe', 'pipe'] })
   cli = child
   child.stderr.on('data', (chunk: Buffer) => (stderr = (stderr + chunk.toString()).slice(-4000)))
   child.stdin.on('error', () => undefined) // the CLI exited; 'close' reports it

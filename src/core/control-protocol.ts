@@ -19,6 +19,23 @@ export const MCP_SERVER = 'husshuss'
 /** The env var that tells the shim where the control socket is. */
 export const CONTROL_SOCKET_ENV = 'HUSSHUSS_CONTROL'
 
+export const RUN_COMMAND = {
+  name: 'run_command',
+  // Keep the first shell command available without loading every MCP schema in Claude.
+  _meta: { 'anthropic/alwaysLoad': true },
+  description: 'Run a finite foreground shell command in your working directory. Waits for exit and returns the exit status and last 8000 characters of output. No polling needed.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      command: { type: 'string' },
+      timeout_seconds: { type: 'integer', minimum: 1, maximum: 1800, description: 'Execution deadline after approval, within the 30-minute total call limit. Prefer this to sleep and kill.' },
+      wait_reason: { type: 'string', description: 'Explain an intentional fixed delay or polling loop only when foreground completion cannot replace it.' },
+    },
+    required: ['command'],
+    additionalProperties: false,
+  },
+} as const
+
 export const TOOLS = [
   {
     name: 'spawn_agent',
@@ -32,7 +49,7 @@ export const TOOLS = [
       properties: {
         task: { type: 'string', description: 'Everything the sub-agent needs: it sees nothing of this conversation.' },
         name: { type: 'string', description: 'A short name for it, shown in the app.' },
-        agent_type: { type: 'string', enum: ['claude-code', 'codex'], description: 'Which CLI runs it: Claude Code or Codex. Default: the same as you.' },
+        agent_type: { type: 'string', enum: ['claude-code', 'codex', 'agy'], description: 'Which CLI runs it: Claude Code, Codex or Antigravity (agy). Default: the same as you.' },
         model: { type: 'string', description: "Which model it runs. Default: its CLI's default." },
         task_id: { type: 'string', description: "A task from the task list for it to do: it becomes the task's assignee, and the task inProgress." },
         after: {
@@ -226,10 +243,11 @@ export interface CliChoice {
 }
 
 /** The tools with spawn_agent's CLIs and models filled in from what agentd has installed (T63). */
-export function toolsFor(clis: CliChoice[]): object[] {
+export function toolsFor(clis: CliChoice[], commands = false): object[] {
   const choices = clis.map((c) => `${c.kind} (${c.label})`).join(', ')
   const models = clis.map((c) => (c.models ? `${c.label}: ${c.models.map((m) => `${m.id}, ${m.note}`).join('; ')}.` : `${c.label}: any model name it accepts.`)).join(' ')
-  return TOOLS.map((tool) =>
+  const tools = commands ? [...TOOLS, RUN_COMMAND] : TOOLS
+  return tools.map((tool) =>
     tool.name !== 'spawn_agent'
       ? tool
       : {

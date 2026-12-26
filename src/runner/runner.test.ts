@@ -207,6 +207,13 @@ describe('Runner, when the CLI exits or stops', () => {
     cli({ type: 'messageStarted', id: 'm3' })
     expect(toCli).toEqual(['user:one', 'interrupt', 'user:two', 'user:three'])
   })
+
+  it('sends a Stop at once to a CLI that takes it at any time (agy, G3)', () => {
+    const { runner, toCli } = setup(Object.assign(new EchoProtocol(), { interruptsAnyTime: true }))
+    runner.send(user('one'))
+    expect(runner.interrupt()).toBe(true)
+    expect(toCli).toEqual(['user:one', 'interrupt'])
+  })
 })
 
 describe('paneAnswer', () => {

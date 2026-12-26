@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
-import type { DoctorCheck, DoctorReport } from '../core/doctor'
+import { CLI_LABEL, type DoctorCheck, type DoctorReport } from '../core/doctor'
 import { Tmux } from '../core/tmux/tmux'
 import { type DiscoveryHost, TOOL_NAMES, type ToolName, type ToolReport, setCurrentTools } from '../core/tools'
 import { UiClient, UiError } from '../core/ui-client'
@@ -53,11 +53,11 @@ export function readOverrides(storePath: string): Partial<Record<ToolName, strin
 }
 
 /** The checklist computed here, the way agentd would: the same discovery (with the bundled tmux, if any) and the same doctor. */
-export async function checkLocally(options: { host: DiscoveryHost; overrides: Partial<Record<ToolName, string>>; bundledTmux?: string; signInTimeoutMs?: number; codexHome?: string }): Promise<CheckResult> {
+export async function checkLocally(options: { host: DiscoveryHost; overrides: Partial<Record<ToolName, string>>; bundledTmux?: string; signInTimeoutMs?: number; codexHome?: string; agyHome?: string }): Promise<CheckResult> {
   const store: OverrideStore = { toolOverrides: () => options.overrides, setToolOverride: () => undefined }
   const tools = new AgentdTools(store, options.host, () => undefined, { bundledTmux: options.bundledTmux })
   const scanned = await tools.start()
-  const report = await new AgentdDoctor(tools, options.host, options.signInTimeoutMs, options.codexHome).run()
+  const report = await new AgentdDoctor(tools, options.host, options.signInTimeoutMs, options.codexHome, options.agyHome).run()
   return { report, tools: scanned, source: 'local' }
 }
 
@@ -111,6 +111,7 @@ export function formatChecks(checks: DoctorCheck[], color = false): string[] {
     if (check.status === 'ok') continue
     for (const action of check.actions) {
       if (action.kind === 'install' || action.kind === 'signIn') lines.push(`        ${action.label}: ${action.command}`)
+      if (action.kind === 'geminiKey') lines.push(`        Get a Gemini API key at ${action.url}, then paste it in HussHuss › Setup…`)
       if (action.kind === 'choosePath') lines.push(`        Or set its path: HussHuss › Setup… › Choose path…`)
     }
   }
@@ -120,7 +121,7 @@ export function formatChecks(checks: DoctorCheck[], color = false): string[] {
 /** The closing line, matching the setup screen's summary. */
 export function summary(report: DoctorReport, selfTest?: DoctorCheck): string {
   if (selfTest && selfTest.status !== 'ok') return 'Not ready: tmux failed its self-test.'
-  if (report.ready) return `Ready. You can start chats with ${report.usable.map((cli) => (cli === 'claude' ? 'Claude Code' : 'Codex')).join(' and ')}.`
+  if (report.ready) return `Ready. You can start chats with ${report.usable.map((cli) => CLI_LABEL[cli]).join(' and ')}.`
   const failed = report.checks.filter((check) => check.required && check.status === 'missing').map((check) => check.title)
   return `Not ready: ${failed.join(', ') || 'see above'}.`
 }

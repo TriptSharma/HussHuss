@@ -1,3 +1,4 @@
+import { commandOptions, QuotaError, runCommand } from './command'
 import { chatContext, handoffContext, historyPage } from './handoff-context'
 import { route, type RoutingSignal } from './routing'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
@@ -74,7 +75,12 @@ interface Agent {
   reported?: boolean
   /** Its status, from its events so far. */
   tracker: AgentStatusTracker
-  /** Its open ask_user questions, by request id: call with the user's answer, or with none to withdraw it. */
+  /** Failures by command for this turn. A terminal quota error consumes the remaining retries. */
+  failures?: Map<string, number>
+  monitor?: ReturnType<NonNullable<AgentAdapter['monitorProvider']>>
+  /** Live previews go only to UI watchers. */
+  commands?: Map<string, { controller: AbortController; output: string }>
+  /** Open local questions and command approvals. An absent answer withdraws the card. */
   asks: Map<string, (answer?: Answer) => void>
   /** Who gets the result of its next turn, when send_to_agent started it: the sender, not its parent. */
   replyTo?: Agent
@@ -194,7 +200,8 @@ function oneOf<T extends string>(value: unknown, values: readonly T[], name: str
 /** An agent's role, and for a CLI that reads messages mid-turn, that it does (T64). */
 const instructionsFor = (readOnly: boolean, steer: boolean, parent?: Agent, worktree?: WorktreeRow) => {
   const role = !parent ? (readOnly ? COORDINATOR : LEAD) : worktree ? WORKER : readOnly ? READER : undefined
-  return role && steer ? `${role} ${MID_TURN}` : role
+  const commands = !readOnly && 'Use HussHuss run_command for shell commands. Run finite commands in the foreground. HussHuss streams output to the user and returns the result on exit. Use timeout_seconds instead of sleeping, polling or killing a process. Batch related tests in one invocation and rerun only failing checks. Stop on exhausted quota. Do not retry unchanged failures without diagnosing them.'
+  return [role, role && steer && MID_TURN, commands].filter(Boolean).join(' ')
 }
 
 /** A report as the parent reads it, with the result. */
@@ -399,6 +406,7 @@ export class Agentd {
         agent.info.attachCommand = this.attachCommand(window.id)
         agent.session = reattachRunner(this.hub, this.tmux, stored.id, window.id, stored.sessionRef, adapter.capabilities, open)
         this.byToken.set(stored.tokenHash, agent)
+        if (midTurn(agent.info.status)) this.monitorProvider(agent)
         agent.drained = this.pump(agent)
         continue
       }
@@ -511,7 +519,7 @@ export class Agentd {
       if (this.tmux && (await this.tmux.windows()).some(w => w.agentID === info.id && !w.isDead)) throw new Error('Previous writer is still running')
       await agent.files
       const entries = this.store.entries(info.id)
-      const context = task === undefined ? chatContext(entries, first!.text) : handoffContext(entries, this.taskView(agent, active[0]!), this.store.checkpoint(info.id, task))
+      const context = task === undefined ? chatContext(entries, first?.text ?? 'Continue the unfinished request. Check existing progress before repeating work.') : handoffContext(entries, this.taskView(agent, active[0]!), this.store.checkpoint(info.id, task))
       const token = randomBytes(16).toString('hex')
       const { model, effort } = first ?? (kind === info.kind ? info : {}) // another CLI doesn't know this one's models
       const session = await adapter.launch({ agentID: info.id, name: info.name, workingDirectory: info.workingDirectory,
@@ -700,6 +708,7 @@ export class Agentd {
 
   /** Stops listening and drops every client: server.close alone waits for them to hang up. */
   async close(): Promise<void> {
+    for (const agent of this.agents.values()) agent.monitor?.close()
     for (const socket of this.sockets) socket.destroy()
     await Promise.all(this.servers.map((server) => new Promise((resolve) => server.close(resolve))))
     await Promise.all([...this.agents.values()].map((agent) => agent.files)) // a snapshot's git still writing in a worktree
@@ -763,19 +772,21 @@ export class Agentd {
       }
       const caller = typeof call.token === 'string' ? this.byToken.get(hash(call.token)) : undefined
       if (!caller) return reply({ text: 'unknown agent token', isError: true })
-      this.callTool(caller, call.tool, call.args ?? {}).then(
+      this.callTool(caller, call.tool, call.args ?? {}, socket).then(
         (text) => reply({ text }),
         (error: unknown) => reply({ text: error instanceof Error ? error.message : String(error), isError: true }),
       )
     })
   }
 
-  private async callTool(caller: Agent, tool: string, args: Record<string, unknown>): Promise<string> {
+  private async callTool(caller: Agent, tool: string, args: Record<string, unknown>, socket: Socket): Promise<string> {
     if (this.switching.has(caller.info.id)) throw new Error('Handoff in progress')
     switch (tool) {
       case 'tools':
         // Not a tool itself: the MCP shim's tools/list, with the CLIs installed and their models (T63).
-        return JSON.stringify(toolsFor(this.kinds().map((kind) => ({ kind, label: this.adapters[kind]!.label, models: this.adapters[kind]!.models }))))
+        return JSON.stringify(toolsFor(this.kinds().map((kind) => ({ kind, label: this.adapters[kind]!.label, models: this.adapters[kind]!.models })), !caller.readOnly && !!this.adapters[caller.info.kind]?.command))
+      case 'run_command':
+        return this.command(caller, args, socket)
       case 'spawn_agent': {
         const task = typeof args.task === 'string' ? args.task.trim() : ''
         if (!task) throw new Error('spawn_agent needs a task')
@@ -1203,6 +1214,68 @@ export class Agentd {
     )
   }
 
+  private async command(agent: Agent, args: Record<string, unknown>, socket: Socket): Promise<string> {
+    const { command } = args
+    const adapter = this.adapters[agent.info.kind]
+    if (!midTurn(agent.info.status) || agent.readOnly || !adapter?.command) throw new Error('Shell commands unavailable for this agent')
+    if (typeof command !== 'string' || !command.trim() || command.includes('\0')) throw new Error('Expected a shell command')
+    const cwd = agent.info.workingDirectory
+    const { seconds, wait, reason } = commandOptions(command, args)
+    const key = hash(command.trim())
+    const failures = (agent.failures ??= new Map<string, number>())
+    const checkBudget = () => {
+      const count = failures.get(key) ?? 0
+      if (count === Infinity) throw new Error('Quota exhausted for this command. Do not retry it this turn.')
+      if (count >= 3) throw new Error('This command failed three times this turn. Stop retrying and report the failure or change the approach.')
+    }
+    checkBudget()
+    const spec = adapter.command(command)
+    const id = ASK + 'command-' + randomUUID()
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    const timer = setTimeout(cancel, ASK_SECONDS * 1000)
+    socket.once('close', cancel)
+    const running = { controller, output: '' }
+    const commands = (agent.commands ??= new Map())
+    commands.set(id, running)
+    const publish = (output: string) => {
+      running.output = output
+      for (const watcher of agent.watchers) watcher.send({ type: 'commandOutput', agent: agent.info.id, id, output })
+    }
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const withdraw = () => finish()
+        const finish = (answer?: Answer) => {
+          if (!agent.asks.delete(id)) return
+          controller.signal.removeEventListener('abort', withdraw)
+          if (answer) agent.answers.set(id, answer)
+          this.emit(agent, { type: 'requestResolved', id })
+          if (answer?.type === 'allow') resolve()
+          else reject(new Error('Command denied or withdrawn'))
+        }
+        controller.signal.addEventListener('abort', withdraw, { once: true })
+        agent.asks.set(id, finish)
+        const summary = wait ? `${spec.summary} · ${wait} requested` : spec.summary
+        const inputJSON = JSON.stringify({ cwd, command, timeout_seconds: seconds, ...(wait && { wait_reason: reason }) })
+        this.emit(agent, { type: 'request', request: { id, kind: { type: 'permission', tool: 'run_command', summary, inputJSON } } })
+      })
+      checkBudget()
+      try {
+        const result = await runCommand(spec, cwd, controller.signal, publish, seconds)
+        if (failures.get(key) !== Infinity) failures.delete(key)
+        return result
+      } catch (error) {
+        if (!controller.signal.aborted) failures.set(key, error instanceof QuotaError ? Infinity : (failures.get(key) ?? 0) + 1)
+        throw error
+      }
+    } finally {
+      clearTimeout(timer)
+      socket.off('close', cancel)
+      commands.delete(id)
+      if (running.output) publish('')
+    }
+  }
+
   /** ask_user: a question card in the agent's chat. Waits for the answer, up to ASK_SECONDS or the end of the agent's turn. */
   private askUser(agent: Agent, question: string, options: string[]): Promise<string> {
     if (!question) throw new Error('ask_user needs a question')
@@ -1271,6 +1344,23 @@ export class Agentd {
         } satisfies AgentdHello
       case 'launch':
         return this.launch(request.kind, request.name, request.workingDirectory, request.readOnly ?? false, undefined, request.git)
+      case 'providerChoice': {
+        const agent = this.agent(request.agent)
+        const { info } = agent
+        const issue = info.providerIssue
+        if (!issue || issue.id !== request.issue) throw new Error('This provider warning is no longer active.')
+        if (request.choice === 'dismiss' || request.choice === 'stop') {
+          delete info.providerIssue
+          this.broadcastAgents()
+          if (request.choice === 'stop' && midTurn(info.status)) await agent.session.interrupt()
+          return
+        }
+        if (!issue.alternatives.includes(request.choice)) throw new Error('CLI unavailable')
+        const active = this.store.tasks(info.id).filter(t => t.assignee === info.id && t.status === 'inProgress')
+        const task = active[0]?.id
+        await this.handoff(agent, task, request.choice)
+        return
+      }
       case 'handoff':
         return this.handoff(this.agent(request.agent), request.task, request.kind)
       case 'models':
@@ -1304,6 +1394,10 @@ export class Agentd {
         const agent = this.agent(request.agent)
         const ask = agent.asks.get(request.request)
         if (ask) {
+          if (agent.commands?.has(request.request)) {
+            if (request.answer.type !== 'allow' && request.answer.type !== 'deny') throw new AgentError('answerDoesNotMatchRequest', 'Allow or deny this command.')
+            return ask(request.answer)
+          }
           if (request.answer.type !== 'answers' || request.answer.answers.length !== 1) throw new AgentError('answerDoesNotMatchRequest', 'Answer the question with one answer.')
           return ask(request.answer)
         }
@@ -1315,8 +1409,11 @@ export class Agentd {
           throw error
         })
       }
-      case 'interrupt':
-        return this.agent(request.agent).session.interrupt()
+      case 'interrupt': {
+        const agent = this.agent(request.agent)
+        for (const command of agent.commands?.values() ?? []) command.controller.abort()
+        return agent.session.interrupt()
+      }
       case 'stop':
         return this.agent(request.agent).session.stop()
       case 'fork':
@@ -1378,6 +1475,9 @@ export class Agentd {
         const agent = this.known(request.agent)
         agent.watchers.add(connection)
         connection.send({ type: 'backlog', agent: request.agent, entries: this.store.entries(request.agent) })
+        for (const [id, { output }] of agent.commands ?? []) {
+          if (output) connection.send({ type: 'commandOutput', agent: request.agent, id, output })
+        }
         return
       }
       case 'openTerminal': {
@@ -1415,6 +1515,8 @@ export class Agentd {
         return this.toolsHost().setOverride(request.tool, request.path === null || request.path === undefined || request.path === '' ? null : String(request.path))
       case 'doctor':
         return this.doctorHost().run(request.rescan === true)
+      case 'setGeminiKey':
+        return this.doctorHost().setGeminiKey(String(request.key))
       case 'runFix':
         return this.runFix(String(request.check), String(request.action))
       case 'closeSetup':
@@ -1829,6 +1931,21 @@ export class Agentd {
     return `${name} was sent back with your changes.`
   }
 
+  private monitorProvider(agent: Agent) {
+    const { info } = agent
+    agent.monitor?.close()
+    agent.monitor = this.adapters[info.kind]?.monitorProvider?.(info.id, reason => {
+      if (this.switching.has(info.id)) return
+      const alternatives = this.kinds().filter(kind => kind !== 'fake' && kind !== info.kind)
+      info.providerIssue = { id: randomUUID(), reason, since: Date.now(), alternatives }
+      // A final ACP failure can arrive after the turn has already ended. Only cancel live retries.
+      if (reason === 'overload' && agent.monitor && midTurn(info.status)) {
+        void agent.session.interrupt().catch(error => console.warn('Failed to cancel overloaded turn', error))
+      }
+      this.broadcastAgents()
+    })
+  }
+
   private async pump(agent: Agent): Promise<void> {
     const session = agent.session
     for await (const event of session.events) if (session === agent.session) this.emit(agent, event)
@@ -1836,8 +1953,24 @@ export class Agentd {
 
   /** Records one of the agent's events, from its session or from agentd itself (ask_user), and passes it on. */
   private emit(agent: Agent, event: AgentEvent): void {
-    // An ask_user question can't outlive the turn that asked it.
-    if (event.type === 'turnFinished' || event.type === 'ended') for (const withdraw of [...agent.asks.values()]) withdraw()
+    const before = agent.info.providerIssue
+    if (event.type === 'turnStarted') {
+      delete agent.info.providerIssue
+      this.monitorProvider(agent)
+    } else if (before?.reason !== 'overload' && (event.type === 'messageStarted' || event.type === 'toolCallStarted' || (before && event.type === 'textDelta'))) {
+      agent.monitor?.progress()
+      delete agent.info.providerIssue
+    }
+    if (event.type === 'turnFinished' || event.type === 'ended') {
+      const failed = event.type === 'turnFinished' && event.outcome.type === 'failed' ? event.outcome.message : undefined
+      const monitor = agent.monitor
+      agent.monitor = undefined
+      monitor?.close(failed)
+      const cancelledForOverload = event.type === 'turnFinished' && event.outcome.type === 'interrupted' && before?.reason === 'overload'
+      if (!failed && !cancelledForOverload) delete agent.info.providerIssue
+      for (const command of agent.commands?.values() ?? []) command.controller.abort()
+      for (const withdraw of [...agent.asks.values()]) withdraw()
+    }
     if (event.type === 'ended') agent.cutOff = cutsOff(event.end, agent.tracker.status)
     // A permission you allowed for the session is answered at once, so it never waits for you.
     const auto = event.type === 'request' && this.autoAllow(agent, event.request)
@@ -1865,13 +1998,13 @@ export class Agentd {
     const titled = event.type === 'userMessage' && event.message.author === 'user' && !agent.info.parent && !agent.info.title
     if (titled) agent.info.title = titleOf(event.message.text)
     const read = event.type === 'userMessage' && event.message.author === 'user' && this.unqueue(agent, event.message.text)
-    if (statusChanged || requestsChanged || titled || read) this.broadcastAgents()
+    if (before !== agent.info.providerIssue || statusChanged || requestsChanged || titled || read) this.broadcastAgents()
   }
 
   /** Answers a permission request whose tool you allowed for the session. Says whether it did. */
   private autoAllow(agent: Agent, request: UserRequest): boolean {
     const { kind } = request
-    if (kind.type !== 'permission' || agent.answers.has(request.id)) return false
+    if (agent.commands?.has(request.id) || kind.type !== 'permission' || agent.answers.has(request.id)) return false
     const allowed = this.store.allowedTools(agent.info.id)
     if (!allowed.includes('*') && !allowed.includes(kind.tool)) return false
     const answer: Answer = { type: 'allow', forSession: true }
@@ -1909,6 +2042,7 @@ export class Agentd {
         // With no message of its own, the turn is the one the CLI started for what you wrote too late in the last.
         if (agent.lastSteered) agent.fromUser = agent.lastSteered
         agent.lastSteered = undefined
+        agent.failures = undefined
         agent.reportCall = undefined
         agent.reported = false
         return agent.turnText.clear()

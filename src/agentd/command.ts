@@ -1,0 +1,87 @@
+import { spawn } from 'node:child_process'
+import { waitPattern } from '../core/command-policy'
+import { cleanEnvironment } from '../core/tmux/tmux'
+
+export function commandOptions(command: string, args: Record<string, unknown>) {
+  const seconds = args.timeout_seconds ?? 1800
+  if (typeof seconds !== 'number' || !Number.isInteger(seconds) || seconds < 1 || seconds > 1800)
+    throw new Error('timeout_seconds must be an integer from 1 to 1800')
+  const wait = waitPattern(command)
+  const reason = typeof args.wait_reason === 'string' ? args.wait_reason.trim() : ''
+  if (wait && !reason)
+    throw new Error(`Detected ${wait}. Run the process in the foreground with timeout_seconds, batch related tests, or explain the required delay in wait_reason.`)
+  return { seconds, wait, reason }
+}
+
+export class QuotaError extends Error {}
+
+// A 429 alone can be transient. Require a terminal quota diagnostic, not a mention of rate limits.
+function exhausted(text: string): boolean {
+  if (/["'](?:code|type)["']\s*:\s*["'](?:insufficient_quota|billing_hard_limit_reached)["']/i.test(text)) return true
+  return /(?:\b429\b|resource_exhausted|quota exceeded for metric:)/i.test(text)
+    && /(?:insufficient_quota|billing_hard_limit_reached|requestsperday|tokensperday|daily (?:request |token )?(?:limit|quota) (?:reached|exceeded|exhausted)|quota exceeded for metric:[^\n]*limit: 0\b)/i.test(text)
+}
+
+export interface CommandSpec {
+  argv: string[]
+  env?: Record<string, string>
+}
+
+/** One foreground process group. Only the final, bounded result goes back through MCP. */
+export function runCommand({ argv, env }: CommandSpec, cwd: string, signal: AbortSignal, preview: (tail: string) => void, seconds = 1800): Promise<string> {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted()
+    const child = spawn(argv[0]!, argv.slice(1), { cwd, env: { ...cleanEnvironment(), ...env }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    let output = ''
+    let trimmed = false
+    let pending: NodeJS.Timeout | undefined
+    const collect = (chunk: string) => {
+      output += chunk
+      if (output.length > 8000) {
+        trimmed = true
+        output = output.slice(-8000)
+      }
+      pending ??= setTimeout(() => {
+        pending = undefined
+        preview(output)
+      }, 200)
+    }
+    child.stdout.setEncoding('utf8').on('data', collect)
+    let failure: Error | undefined
+    const stop = () => {
+      if (!child.pid) return
+      try { process.kill(-child.pid, 'SIGKILL') } catch { /* already exited */ }
+    }
+    const deadline = setTimeout(() => {
+      if (failure) return
+      failure = new Error(`Command exceeded its ${seconds}s execution deadline`)
+      stop()
+    }, seconds * 1000)
+    let diagnostic = ''
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+      collect(chunk)
+      const errorText = diagnostic + chunk
+      diagnostic = errorText.slice(-4096)
+      if (!failure && exhausted(errorText)) {
+        failure = new QuotaError('Provider quota exhausted. Stop retries and report the limit or use an available model.')
+        stop()
+      }
+    })
+    signal.addEventListener('abort', stop, { once: true })
+    child.once('error', reject)
+    child.once('close', (code, killed) => {
+      signal.removeEventListener('abort', stop)
+      clearTimeout(deadline)
+      clearTimeout(pending)
+      if (failure) {
+        failure.message += '\n' + output
+        return reject(failure)
+      }
+      if (code !== 0 && exhausted(output)) return reject(new QuotaError('Provider quota exhausted. Do not retry.\n' + output))
+      const result = [signal.aborted ? 'Command cancelled or timed out' : killed ? 'Signal ' + killed : 'Exit ' + code,
+        trimmed ? '[earlier output omitted]' : '', output].filter(Boolean).join('\n')
+      if (signal.aborted || code !== 0) reject(new Error(result))
+      else resolve(result)
+    })
+  })
+}

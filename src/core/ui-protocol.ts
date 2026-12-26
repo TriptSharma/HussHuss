@@ -1,4 +1,4 @@
-import type { AgentEvent, AgentKind, AgentStatus, Answer, Capability, ModelChoice, RequestID, RequestKind, TokenUsage, UserRequest } from './agent/interface'
+import type { AgentEvent, AgentKind, AgentStatus, ProviderIssue, Answer, Capability, ModelChoice, RequestID, RequestKind, TokenUsage, UserRequest } from './agent/interface'
 import type { CheckID } from './doctor'
 import type { ToolName } from './tools/types'
 
@@ -55,6 +55,7 @@ export interface CliModels {
 }
 
 export interface AgentInfo {
+  providerIssue?: { id: string; reason: ProviderIssue; since: number; alternatives: AgentKind[] }
   handoff?: { strategy?: 'D' | 'I2' | null; estimate?: number | null; task: string | null; previous: AgentKind; current: AgentKind; trigger: string; at: number }
   id: string
   name: string
@@ -237,6 +238,7 @@ export type UiCall =
   | { type: 'launch'; kind: AgentKind; name: string; workingDirectory: string; readOnly?: boolean; git?: 'ask' | 'init' }
   | { type: 'send'; agent: string; text: string }
   | { type: 'respond'; agent: string; request: RequestID; answer: Answer }
+  | { type: 'providerChoice'; agent: string; issue: string; choice: AgentKind | 'dismiss' | 'stop' }
   | { type: 'interrupt'; agent: string }
   | { type: 'stop'; agent: string }
   /** Starts a new process for an ended agent's stored session, with the same id and history. Resolves with its AgentInfo. */
@@ -306,6 +308,8 @@ export type UiCall =
    * `{terminal}`, an id `openTerminal` shows like an agent's. Fails when there's no tmux: the window then offers to copy the command.
    */
   | { type: 'runFix'; check: CheckID; action: string }
+  /** Stores the Gemini API key agy's agents use (G4). Resolves with the new `DoctorReport`; the key is never sent back. */
+  | { type: 'setGeminiKey'; key: string }
   /** Closes every setup terminal. */
   | { type: 'closeSetup' }
   /** Exits agentd. Its agents keep running in tmux, and the next agentd reattaches them. */
@@ -314,6 +318,7 @@ export type UiCall =
 export type UiRequest = UiCall & { id: number }
 
 export type UiPush =
+  | { type: 'commandOutput'; agent: string; id: string; output: string }
   | { type: 'reply'; id: number; result?: unknown; error?: { code: string; message: string } }
   /** Sent on connect and whenever an agent is added or changes status. */
   | { type: 'agents'; agents: AgentInfo[] }

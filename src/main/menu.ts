@@ -32,7 +32,7 @@ export function setAppMenu(updates: { check(): void; prerelease: boolean; setPre
     },
     {
       label: 'File',
-      submenu: [item('New Chat', 'CmdOrCtrl+N', 'newChat'), item('New Codex Chat', 'Alt+CmdOrCtrl+N', 'newCodexChat'), separator, item('Go to Chat…', 'CmdOrCtrl+K', 'switcher'), item('Search Chats', 'CmdOrCtrl+F', 'search'), separator, { role: 'close' }],
+      submenu: [item('New Chat', 'CmdOrCtrl+N', 'newChat'), item('New Codex Chat', 'Alt+CmdOrCtrl+N', 'newCodexChat'), item('New Antigravity Chat', 'Alt+Shift+CmdOrCtrl+N', 'newAgyChat'), separator, item('Go to Chat…', 'CmdOrCtrl+K', 'switcher'), item('Search Chats', 'CmdOrCtrl+F', 'search'), separator, { role: 'close' }],
     },
     { role: 'editMenu' },
     { label: 'Chat', submenu: [item('Stop', 'CmdOrCtrl+.', 'stop'), item('Fork from Last Reply', 'CmdOrCtrl+D', 'fork')] },
