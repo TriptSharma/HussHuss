@@ -1,5 +1,4 @@
-// The pane's input line, fed raw terminal bytes (DESIGN.md §3.3, spikes/FINDINGS.md "Pane input
-// spike"). Raw mode avoids the terminal's 1024-byte line limit; bracketed paste keeps a pasted block,
+// The pane's input line, fed raw terminal bytes (DESIGN.md §3.3). Raw mode avoids the terminal's 1024-byte line limit; bracketed paste keeps a pasted block,
 // newlines included, as one part of one message.
 
 const PASTE_START = '\x1b[200~'

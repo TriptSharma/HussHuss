@@ -18,7 +18,7 @@ import {
 import { askCli } from '../ask-cli'
 import { type RunnerOptions, startRunner } from '../runner-link'
 
-// Claude Code through agent-runner in stream-json mode (spike T04, spikes/FINDINGS.md). The runner
+// Claude Code through agent-runner in stream-json mode (spike T04). The runner
 // speaks the protocol (./protocol.ts); this file only builds the command line.
 
 const BASE_ARGS = [
