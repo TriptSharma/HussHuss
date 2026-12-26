@@ -32,6 +32,7 @@ const api: HussHussAPI = {
   models: () => invoke('agents:models'),
   setModel: (agent, kind, model, effort) => invoke('agent:setModel', agent, kind, model, effort),
   newChat: (kind, project) => invoke('agents:new', kind, project),
+  pickFolder: () => invoke('dialog:pickFolder'),
   watch(agent, listener) {
     // Entries that arrive before the backlog are already in it.
     let ready = false

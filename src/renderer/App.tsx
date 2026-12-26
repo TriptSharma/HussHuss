@@ -8,6 +8,7 @@ import { AgentsContext, ChatItem } from './ChatItem'
 import { Flow } from './Flow'
 import { chatMenu, lastReply } from './commands'
 import { ModelPicker } from './ModelPicker'
+import { NewChat } from './NewChat'
 import { RequestCard, allowTool } from './RequestCard'
 import { ReviewQueue } from './ReviewQueue'
 import { SearchResults, Switcher } from './Search'
@@ -42,7 +43,7 @@ export function App() {
   const [error, setError] = useState<string>()
   const [starting, setStarting] = useState<AgentKind>()
   // The board is home (T58); a chat, or the review of a merge, opens from it.
-  const [view, setView] = useState<'board' | 'chat' | 'review' | 'flow'>('board')
+  const [view, setView] = useState<'board' | 'chat' | 'review' | 'flow' | 'new'>('board')
   const [reviewing, setReviewing] = useState<string>()
   // A session's team (T58): its drawer on the board (C2), or its flow (C3).
   const [team, setTeam] = useState<{ root: string; tab: TeamTab }>()
@@ -124,27 +125,35 @@ export function App() {
       setView((v) => (v === 'board' ? 'chat' : v))
       setTimeout(() => searchBox.current?.select())
     }
-    if (command === 'newChat' && kinds.includes('claude-code')) newChat('claude-code')
-    if (command === 'newCodexChat' && kinds.includes('codex')) newChat('codex')
+    if (command === 'newChat') pickNewChat(undefined, kinds.includes('claude-code') ? 'claude-code' : undefined)
+    if (command === 'newCodexChat' && kinds.includes('codex')) pickNewChat(undefined, 'codex')
     if (command === 'tree' && agent && view === 'chat') setTree(!treeRef.current)
   }
   useEffect(() => window.husshuss.onCommand((command) => commands.current?.(command)), [])
-  // New chat asks which CLI when there's more than one, in a native menu.
-  // With `project`, another chat in that folder, without the folder picker (T68).
-  const pickNewChat = (project?: string) =>
-    kinds.length === 1 ? newChat(kinds[0]!, project) : void window.husshuss.menu(kinds.map((kind) => ({ id: kind, label: kindLabel[kind] }))).then((kind) => kind && newChat(kind as AgentKind, project))
+  // New chat opens its page (T71), with the project and CLI chosen if given: a project's + button, or ⌘N / ⌥⌘N.
+  const [newFor, setNewFor] = useState<{ project?: string; kind?: AgentKind; n: number }>({ n: 0 })
+  const pickNewChat = (project?: string, kind?: AgentKind) => {
+    setError(undefined)
+    setNewFor(({ n }) => ({ project, kind, n: n + 1 }))
+    setView('new')
+  }
 
-  // The project's setup script can take minutes, so the button says it's starting.
-  const newChat = (kind: AgentKind, project?: string) => {
+  // The project's setup script can take minutes, so the page says it's starting. Your first message goes once it has.
+  const newChat = (kind: AgentKind, project: string, text: string) => {
     setError(undefined)
     setStarting(kind)
     window.husshuss
       .newChat(kind, project)
-      .then((info) => info && open(info.id), fail)
+      .then(async (info) => {
+        if (!info) return
+        open(info.id)
+        if (text) await window.husshuss.send(info.id, text)
+      })
+      .catch(fail)
       .finally(() => setStarting(undefined))
   }
   const newChatButton = (
-    <button type="button" className="new-chat" disabled={!!starting || kinds.length === 0} title="⌘N: Claude Code · ⌥⌘N: Codex" onClick={() => pickNewChat()}>
+    <button type="button" className="new-chat" disabled={!!starting} title="⌘N: Claude Code · ⌥⌘N: Codex" onClick={() => pickNewChat()}>
       {starting ? 'Starting…' : 'New chat'}
     </button>
   )
@@ -161,7 +170,7 @@ export function App() {
   return (
     <div className="app">
       {view === 'board' || (view === 'flow' && !flowRoot) ? (
-        <Board agents={agents} kindLabel={kindLabel} open={open} review={review} newChat={newChatButton} newChatIn={starting || kinds.length === 0 ? undefined : pickNewChat} error={error} fail={fail} team={team} setTeam={setTeam} flow={showFlow} />
+        <Board agents={agents} kindLabel={kindLabel} open={open} review={review} newChat={newChatButton} newChatIn={starting ? undefined : pickNewChat} error={error} fail={fail} team={team} setTeam={setTeam} flow={showFlow} />
       ) : flowRoot ? (
         <Flow
           root={flowRoot}
@@ -177,7 +186,7 @@ export function App() {
         <div className="panes">
           <aside className="sidebar">
             {/* Laid out as option A's mockup, with All agents for the board (T58). */}
-            <button type="button" className="new-chat side-new" disabled={!!starting || kinds.length === 0} title="⌘N: Claude Code · ⌥⌘N: Codex" onClick={() => pickNewChat()}>
+            <button type="button" className="new-chat side-new" aria-pressed={view === 'new'} disabled={!!starting} title="⌘N: Claude Code · ⌥⌘N: Codex" onClick={() => pickNewChat()}>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
                 <path d="M12 5v14M5 12h14" />
               </svg>
@@ -238,7 +247,7 @@ export function App() {
                     <h2>
                       {project}
                       {rows[0]!.agent.project && (
-                        <button type="button" className="project-new" disabled={!!starting || kinds.length === 0} title={`New chat in ${project}`} aria-label={`New chat in ${project}`} onClick={() => pickNewChat(rows[0]!.agent.project)}>
+                        <button type="button" className="project-new" disabled={!!starting} title={`New chat in ${project}`} aria-label={`New chat in ${project}`} onClick={() => pickNewChat(rows[0]!.agent.project)}>
                           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
                             <path d="M12 5v14M5 12h14" />
                           </svg>
@@ -271,10 +280,12 @@ export function App() {
                 ))}
               </nav>
             )}
-            {error && <p className="notice error">{error}</p>}
+            {error && view !== 'new' && <p className="notice error">{error}</p>}
             <UpdateItem />
           </aside>
-          {view === 'review' ? (
+          {view === 'new' ? (
+            <NewChat key={newFor.n} agents={agents} clis={clis} initialKind={newFor.kind} initialProject={newFor.project} starting={!!starting} error={error} start={newChat} fail={fail} />
+          ) : view === 'review' ? (
             <ReviewQueue key={reviewing} agents={agents} initial={reviewing} />
           ) : agent ? (
             <AgentsContext.Provider value={byID}>
