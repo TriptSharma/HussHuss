@@ -427,6 +427,9 @@ describe('Agentd', () => {
     expect(notes.get('doer')).not.toContain('a coordinator')
     expect(notes.get('writer')).toContain('submit_work')
     expect(notes.get('reader')).toContain('read-only sub-agent')
+    // Ponytail's ruleset goes to the agents that write, not to the read-only ones.
+    expect(notes.get('writer')).toContain('Ponytail, lazy senior dev mode')
+    expect(notes.get('reader')).not.toContain('Ponytail')
     expect(reader.text).toContain('It is read-only.')
     // A writer it starts still gets its own worktree, not the folder the reader shares with the lead.
     const delegate = await control('reader', 'spawn_agent', { task: 'reply ok', name: 'delegate' })

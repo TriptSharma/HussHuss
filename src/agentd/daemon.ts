@@ -1,5 +1,6 @@
 import { commandOptions, QuotaError, runCommand } from './command'
 import { chatContext, handoffContext, historyPage } from './handoff-context'
+import { PONYTAIL } from './ponytail'
 import { route, type RoutingSignal } from './routing'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -201,7 +202,8 @@ function oneOf<T extends string>(value: unknown, values: readonly T[], name: str
 const instructionsFor = (readOnly: boolean, steer: boolean, parent?: Agent, worktree?: WorktreeRow) => {
   const role = !parent ? (readOnly ? COORDINATOR : LEAD) : worktree ? WORKER : readOnly ? READER : undefined
   const commands = !readOnly && 'Use HussHuss run_command for shell commands. Run finite commands in the foreground. HussHuss streams output to the user and returns the result on exit. Use timeout_seconds instead of sleeping, polling or killing a process. Batch related tests in one invocation and rerun only failing checks. Stop on exhausted quota. Do not retry unchanged failures without diagnosing them.'
-  return [role, role && steer && MID_TURN, commands].filter(Boolean).join(' ')
+  // Ponytail's ruleset for every agent that writes code; on its own lines, as it's markdown.
+  return [[role, role && steer && MID_TURN, commands].filter(Boolean).join(' '), !readOnly && PONYTAIL].filter(Boolean).join('\n\n')
 }
 
 /** A report as the parent reads it, with the result. */
