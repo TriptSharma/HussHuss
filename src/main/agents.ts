@@ -186,16 +186,16 @@ export function serveAgents(window: () => BrowserWindow): void {
     if (opening) sender.send('app:open', opening)
     opening = undefined
   })
-  // The kinds agentd can run: the CLIs that are installed, and the fake agent in development.
+  // The kinds agentd can run: the CLIs that are installed.
   const hello = async () => (await call({ type: 'hello' })) as { kinds: AgentKind[]; labels?: Record<string, string> }
-  const kinds = async () => (await hello()).kinds.filter((kind) => kind !== 'fake' || !app.isPackaged)
+  const kinds = async () => (await hello()).kinds
   // Each with its CLI's name from its adapter (T63).
   ipcMain.handle('agents:kinds', async () => {
     const { labels } = await hello()
     return (await kinds()).map((kind) => ({ kind, label: labels?.[kind] ?? kind }))
   })
-  // The picker's models (T69); fake ones only in development, as with the kinds.
-  ipcMain.handle('agents:models', async () => ((await call({ type: 'models' })) as CliModels[]).filter(({ kind }) => kind !== 'fake' || !app.isPackaged))
+  // The picker's models (T69).
+  ipcMain.handle('agents:models', async () => call({ type: 'models' }) as Promise<CliModels[]>)
   ipcMain.handle('agent:setModel', (_event, agent: unknown, kind: unknown, model: unknown, effort: unknown) =>
     call({ type: 'setModel', agent: String(agent), kind: kind as AgentKind, model: String(model), effort: effort == null ? undefined : String(effort) }),
   )

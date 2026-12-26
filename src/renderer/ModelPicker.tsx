@@ -6,7 +6,7 @@ const title = (effort: string) => effort[0]!.toUpperCase() + effort.slice(1)
 
 /** The chat's model and effort, under the message box (T69). `clis` is undefined until the CLIs have answered. */
 export function ModelPicker({ agent, clis, kindLabel, turnRunning, fail }: { agent: AgentInfo; clis?: CliModels[]; kindLabel: Record<AgentKind, string>; turnRunning: boolean; fail: (error: unknown) => void }) {
-  const offered = (clis ?? []).filter((cli) => cli.kind !== 'fake' || agent.kind === 'fake')
+  const offered = clis ?? []
   const { kind, id, model, effort } = current(offered, agent)
   const pick = (to: AgentKind, name: string, level?: string) => void window.husshuss.setModel(agent.id, to, name, level).catch(fail)
   const value = (cli: AgentKind, name = '') => `${cli} ${name}`

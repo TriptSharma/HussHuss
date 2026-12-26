@@ -963,7 +963,9 @@ describe('Agentd', () => {
 
       // get_agent_status says what the agent is doing, with its sub-agents and last result.
       const w = JSON.parse((await control('lead', 'get_agent_status', { agent_id: id('w') })).text)
-      expect(w).toMatchObject({ name: 'w', status: 'idle', parent_id: lead.id, writes: true, sub_agents: [{ agent_id: id('ws'), name: 'ws', status: 'idle' }], last_result: 'ok' })
+      expect(w).toMatchObject({ name: 'w', status: 'idle', parent_id: lead.id, writes: true, sub_agents: [{ agent_id: id('ws'), name: 'ws', status: 'idle' }] })
+      // Under load ws's result can reach w as a message after w's turn, and w's fake echoes it: its last result then ends in "ok".
+      expect(w.last_result).toMatch(/(^|\n)ok$/)
       expect(w.meaning).toBe('Not working: waiting for a message. Its last turn finished: last_result has its result.')
 
       // send_to_agent: the direct parent's message goes as it is, and the reply comes back to the sender.

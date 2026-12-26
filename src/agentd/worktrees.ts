@@ -213,8 +213,16 @@ export class WorktreeManager {
     const discard = 'discard' in options
     return this.serial(repo, async () => {
       if (!discard && !(await isMerged(repo, branch, options.into))) throw new GitError(['branch', '-d', branch], `${branch} is not merged into ${options.into}`)
-      if (existsSync(path)) await git(repo, ['worktree', 'remove', ...(discard ? ['--force'] : []), path]) // git refuses a worktree with changes
-      else await git(repo, ['worktree', 'prune']) // its folder was deleted by hand
+      if (existsSync(path)) {
+        try {
+          await git(repo, ['worktree', 'remove', ...(discard ? ['--force'] : []), path]) // git refuses a worktree with changes
+        } catch (error) {
+          // A git command still running in the worktree can refill its admin folder after git emptied it. The folder is gone by then: prune the rest.
+          if (existsSync(path) || !String(error).includes('Directory not empty')) throw error
+          await new Promise((resolve) => setTimeout(resolve, 200))
+          await git(repo, ['worktree', 'prune'])
+        }
+      } else await git(repo, ['worktree', 'prune']) // its folder was deleted by hand
       await git(repo, ['branch', '-D', branch]) // merged, checked above, or discarded
     })
   }

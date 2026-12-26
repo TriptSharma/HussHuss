@@ -1,4 +1,4 @@
-import { closeSync, fstatSync, openSync, readSync, statSync, unwatchFile, watchFile } from 'node:fs'
+import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs'
 import type { ProviderIssue } from '../interface'
 
 // Only inspect provider diagnostics. Ordinary model output and tool results are untrusted.
@@ -60,8 +60,9 @@ export function monitorAgy(path: string, notify: (issue: ProviderIssue) => void)
       if (fd !== undefined) closeSync(fd)
     }
   }
-  const changed = () => read()
-  watchFile(path, { persistent: false, interval: 100 }, changed)
+  // Poll rather than watchFile: its first stat is async, so it misses bytes written before that stat ends.
+  const timer = setInterval(read, 100)
+  timer.unref()
   return {
     progress() {
       // A reply may beat the next filesystem notification. Discard those older retries.
@@ -76,7 +77,7 @@ export function monitorAgy(path: string, notify: (issue: ProviderIssue) => void)
         else if (/\b(?:Error|HTTP) 503\b/i.test(failure)) report('overload')
       }
       closed = true
-      unwatchFile(path, changed)
+      clearInterval(timer)
     },
   }
 }

@@ -471,7 +471,7 @@ function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen
                 </button>
               </p>
             )}
-            {items.length === 0 && <p className="muted">{agent.kind === 'fake' ? 'Try “reply hi”, “slow”, “tool”, “permission”, “question” or “plan”.' : `Working in ${agent.workingDirectory}`}</p>}
+            {items.length === 0 && <p className="muted">Working in {agent.workingDirectory}</p>}
             {(() => {
               // Your message is edited in a fork cut at the agent message before it, or in an empty chat for your first.
               let before: TextItem | undefined
@@ -609,7 +609,7 @@ function TaskChips({ agent, agents, select, fail }: { fail: (error: unknown) => 
           {assignee && task.status === 'inProgress' && <button className="chip" title="Stop this CLI and continue in a fresh session" onClick={async () => {
             try {
               const choices = await window.husshuss.kinds()
-              const kind = await window.husshuss.menu(choices.filter(c => c.kind !== 'fake' || assignee.kind === 'fake').map(c => ({ id: c.kind, label: 'Hand off to ' + c.label })))
+              const kind = await window.husshuss.menu(choices.map(c => ({ id: c.kind, label: 'Hand off to ' + c.label })))
               if (kind) { await window.husshuss.handoff(assignee.id, task.id, kind as AgentKind); select(assignee.id) }
             } catch (error) { fail(error) }
           }}>Hand off</button>}

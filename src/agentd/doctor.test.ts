@@ -223,7 +223,7 @@ describe('doctor over the UI protocol', () => {
     const { terminal } = (await client.call({ type: 'runFix', check: 'claude-signin', action: 'sign-in' })) as { terminal: string }
     expect(terminal).toBe('setup-claude-signin-sign-in')
     await client.call({ type: 'openTerminal', agent: terminal, cols: 80, rows: 24 })
-    await waitUntil('sign-in ran', () => screen.includes('SIGNIN-auth-login-OK') && screen.includes('Finished.'))
+    await waitUntil('sign-in ran', () => screen.includes('SIGNIN-auth-login-OK') && screen.includes('Finished.'), 20_000) // a login shell in tmux is slow to start on CI runners
     // Running it again replaces its window rather than adding one.
     await client.call({ type: 'closeTerminal', agent: terminal })
     await client.call({ type: 'runFix', check: 'claude-signin', action: 'sign-in' })
