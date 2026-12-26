@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { FakeAgentAdapter } from '../core/agent/fake'
@@ -111,6 +112,39 @@ describe('run_command', () => {
       await waitUntil('automatic inspection', () => results().length === 8)
       expect(results()[7]?.output).toContain('Exit 0')
       expect(events.filter(({ event }) => event.type === 'request')).toHaveLength(8)
+
+      // The wildcard alone didn't approve any shell scripts above.
+      const cards = () => events.flatMap(({ event }) => event.type === 'request' ? [event.request] : [])
+      await send(agent, 'echo first')
+      await waitUntil('shell prompt', () => cards().length === 9)
+      await client.call({ type: 'allowTools', agent, tools: ['*', 'run_command'] })
+      await waitUntil('approved pending command', () => results().length === 9)
+      expect(results().at(-1)?.output).toContain('first')
+      const start = events.length
+      await send(agent, 'echo second')
+      await waitUntil('session command', () => results().length === 10)
+      expect(results().at(-1)?.output).toContain('second')
+      expect(events.slice(start).map(e => e.status)).not.toContain('waitingPermission')
+      expect(events.slice(start).find(e => e.event.type === 'requestResolved')?.answer).toEqual({ type: 'allow', forSession: true })
+      await send(agent, '/usr/bin/nc -vz -w 1 127.0.0.1 9')
+      await waitUntil('still offline', () => results().length === 11)
+      expect(results().at(-1)?.output).toMatch(/not permitted|permission denied/i)
+
+      const task = 'call run_command ' + JSON.stringify({ command: 'echo child > child.txt' })
+      await client.call({ type: 'send', agent, text: 'call spawn_agent ' + JSON.stringify({ task, name: 'writer' }) })
+      await waitUntil('child shares grant', () => existsSync(join(dir.path, 'child.txt')) && results().length === 12)
+      const other = await launch(false)
+      await send(other, 'echo unrelated')
+      await waitUntil('separate session asks', () => cards().length === 12)
+      await client.call({ type: 'respond', agent: other, request: cards().at(-1)!.id, answer: { type: 'deny' } })
+      await waitUntil('separate session denied', () => results().length === 13)
+      expect(results().at(-1)?.isError).toBe(true)
+
+      await client.call({ type: 'allowTools', agent, tools: ['*'] })
+      await send(agent, 'echo revoked')
+      await approve('deny', 13)
+      await waitUntil('revocation', () => results().length === 14)
+      expect(results().at(-1)?.isError).toBe(true)
     } finally {
       client.close()
       await daemon.close()

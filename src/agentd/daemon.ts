@@ -2011,10 +2011,18 @@ export class Agentd {
   /** Answers a permission request whose tool you allowed for the session. Says whether it did. */
   private autoAllow(agent: Agent, request: UserRequest): boolean {
     const { kind } = request
-    if (agent.commands?.has(request.id) || kind.type !== 'permission' || agent.answers.has(request.id)) return false
+    if (kind.type !== 'permission' || agent.answers.has(request.id)) return false
     const allowed = this.store.allowedTools(agent.info.id)
-    if (!allowed.includes('*') && !allowed.includes(kind.tool)) return false
     const answer: Answer = { type: 'allow', forSession: true }
+    if (agent.commands?.has(request.id)) {
+      // The wildcard predates shell approval. Require an explicit grant, always offline.
+      if (!allowed.includes('run_command')) return false
+      // Record the request before its resolution. Only agentd owns this approval.
+      queueMicrotask(() => agent.asks.get(request.id)?.(answer))
+      return true
+    }
+    // A CLI-native tool with the same name does not use our sandbox.
+    if (kind.tool === 'run_command' || (!allowed.includes('*') && !allowed.includes(kind.tool))) return false
     agent.answers.set(request.id, answer)
     agent.session.respond(request.id, answer).catch(() => agent.answers.delete(request.id))
     return true

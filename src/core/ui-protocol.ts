@@ -83,7 +83,7 @@ export interface AgentInfo {
   next?: { kind: AgentKind; model: string; effort?: string }
   /** Every model call it made so far, added up (T61). */
   spent?: Spent
-  /** On a main chat: the tools you allowed for its whole session, sub-agents included, so they don't ask you; "*" is every tool. */
+  /** On a main chat: the tools you allowed for its whole session, sub-agents included, so they don't ask you; "*" excludes managed commands. */
   allowed?: string[]
   /** Its branch's merge, waiting for your review. */
   pendingMerge?: PendingReview
@@ -261,7 +261,7 @@ export type UiCall =
   | { type: 'setProjectSettings'; agent: string; script: string; review: boolean }
   /** The agent's own review setting. */
   | { type: 'setReview'; agent: string; on: boolean }
-  /** The tools the agent's session runs without asking you ("*": all), replacing the list. Open requests they cover are allowed. */
+  /** The tools the agent's session runs without asking you ("*" excludes managed commands), replacing the list. Open requests they cover are allowed. */
   | { type: 'allowTools'; agent: string; tools: string[] }
   /** The changes a merge waiting for review would bring, as a unified diff. */
   | { type: 'reviewDiff'; merge: string }
