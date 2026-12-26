@@ -43,7 +43,9 @@ describe('AgyAdapter (G3)', () => {
     const { cli, start, protocol } = parse(window!)
     expect(protocol).toBe('agy')
     expect(cli).toEqual(['/bin/agy', 'acp', '--disable-telemetry', '--gemini-dir', home, '--log-file', join(home, 'logs', `${config.agentID}.log`), '--agent', 'husshuss-writer'])
-    expect(start).toMatchObject({ method: 'session/new', instructions: 'Be brief.', model: 'gemini-4-hydrogen', effort: 'low' })
+    expect(start).toMatchObject({ method: 'session/new', instructions: expect.stringContaining('Be brief.'), model: 'gemini-4-hydrogen', effort: 'low' })
+    expect(start.instructions).toContain('call_mcp_tool directly with ServerName="husshuss", ToolName="run_command"')
+    expect(start.instructions).toContain('"required":["command"]')
     expect(start.mcpServers).toEqual([
       {
         name: 'husshuss',
@@ -92,11 +94,13 @@ describe('AgyAdapter (G3)', () => {
     await reader.adapter.launch({ ...configFor('/work'), readOnly: true }).catch(() => undefined)
     const { cli, start } = parse(reader.windows[0]!)
     expect(cli.at(-1)).toBe('husshuss-reader')
+    expect(start.instructions).toBeUndefined()
     expect(start.mcpServers[0].env).toContainEqual({ name: 'HUSSHUSS_COMMANDS', value: '0' })
 
     const shell = setup({ mcp: false })
     await shell.adapter.launch(configFor('/work')).catch(() => undefined)
     expect(parse(shell.windows[0]!).cli.at(-1)).toBe('husshuss-writer-shell')
+    expect(parse(shell.windows[0]!).start.instructions).toBeUndefined()
     expect(parse(shell.windows[0]!).start.mcpServers).toEqual([])
   })
 

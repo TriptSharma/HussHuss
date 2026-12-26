@@ -14,7 +14,10 @@ export type MessageID = string
 export type RequestID = string
 export type ToolCallID = string
 
+export type ProviderIssue = 'quota' | 'overload'
+
 export interface AgentAdapter {
+  monitorProvider?(agentID: string, notify: (issue: ProviderIssue) => void): { progress(): void; close(failure?: string): void }
   /** Wrapper for app-run commands, preserving the CLI's execution boundary. */
   command?(command: string): { summary: string; argv: string[]; env?: Record<string, string> }
   readonly kind: AgentKind

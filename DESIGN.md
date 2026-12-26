@@ -223,6 +223,14 @@ Each command requires its own approval, even with session-wide tool approval. Re
 
 The 30-minute deadline includes approval time. The daemon starts a foreground process group with a clean environment and no interactive input. Interrupting the turn or losing the control connection cancels the command. The UI shows an elapsed timer and receives a rolling preview separately from the event history. The CLI receives one final result with the exit status and up to 8,000 characters of combined output. Only that result enters the agent's tool history.
 
+Agents should batch related tests and rerun only failing checks. Set `timeout_seconds` (1–1800) for a shorter process deadline after approval. The overall 30-minute deadline still applies. Before approval, HussHuss checks for common polling loops and sleeps of five seconds or longer. An intentional wait requires a `wait_reason` visible on the approval card. These checks are heuristics for shell text, not a parser for scripts launched by a command.
+
+Within one agent turn, three failures of the same trimmed command block further retries. A success resets that command's failure count. A terminal quota diagnostic on stderr can stop the process group immediately. An unsuccessful exit with a terminal quota diagnostic in the output tail also blocks repeats for the rest of the turn. A generic 429 or 503 alone does not indicate exhausted quota. Read-only checks and approval still apply.
+
+### 4.4 Chat performance
+
+The Performance panel uses entry timestamps and CLI usage events. Active time is the sum of turns, excluding idle gaps. Outstanding input requests take precedence over tools, and concurrent tools occupy one interval. The chart caps reported model time at the remaining active time because some CLIs include tool waits. Unattributed time includes calls whose usage hasn't arrived. The delay count flags command text, including historical native shell calls, without claiming the delays actually ran. Updates stay in the renderer.
+
 ## 5. Data model (SQLite)
 
 | Table | Key columns |
@@ -341,6 +349,12 @@ A forked reader shares its folder. A forked writer stays under the original's pa
 - **Background helper complexity:** it adds a second process and the LaunchAgent setup. It's the price of agents that keep working while the app is closed.
 - **Electron's `RunAsNode` fuse:** hardening guides often turn it off, but the helpers need it (§3.5). If it's ever turned off, the helpers need their own Node.
 - **Disk use:** many worktrees, each running its setup script. Mitigations: cleanup after merge and a running-agent limit of 8.
+
+### Antigravity provider warnings
+
+During an agy turn, agentd watches new diagnostics in the agent's own `agy/logs/<agent>.log`. On the first observed HTTP 503, agentd requests cancellation of the live turn and offers a handoff in the chat and on the Needs you board. The offer survives cancellation. A quota diagnostic also offers a handoff. A bare 429 is insufficient. Monitoring runs locally and sends no model messages.
+
+The user can switch to another installed CLI or dismiss the offer. Waiting is an option only for a live quota warning. A failed turn leaves a warning that can be dismissed. Progress or a new turn clears the warning, and stale actions are rejected. A switch uses the existing manual handoff checks and task context, or chat context when there is no active task. Warnings stay in memory and are never automatic routing approvals.
 
 ### Choosing context at handoff
 

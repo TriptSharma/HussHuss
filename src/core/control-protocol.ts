@@ -21,8 +21,19 @@ export const CONTROL_SOCKET_ENV = 'HUSSHUSS_CONTROL'
 
 export const RUN_COMMAND = {
   name: 'run_command',
+  // Keep the first shell command available without loading every MCP schema in Claude.
+  _meta: { 'anthropic/alwaysLoad': true },
   description: 'Run a finite foreground shell command in your working directory. Waits for exit and returns the exit status and last 8000 characters of output. No polling needed.',
-  inputSchema: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'], additionalProperties: false },
+  inputSchema: {
+    type: 'object',
+    properties: {
+      command: { type: 'string' },
+      timeout_seconds: { type: 'integer', minimum: 1, maximum: 1800, description: 'Execution deadline after approval, within the 30-minute total call limit. Prefer this to sleep and kill.' },
+      wait_reason: { type: 'string', description: 'Explain an intentional fixed delay or polling loop only when foreground completion cannot replace it.' },
+    },
+    required: ['command'],
+    additionalProperties: false,
+  },
 } as const
 
 export const TOOLS = [

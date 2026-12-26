@@ -5,13 +5,30 @@ import { UiClient } from '../core/ui-client'
 import type { AgentInfo, Entry } from '../core/ui-protocol'
 import { callControl } from '../mcp/server'
 import { tempDir, waitUntil } from '../test/helpers'
-import { runCommand } from './command'
+import { commandOptions, QuotaError, runCommand } from './command'
 import { Agentd } from './daemon'
 import { Store } from './store'
 
 const command = (script: string) => ({ argv: ['/bin/sh', '-c', script], summary: 'Test shell' })
 
 describe('run_command', () => {
+  it('flags the G3 wait loops before launch and lets users review intentional delays', () => {
+    for (const script of ['probe & PID=$!; sleep 100; kill $PID', 'for t in a b; do test-suite "$t"; sleep 20; done', 'while kill -0 "$pid"; do sleep 1; done']) {
+      expect(() => commandOptions(script, {})).toThrow('timeout_seconds')
+      expect(commandOptions(script, { wait_reason: 'test backoff' }).wait).toBeTruthy()
+    }
+    for (const script of ['for url in a b; do curl "$url"; done', 'sleep 0.5', "echo 'sleep 100'", 'npm test # sleep 10', "cat <<'END'\nsleep 20\nEND", 'npm test && npm run typecheck'])
+      expect(commandOptions(script, {}).wait).toBeUndefined()
+    for (const timeout_seconds of [0, 0.1, 1801, '10']) expect(() => commandOptions('ls', { timeout_seconds })).toThrow('timeout_seconds')
+  })
+
+  it('stops terminal quota errors early, but lets transient errors recover', async () => {
+    const run = (script: string) => runCommand(command(script), process.cwd(), new AbortController().signal, () => {}, 1)
+    await expect(run('echo "Error 429: daily quota exceeded" >&2; sleep 10')).rejects.toBeInstanceOf(QuotaError)
+    await expect(run('echo "Error 429: retry in 1 second" >&2; echo recovered')).resolves.toContain('recovered')
+    await expect(run('echo "Error 503: high demand" >&2; sleep 10')).rejects.toThrow('execution deadline')
+  })
+
   it('bounds output, reports failures and excludes inherited agent credentials', async () => {
     const run = (script: string) => runCommand(command(script), process.cwd(), new AbortController().signal, () => {})
     expect(await run('printf "%s" "${AGENT_TOKEN-unset}"')).toBe('Exit 0\nunset')
@@ -28,7 +45,14 @@ describe('run_command', () => {
     const dir = await tempDir('commands')
     const control = join(dir.path, 'control.sock')
     const ui = join(dir.path, 'ui.sock')
-    const fake = Object.assign(new FakeAgentAdapter(undefined, (token, tool, args) => callControl(control, { token, tool, args })), { command })
+    // Simulate repeated calls in one turn without invoking a model.
+    const fake = Object.assign(new FakeAgentAdapter(undefined, async (token, tool, args) => {
+      const call = () => callControl(control, { token, tool, args })
+      const attempts = args.command === 'exit 7' ? 4 : args.command === quota ? 2 : 1
+      for (let i = 1; i < attempts; i++) await call()
+      return call()
+    }), { command })
+    const quota = 'echo "Error 429: daily quota exceeded" >&2; exit 1'
     const store = Store.open(':memory:')
     const daemon = new Agentd({ adapters: { fake }, store, stamp: 'test', onQuit: () => {} })
     const events: Entry[] = []
@@ -68,6 +92,22 @@ describe('run_command', () => {
       await send(await launch(true), 'echo forbidden')
       await waitUntil('refusal', () => results().length === 3)
       expect(results()[2]?.output).toContain('unavailable')
+      await send(agent, 'sleep 45')
+      await waitUntil('preflight', () => results().length === 4)
+      expect(results()[3]?.output).toContain('wait_reason')
+      await send(agent, 'exit 7')
+      for (const card of [3, 4, 5]) await approve('allow', card)
+      await waitUntil('budget', () => results().length === 5)
+      expect(results()[4]?.output).toContain('three times')
+      await send(agent, quota)
+      await approve('allow', 6)
+      await waitUntil('quota', () => results().length === 6)
+      expect(results()[5]?.output).toContain('Quota exhausted for this command')
+      await send(agent, quota)
+      await approve('deny', 7)
+      await approve('deny', 8)
+      await waitUntil('budget reset', () => results().length === 7)
+      expect(results()[6]?.output).toContain('denied')
     } finally {
       client.close()
       await daemon.close()

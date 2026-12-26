@@ -1,4 +1,4 @@
-import type { AgentEvent, AgentKind, AgentStatus, Answer, Capability, ModelChoice, RequestID, RequestKind, TokenUsage, UserRequest } from './agent/interface'
+import type { AgentEvent, AgentKind, AgentStatus, ProviderIssue, Answer, Capability, ModelChoice, RequestID, RequestKind, TokenUsage, UserRequest } from './agent/interface'
 import type { CheckID } from './doctor'
 import type { ToolName } from './tools/types'
 
@@ -55,6 +55,7 @@ export interface CliModels {
 }
 
 export interface AgentInfo {
+  providerIssue?: { id: string; reason: ProviderIssue; since: number; alternatives: AgentKind[] }
   handoff?: { strategy?: 'D' | 'I2' | null; estimate?: number | null; task: string | null; previous: AgentKind; current: AgentKind; trigger: string; at: number }
   id: string
   name: string
@@ -191,6 +192,7 @@ export type UiCall =
   | { type: 'launch'; kind: AgentKind; name: string; workingDirectory: string; readOnly?: boolean; git?: 'ask' | 'init' }
   | { type: 'send'; agent: string; text: string }
   | { type: 'respond'; agent: string; request: RequestID; answer: Answer }
+  | { type: 'providerChoice'; agent: string; issue: string; choice: AgentKind | 'dismiss' | 'stop' }
   | { type: 'interrupt'; agent: string }
   | { type: 'stop'; agent: string }
   /** Starts a new process for an ended agent's stored session, with the same id and history. Resolves with its AgentInfo. */
