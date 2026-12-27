@@ -1425,8 +1425,11 @@ describe('Agentd', () => {
       expect(await readFile(join(writer, 'calc.py'), 'utf8')).toContain('a * b')
 
       // A forked main agent gets its own session branch, from the original's as it was at the message: here, with what was merged into it.
+      // Wait for this turn's end, not an earlier one's: otherwise the fork below can land on an older message.
+      const turns = () => store.entries(lead.id).filter((e) => e.event.type === 'turnFinished').length
+      const finished = turns()
       await client.call({ type: 'send', agent: lead.id, text: 'reply hi' })
-      await waitUntil('lead reply', () => store.entries(lead.id).some((e) => e.event.type === 'turnFinished'))
+      await waitUntil('lead reply', () => turns() > finished)
       await snapshotted(lead.id)
       const leadFork = (await client.call({ type: 'fork', agent: lead.id, message: messages(lead.id).at(-1) })) as AgentInfo
       expect(leadFork).toMatchObject({ forkedFrom: lead.id, sessionBranch: expect.stringMatching(/^husshuss\/session-/) })
