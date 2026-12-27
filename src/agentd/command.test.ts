@@ -41,6 +41,9 @@ describe('run_command', () => {
     try {
       const previews: string[] = []
       const result = runCommand(command('sleep 0.1; echo done'), process.cwd(), new AbortController().signal, text => previews.push(text))
+      // The sandbox prepares its private home asynchronously. Keep virtual time
+      // frozen until the runner has installed its heartbeat and deadline.
+      await vi.waitUntil(() => vi.getTimerCount() >= 2, { interval: 0 })
       vi.advanceTimersByTime(9999)
       expect(previews).toEqual([])
       vi.advanceTimersByTime(10001)
