@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
-import type { DoctorCheck, DoctorReport, FixAction } from '../preload/api'
-import { type LineState, lineActions, lineState, summary } from './setup-logic'
+import { useEffect, useRef, useState } from 'react'
+import type { AgentCli, DoctorCheck, DoctorReport, FixAction } from '../preload/api'
+import { type LineState, lineActions, lineState, summary, updateAction } from './setup-logic'
 import { TerminalView } from './TerminalView'
 
 const MARK: Record<LineState, string> = { pass: '✓', fail: '✕', warn: '!', optional: '–' }
@@ -11,16 +11,18 @@ const message = (error: unknown) => (error instanceof Error ? error.message.repl
 /**
  * The setup screen (I2): a checklist from agentd's `doctor`, each line with its fixes. Install and Sign in run in a
  * terminal shown here, only when clicked. `onReport` hears every new checklist (the window refreshes its agent kinds);
- * `done` closes the screen, `completed` saying whether everything needed was in place.
+ * `done` closes the screen, `completed` saying whether everything needed was in place. `update` runs that CLI's update at
+ * once (the status bar's CLI update item).
  */
-export function Setup({ initial, onReport, done }: { initial?: DoctorReport; onReport: (report: DoctorReport) => void; done: (completed: boolean) => void }) {
+export function Setup({ initial, update, onReport, done }: { initial?: DoctorReport; update?: AgentCli; onReport: (report: DoctorReport) => void; done: (completed: boolean) => void }) {
   const [report, setReport] = useState(initial)
   const [checking, setChecking] = useState(false)
   const [error, setError] = useState<string>()
   const [notice, setNotice] = useState<string>()
   const [keying, setKeying] = useState(false)
   const [key, setKey] = useState('')
-  const [terminal, setTerminal] = useState<{ id: string; command: string }>()
+  const [terminal, setTerminal] = useState<{ id: string; command: string; update: boolean }>()
+  const updating = useRef(update)
 
   const use = (next: DoctorReport | undefined) => {
     if (!next) return
@@ -53,10 +55,18 @@ export function Setup({ initial, onReport, done }: { initial?: DoctorReport; onR
       window.husshuss.moveToApplications().then((moved) => !moved && setNotice('Not moved. You can also drag HussHuss to Applications in Finder and open it from there.'), (e: unknown) => setError(message(e)))
     else
       window.husshuss.runFix(line.id, action.id).then(
-        (id) => setTerminal({ id, command: action.command }),
+        (id) => setTerminal({ id, command: action.command, update: action.kind === 'update' }),
         (e: unknown) => setError(`${message(e)}`),
       )
   }
+  // Opened to update a CLI: run it once the checklist offers it.
+  useEffect(() => {
+    const line = report?.checks.find((c) => c.id === updating.current)
+    const action = report && updating.current && updateAction(report, updating.current)
+    if (!line || !action) return
+    updating.current = undefined
+    act(line, action)
+  }, [report])
 
   const saveKey = () => {
     setError(undefined)
@@ -144,7 +154,14 @@ export function Setup({ initial, onReport, done }: { initial?: DoctorReport; onR
           <p className="setup-terminal-bar">
             <code>{terminal.command}</code>
             <span className="muted">When it's finished, click Check again.</span>
-            <button type="button" onClick={() => setTerminal(undefined)}>
+            <button
+              type="button"
+              onClick={() => {
+                setTerminal(undefined)
+                // After an update, look for the CLIs again so their versions (and the status bar) catch up.
+                if (terminal.update) check(true)
+              }}
+            >
               Hide
             </button>
           </p>
