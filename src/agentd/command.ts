@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { waitPattern } from '../core/command-policy'
 import { type CommandPlan, sandboxCommand } from './command-safety'
+import { git } from './worktrees'
 
 export function commandOptions(command: string, args: Record<string, unknown>) {
   const seconds = args.timeout_seconds ?? 1800
@@ -25,11 +26,21 @@ function exhausted(text: string): boolean {
     && /(?:insufficient_quota|billing_hard_limit_reached|requestsperday|tokensperday|daily (?:request |token )?(?:limit|quota) (?:reached|exceeded|exhausted)|quota exceeded for metric:[^\n]*limit: 0\b)/i.test(text)
 }
 
+/**
+ * What git needs from outside the sandbox: who commits, and an index that is up to date. Right after a checkout
+ * git re-reads files to tell whether they changed, which fails on the ones hidden here, such as a tracked .npmrc.
+ */
+async function gitSetup(plan: CommandPlan, cwd: string): Promise<Record<string, string>> {
+  if (plan.argv.some((arg) => /\bgit\b/.test(arg))) await git(cwd, ['status', '--porcelain', '--untracked-files=no']).catch(() => undefined)
+  const user = await git(cwd, ['config', '--get-regexp', '^user\\.(name|email)$']).catch(() => '') // none set, or no git
+  return Object.fromEntries(user.split('\n').filter(Boolean).map((line) => [line.slice(0, line.indexOf(' ')), line.slice(line.indexOf(' ') + 1)]))
+}
+
 /** One foreground process group. Only the final, bounded result goes back through MCP. */
 export async function runCommand(plan: CommandPlan, cwd: string, signal: AbortSignal, preview: (tail: string) => void, seconds = 1800, repo?: string): Promise<string> {
   const temp = await mkdtemp(join(await realpath(tmpdir()), 'hh-command-'))
   try {
-    const spec = sandboxCommand(plan, cwd, temp, repo)
+    const spec = sandboxCommand(plan, cwd, temp, repo, await gitSetup(plan, cwd))
     return await execute(spec, signal, preview, seconds)
   } finally {
     await rm(temp, { recursive: true, force: true })
