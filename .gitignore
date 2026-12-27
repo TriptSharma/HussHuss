@@ -18,5 +18,3 @@ vendor/
 # Development notes kept local, not pushed
 reports/
 spikes/
-improved-prompt.md
-scripts/handoff/
