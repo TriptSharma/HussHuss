@@ -23,11 +23,14 @@ export function lineState(check: DoctorCheck): LineState {
   return check.required ? 'fail' : 'optional'
 }
 
-/** The fixes to offer on a line. A line that passes only keeps Choose path… (and Sign in again, for a sign-in). */
+/** The fixes to offer on a line. A line that passes only keeps Choose path… (and Sign in again, for a sign-in, and Update, for a CLI with a newer version). */
 export function lineActions(check: DoctorCheck): FixAction[] {
   if (check.status !== 'ok') return check.actions
-  return check.actions.filter((action) => action.kind === 'choosePath' || action.kind === 'signIn' || action.kind === 'geminiKey')
+  return check.actions.filter((action) => action.kind === 'choosePath' || action.kind === 'signIn' || action.kind === 'geminiKey' || action.kind === 'update')
 }
+
+/** The update fix of CLI `cli`'s line, when the checklist offers one. */
+export const updateAction = (report: DoctorReport, cli: string): FixAction | undefined => report.checks.find((c) => c.id === cli)?.actions.find((a) => a.kind === 'update')
 
 const NAMES = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity' } as const
 

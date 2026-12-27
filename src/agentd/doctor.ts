@@ -1,7 +1,9 @@
+import { realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { hasGeminiKey, writeGeminiKey } from '../core/agent/agy/key'
 import { AGENT_CLIS, type AgentCli, type DoctorReport, type InstallContext, SIGN_IN_STATUS_ARGS, type SignIn, diagnose, findAction, parseClaudeSignIn, parseCodexSignIn } from '../core/doctor'
 import type { DiscoveryHost } from '../core/tools'
+import { type CliUpdate, cliInstall, cliUpdate, latestUrl, readLatest, updateCommand } from '../core/update/cli'
 import { platformFor } from '../core/tools/platform'
 import type { ToolReport } from '../core/tools/types'
 import type { ToolsHost } from './tools'
@@ -15,10 +17,23 @@ export const SIGN_IN_TIMEOUT_MS = 10_000
 /** A setup terminal's id: its tmux window carries it in `@agent`, so `openTerminal` can show it like an agent's. */
 export const SETUP_TERMINAL_PREFIX = 'setup-'
 
+/** How long looking up a CLI's latest version may take. */
+export const LATEST_TIMEOUT_MS = 15_000
+
 export const setupTerminalID = (check: string, action: string) => `${SETUP_TERMINAL_PREFIX}${check}-${action}`
 
 export class AgentdDoctor {
   private latest?: DoctorReport
+  /** What the last update check found, per CLI: the latest version and its update command, for the executable it was read for. */
+  private newest: Partial<Record<AgentCli, { path: string; latest: string; command: string }>> = {}
+  /** Where an executable really is, symlinks followed: it tells how the CLI was installed. Replaced in tests. */
+  realPath = (path: string): string => {
+    try {
+      return realpathSync(path)
+    } catch {
+      return path
+    }
+  }
 
   constructor(
     private readonly tools: ToolsHost,
@@ -39,10 +54,43 @@ export class AgentdDoctor {
     return this.latest
   }
 
+  /**
+   * The CLIs with a newer version than the one found. With `check`, looks the latest versions up online first
+   * (src/core/update/cli.ts); a lookup that fails (offline, an error) is skipped quietly and keeps what it found before.
+   * Without, compares the last lookup with the tools found now, so an update that has run drops out after a rescan.
+   */
+  async updates(check = false, fetcher: typeof fetch = fetch): Promise<CliUpdate[]> {
+    const report = this.tools.report()
+    if (check) await Promise.all(AGENT_CLIS.map((cli) => this.lookUp(cli, report.tools[cli].path, fetcher)))
+    return this.known(report)
+  }
+
+  private async lookUp(cli: AgentCli, path: string | null, fetcher: typeof fetch): Promise<void> {
+    const install = path ? cliInstall(cli, this.realPath(path)) : undefined
+    const url = install && latestUrl(cli, install)
+    if (!path || !install || !url) return void delete this.newest[cli]
+    try {
+      const response = await fetcher(url, { headers: { Accept: 'application/json', 'User-Agent': 'HussHuss-updater' }, signal: AbortSignal.timeout(LATEST_TIMEOUT_MS) })
+      const latest = response.ok ? readLatest(install, await response.json()) : undefined
+      if (latest) this.newest[cli] = { path, latest, command: updateCommand(cli, path, install) }
+    } catch {
+      // offline or a bad answer: the next check tries again
+    }
+  }
+
+  private known(report: ToolReport): CliUpdate[] {
+    return AGENT_CLIS.flatMap((cli) => {
+      const found = this.newest[cli]
+      const status = report.tools[cli]
+      const update = found && found.path === status.path ? cliUpdate(cli, status.version, found.latest, found.command) : undefined
+      return update ? [update] : []
+    })
+  }
+
   /** The command of a fix, from the last checklist (or a new one): only commands agentd itself offered are ever run. */
   async command(check: string, action: string): Promise<string> {
     const found = findAction(this.latest ?? (await this.run()), check, action)
-    if (!found || (found.kind !== 'install' && found.kind !== 'signIn')) throw new Error(`There's no command ${action} for ${check}`)
+    if (!found || (found.kind !== 'install' && found.kind !== 'signIn' && found.kind !== 'update')) throw new Error(`There's no command ${action} for ${check}`)
     return found.command
   }
 
@@ -81,7 +129,7 @@ export class AgentdDoctor {
   private installContext(report: ToolReport): InstallContext {
     const platform = platformFor()
     const find = (name: string) => report.agentPath.split(platform.pathDelimiter).map((dir) => join(dir, name)).find((path) => this.host.isExecutable(path))
-    return { npm: find('npm'), brew: find('brew'), codexHome: this.codexHome }
+    return { npm: find('npm'), brew: find('brew'), codexHome: this.codexHome, updates: this.known(report) }
   }
 }
 

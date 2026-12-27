@@ -180,6 +180,30 @@ describe('doctor', () => {
     await expect(doctor.command('claude', 'rm -rf /')).rejects.toThrow()
   })
 
+  it('offers a CLI’s update once a check finds a newer version, and drops it after a rescan finds it installed', async () => {
+    const report = toolReport({ ...BASE, claude: '/opt/homebrew/bin/claude', codex: '/n/bin/codex', agy: '/Users/me/.local/bin/agy' })
+    report.tools.claude.version = '1.0.0'
+    report.tools.codex.version = '1.0.0'
+    const tools = fakeTools(report)
+    const doctor = new AgentdDoctor(tools, fakeHost({ '/opt/homebrew/bin/claude': SIGNED_IN_CLAUDE }).host)
+    doctor.realPath = (path) => ({ '/opt/homebrew/bin/claude': '/opt/homebrew/Caskroom/claude-code/1.0/claude', '/n/bin/codex': '/n/lib/node_modules/@openai/codex/bin/codex.js' })[path] ?? path
+    const asked: string[] = []
+    const fetcher = (async (url: string) => {
+      asked.push(url)
+      if (url.includes('codex')) throw new TypeError('fetch failed') // offline: skipped quietly
+      return new Response(JSON.stringify({ version: '1.2.0' }))
+    }) as typeof fetch
+    expect(await doctor.updates(true, fetcher)).toEqual([{ cli: 'claude', current: '1.0.0', latest: '1.2.0', command: 'brew upgrade --cask claude-code' }])
+    // agy's own installer has no latest version to read: it isn't looked up.
+    expect(asked).toEqual(['https://formulae.brew.sh/api/cask/claude-code.json', 'https://registry.npmjs.org/@openai/codex/latest'])
+    const line = byID(await doctor.run())['claude']!
+    expect(line.actions[0]).toEqual({ kind: 'update', id: 'update', label: 'Update to 1.2.0', command: 'brew upgrade --cask claude-code' })
+    expect(await doctor.command('claude', 'update')).toBe('brew upgrade --cask claude-code')
+    report.tools.claude.version = '1.2.0'
+    expect(await doctor.updates()).toEqual([])
+    expect(byID(await doctor.run(true))['claude']!.actions.map((a) => a.kind)).toEqual(['choosePath'])
+  })
+
   it('reads each CLI’s sign-in output', () => {
     expect(parseClaudeSignIn({ stdout: 'noise\n{"loggedIn": true}', code: 0, timedOut: false })).toEqual({ state: 'signedIn' })
     expect(parseClaudeSignIn({ stdout: 'error: unknown command auth', code: 1, timedOut: false }).state).toBe('unknown')

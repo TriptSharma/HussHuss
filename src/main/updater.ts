@@ -2,19 +2,21 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { BrowserWindow, app, dialog, ipcMain, shell } from 'electron'
+import { CLI_LABEL } from '../core/doctor'
 import { supportDir } from '../core/paths'
 import { CHECK_INTERVAL_MS, UPDATE_PUBLIC_KEY, UPDATE_REPO, updatesEnabled } from '../core/update/config'
 import { downloadRelease } from '../core/update/download'
 import { bundleOf, checkInstallable, cleanOldCopies, launchSwap, stageUpdate } from '../core/update/install'
 import { type Release, fetchReleases, newestRelease, releasesUrl } from '../core/update/release'
 import { isNewer } from '../core/update/version'
-import type { UpdateAction, UpdateState, UpdateStatus } from '../preload/api'
-import { onAgentdWaiting } from './agents'
+import type { CliUpdate, UpdateAction, UpdateState, UpdateStatus } from '../preload/api'
+import { cliUpdates, onAgentdWaiting, onToolsRescanned } from './agents'
 
 // The in-app updater (I5, docs/PLATFORMS.md §3.4). Squirrel.Mac needs a Developer ID signature, which
 // HussHuss doesn't have, so: look at GitHub Releases at start, every 12 hours and from the menu; show an
 // update in the status bar; on Install, download with Node's fetch, verify (src/core/update/verify.ts),
-// unpack beside the app, and let a detached helper swap the bundles after the app quits.
+// unpack beside the app, and let a detached helper swap the bundles after the app quits. The same checks ask agentd
+// which agent CLIs have a newer version (src/core/update/cli.ts); the setup screen runs their update commands.
 
 /** For testing against a local release: a URL that answers like GitHub's release list. */
 const apiUrl = () => process.env.HUSSHUSS_UPDATE_API_URL || releasesUrl(UPDATE_REPO)
@@ -40,7 +42,7 @@ let release: Release | undefined
 let busy = false
 
 function publish(status?: UpdateStatus, finishing?: number | null): void {
-  state = { status: status ?? state.status, finishing: finishing === null ? undefined : (finishing ?? state.finishing) }
+  state = { ...state, status: status ?? state.status, finishing: finishing === null ? undefined : (finishing ?? state.finishing) }
   for (const window of BrowserWindow.getAllWindows()) window.webContents.send('update:state', state)
 }
 
@@ -50,10 +52,30 @@ const message = (text: string, detail?: string, type: 'info' | 'warning' = 'info
   return window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options)
 }
 
-/** Looks for a newer release. `manual` (from the menu) says what it found in a dialog; otherwise only an update shows, in the status bar. */
+/**
+ * Asks agentd which agent CLIs have a newer version (`check`: looked up online first) and shows them in the status bar.
+ * Quiet when it fails: agentd may still be starting. Resolves with the updates shown.
+ */
+async function checkCliUpdates(check: boolean): Promise<CliUpdate[]> {
+  try {
+    const cli = await cliUpdates(check)
+    state = { ...state, cli: cli.length ? cli : undefined }
+    publish()
+  } catch (error) {
+    console.warn('cli update check:', error)
+  }
+  return state.cli ?? []
+}
+
+/** A dialog's line about the CLI updates, if any. */
+const cliNote = (cli: CliUpdate[]) => (cli.length ? `\n\nUpdates for ${cli.map((u) => `${CLI_LABEL[u.cli]} (${u.current} → ${u.latest})`).join(', ')} are in the status bar.` : '')
+
+/** Looks for a newer release, and for CLI updates. `manual` (from the menu) says what it found in a dialog; otherwise only an update shows, in the status bar. */
 export async function checkForUpdates(manual: boolean): Promise<void> {
+  const cli = checkCliUpdates(true)
   if (!enabled() || !platform) {
-    if (manual) await message('Updates are off in this build.', !platform ? 'There are no HussHuss releases for this kind of Mac yet.' : app.isPackaged ? 'It was built without a release repository (HUSSHUSS_REPO, docs/RELEASING.md).' : 'Only the packaged app updates itself; a development build updates with git pull.')
+    const why = !platform ? 'There are no HussHuss releases for this kind of Mac yet.' : app.isPackaged ? 'It was built without a release repository (HUSSHUSS_REPO, docs/RELEASING.md).' : 'Only the packaged app updates itself; a development build updates with git pull.'
+    if (manual) await message('Updates are off in this build.', why + cliNote(await cli))
     return
   }
   if (busy) return
@@ -63,10 +85,10 @@ export async function checkForUpdates(manual: boolean): Promise<void> {
     if (found && isNewer(found.version, current)) {
       release = found
       publish({ state: 'available', current, version: found.version, notesUrl: found.notesUrl })
-      if (manual) await message(`HussHuss ${found.version} is available.`, `You have ${current}. Install it from the status bar.`)
+      if (manual) await message(`HussHuss ${found.version} is available.`, `You have ${current}. Install it from the status bar.${cliNote(await cli)}`)
     } else {
       if (state.status.state === 'available') publish({ state: 'idle' })
-      if (manual) await message("You're up to date.", `HussHuss ${current} is the latest version.`)
+      if (manual) await message("You're up to date.", `HussHuss ${current} is the latest version.${cliNote(await cli)}`)
     }
   } catch (error) {
     console.warn('update check:', error)
@@ -126,6 +148,8 @@ export function serveUpdates(): void {
     }
   })
   onAgentdWaiting((running) => publish(undefined, running ?? null))
+  // After Check again on the setup screen (an update may have run there): compare with the versions found now.
+  onToolsRescanned(() => void checkCliUpdates(false))
   // A little after start, so it doesn't compete with agentd starting; then every 12 hours.
   setTimeout(() => void checkForUpdates(false), 15_000).unref()
   setInterval(() => void checkForUpdates(false), CHECK_INTERVAL_MS).unref()

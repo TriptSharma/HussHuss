@@ -3,6 +3,7 @@ import type { CheckID } from './doctor'
 import type { ToolName } from './tools/types'
 
 export type { AgentCli, CheckID, CheckStatus, DoctorCheck, DoctorReport, FixAction } from './doctor'
+export type { CliUpdate } from './update/cli'
 export type { ToolName, ToolReport, ToolSource, ToolStatus } from './tools/types'
 
 // The UI protocol between the app window and agentd (DESIGN.md §3.1): one JSON object per line over
@@ -303,6 +304,11 @@ export type UiCall =
    * With `rescan`, looks for the tools again first (Check again). Each CLI's sign-in check has a 10s limit.
    */
   | { type: 'doctor'; rescan?: boolean }
+  /**
+   * The agent CLIs with a newer version (`CliUpdate[]`), each with its update command, which `runFix` runs as check `<cli>`,
+   * action `update`. With `check`, the latest versions are looked up online first; failed lookups are skipped quietly.
+   */
+  | { type: 'cliUpdates'; check?: boolean }
   /**
    * Runs a fix's command (an install or sign-in from the last `doctor`) in a tmux window of its own. Resolves with
    * `{terminal}`, an id `openTerminal` shows like an agent's. Fails when there's no tmux: the window then offers to copy the command.

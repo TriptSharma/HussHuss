@@ -1,8 +1,8 @@
 // The bridge between the window process and the UI. Types only, so both sides can import it.
 import type { AgentKind, Answer, RequestID } from '../core/agent/interface'
-import type { AgentFiles, AgentInfo, CliModels, Commit, DiscardInfo, DoctorCheck, DoctorReport, Entry, FileChange, FixAction, PendingReview, ProjectSettings, SearchHit, SessionHistory, Spent, TaskInfo, TeamMessage, ToolName } from '../core/ui-protocol'
+import type { AgentCli, AgentFiles, AgentInfo, CliModels, CliUpdate, Commit, DiscardInfo, DoctorCheck, DoctorReport, Entry, FileChange, FixAction, PendingReview, ProjectSettings, SearchHit, SessionHistory, Spent, TaskInfo, TeamMessage, ToolName } from '../core/ui-protocol'
 
-export type { AgentFiles, AgentInfo, CliModels, Commit, DiscardInfo, DoctorCheck, DoctorReport, Entry, FileChange, FixAction, PendingReview, ProjectSettings, SearchHit, SessionHistory, Spent, TaskInfo, TeamMessage, ToolName }
+export type { AgentCli, AgentFiles, AgentInfo, CliModels, CliUpdate, Commit, DiscardInfo, DoctorCheck, DoctorReport, Entry, FileChange, FixAction, PendingReview, ProjectSettings, SearchHit, SessionHistory, Spent, TaskInfo, TeamMessage, ToolName }
 
 /** `backlog` (every entry so far) arrives first on each watch, then one `entry` per event. */
 export type Update = { commandOutput: { id: string; output: string } } | { backlog: Entry[] } | { entry: Entry }
@@ -25,6 +25,8 @@ export interface UpdateState {
   status: UpdateStatus
   /** Set after an update while an agentd of the old build still runs this many agents: it finishes when they stop. */
   finishing?: number
+  /** The agent CLIs with a newer version, from the same checks. */
+  cli?: CliUpdate[]
 }
 
 export type UpdateAction = 'install' | 'notes' | 'check' | 'dismiss'
