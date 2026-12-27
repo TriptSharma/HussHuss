@@ -101,6 +101,23 @@ export function App() {
   const agent = agents.find((a) => a.id === selected)
   const byID = new Map(agents.map((a) => [a.id, a]))
   const session = agent && rootOf(agent, byID)
+  const [focused, setFocused] = useState(() => document.hasFocus())
+  useEffect(() => {
+    const updateFocus = () => setFocused(document.hasFocus())
+    window.addEventListener('focus', updateFocus)
+    window.addEventListener('blur', updateFocus)
+    updateFocus()
+    return () => {
+      window.removeEventListener('focus', updateFocus)
+      window.removeEventListener('blur', updateFocus)
+    }
+  }, [])
+  const viewedChat = view === 'chat' && focused && !setup ? agent : undefined
+  useLayoutEffect(() => {
+    if (viewedChat?.completedAt !== undefined) {
+      localStorage.setItem(`seen-completion:${viewedChat.id}`, String(viewedChat.completedAt))
+    }
+  }, [viewedChat])
   const open = (id: string) => (setSelected(id), setView('chat'))
   const review = (merge?: string) => (setReviewing(merge), setView('review'))
   const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e))
@@ -261,6 +278,10 @@ export function App() {
                     {rows.map(({ agent: a, depth }) => {
                       const team = crew(a, agents).total
                       const word = statusWord(a, true)
+                      const completed = a.completedAt !== undefined && a.id !== viewedChat?.id &&
+                        localStorage.getItem(`seen-completion:${a.id}`) !== String(a.completedAt)
+                      const tone = a.providerIssue || a.requests?.length ? 'waitingInput' : a.status === 'idle' && completed ? 'completed' : a.status
+                      const status = tone === 'completed' ? 'Completed' : word
                       return (
                         <button
                           key={a.id}
@@ -271,11 +292,11 @@ export function App() {
                         >
                           <span className="line">
                             <span className="name">{chatTitle(a)}</span>
-                            <span className={`dot ${a.providerIssue || a.requests?.length ? 'waitingInput' : a.status}`} title={word} />
+                            {tone !== 'idle' && <span className={`dot ${tone}`} title={status} />}
                           </span>
                           <span className="muted sub">
                             {kindLabel[a.kind]}
-                            {team > 0 && ` · ${team} agent${team === 1 ? '' : 's'}`} · {word.toLowerCase()}
+                            {team > 0 && ` · ${team} agent${team === 1 ? '' : 's'}`} · {status.toLowerCase()}
                           </span>
                         </button>
                       )
