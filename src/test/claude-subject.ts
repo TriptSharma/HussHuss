@@ -8,7 +8,7 @@ import { TmuxServer } from '../core/tmux/server'
 import { Tmux, locateTmux } from '../core/tmux/tmux'
 import type { AgentAdapter } from '../core/agent/interface'
 import type { ContractSubject } from '../core/agent/contract.test'
-import { tempDir } from './helpers'
+import { tempDir, testSocket } from './helpers'
 
 const root = resolve(__dirname, '../..')
 
@@ -39,7 +39,7 @@ export function realSubject(name: string, makeAdapter: (runner: RunnerOptions) =
         },
       })
       script = join(dir.path, 'runner.cjs')
-      server = new TmuxServer(new Tmux(join(root, 'config/tmux.conf'), `husshuss-test-${randomUUID().slice(0, 8)}`))
+      server = new TmuxServer(new Tmux(join(root, 'config/tmux.conf'), testSocket()))
       hub = new RunnerHub(join(tmpdir(), `husshuss-${randomUUID().slice(0, 8)}.sock`)) // short: socket paths max out at 104 bytes
       await hub.listen()
     },

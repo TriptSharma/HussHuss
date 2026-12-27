@@ -1,5 +1,5 @@
 import { commandPlan } from './command-safety'
-import { commandOptions, QuotaError, runCommand } from './command'
+import { commandOptions, QuotaError, runCommand, stopLeftovers } from './command'
 import { chatContext, handoffContext, historyPage } from './handoff-context'
 import { PONYTAIL } from './ponytail'
 import { route, type RoutingSignal } from './routing'
@@ -7,7 +7,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, realpathSync } from 'node:fs'
 import { chmod, mkdir, rm } from 'node:fs/promises'
 import { type Server, type Socket, connect, createServer } from 'node:net'
-import { dirname } from 'node:path'
+import { dirname, isAbsolute, join, relative } from 'node:path'
 import { createInterface } from 'node:readline'
 import {
   type AgentAdapter,
@@ -31,6 +31,7 @@ import { TmuxServer } from '../core/tmux/server'
 import { shellQuote } from '../core/tmux/tmux'
 import { type AgentFiles, type AgentInfo, type AgentdHello, type CliModels, type DiscardInfo, type Entry, type ProjectSettings, SPAWN_REASONS, type SessionHistory, type Spent, type SpawnReason, TASK_SIZES, type TaskInfo, type TaskSize, type TaskStatus, type UiPush, type UiRequest, addSpent } from '../core/ui-protocol'
 import { type MergeStatus, type NewAgent, type PendingMerge, type Report, type SessionBranchRow, type Snapshot, type Store, type StoredAgent, TASK_STATUSES, type Task, type WorktreeRow } from './store'
+import type { TempDisk } from './temp-disk'
 import { branchStart, changedSince, listFolders, sessionHistory } from './session-files'
 import { teamLog } from './team'
 import { type AgentdDoctor, SETUP_TERMINAL_PREFIX, setupCommand, setupTerminalID } from './doctor'
@@ -339,6 +340,8 @@ export interface AgentdOptions {
   tools?: ToolsHost
   /** The setup checks (I2). */
   doctor?: AgentdDoctor
+  /** Keeps each agent's temporary files; without it, a command's go when it ends. */
+  temp?: TempDisk
 }
 
 /** agentd's core: owns the agents and serves the UI protocol (DESIGN.md §3.1). */
@@ -367,6 +370,7 @@ export class Agentd {
   private readonly worktrees?: WorktreeManager
   private readonly tools?: ToolsHost
   private readonly doctor?: AgentdDoctor
+  private readonly temp?: TempDisk
 
   constructor(options: AgentdOptions) {
     this.adapters = options.adapters
@@ -378,6 +382,7 @@ export class Agentd {
     this.worktrees = options.worktrees
     this.tools = options.tools
     this.doctor = options.doctor
+    this.temp = options.temp
   }
 
   /**
@@ -690,7 +695,7 @@ export class Agentd {
    */
   private attachCommand(window: string): string {
     const executable = this.tmux!.tmux.executable
-    return `${/^[\w/.+:@%=-]+$/.test(executable) ? executable : shellQuote(executable)} -L ${this.tmux!.tmux.socket} new-session -t ${TmuxServer.session} \\; set destroy-unattached on \\; select-window -t ${window}`
+    return `${/^[\w/.+:@%=-]+$/.test(executable) ? executable : shellQuote(executable)} ${this.tmux!.tmux.address.join(' ')} new-session -t ${TmuxServer.session} \\; set destroy-unattached on \\; select-window -t ${window}`
   }
 
   /** Held sub-agent results survive agentd restarting. */
@@ -1245,6 +1250,7 @@ export class Agentd {
       running.output = output
       for (const watcher of agent.watchers) watcher.send({ type: 'commandOutput', agent: agent.info.id, id, output })
     }
+    let temp: string | undefined
     try {
       let network = false
       if (spec.approval) await new Promise<void>((resolve, reject) => {
@@ -1266,7 +1272,8 @@ export class Agentd {
       })
       checkBudget()
       try {
-        const result = await runCommand({ ...spec, network }, cwd, controller.signal, publish, seconds, rootOf(agent).project)
+        temp = spec.approval ? await this.temp?.open(agent.info.id).catch((error: unknown) => void console.error(`No disk for temporary files: ${String(error)}`)) : undefined
+        const result = await runCommand({ ...spec, network }, cwd, controller.signal, publish, seconds, rootOf(agent).project, temp)
         if (failures.get(key) !== Infinity) failures.delete(key)
         return result
       } catch (error) {
@@ -1278,6 +1285,7 @@ export class Agentd {
       socket.off('close', cancel)
       commands.delete(id)
       if (running.output) publish('')
+      if (temp) void stopLeftovers(temp, () => commands.size > 0).catch(() => undefined)
     }
   }
 
@@ -1747,6 +1755,7 @@ export class Agentd {
     for (const agent of agents) {
       Object.assign(agent.info, { branch: undefined, removed: true })
       await git(repo, ['update-ref', '-d', snapshotRef(agent.info.id)]).catch(() => undefined) // none taken
+      await this.temp?.remove(agent.info.id).catch(() => undefined) // goes when the Mac restarts
     }
     this.broadcastAgents()
   }
@@ -1763,7 +1772,14 @@ export class Agentd {
     const own = branchOf(agent)
     // The files still show when git can't say what changed, say because the branch was deleted by hand; the Git view tells you.
     const changes = own ? branchStart(workingDirectory, own.branch, own.base).then((start) => changedSince(workingDirectory, start)).catch(() => []) : []
-    return { folders: await listFolders(workingDirectory, folders), changes: await changes }
+    const temp = this.temp?.find(agent.info.id)
+    const [inTemp, inProject] = [folders.filter((path) => isAbsolute(path)), folders.filter((path) => !isAbsolute(path))]
+    const tempFolders = temp ? Object.entries(await listFolders(temp, ['', ...inTemp.map((path) => relative(temp, path))])) : []
+    return {
+      folders: { ...(await listFolders(workingDirectory, inProject)), ...Object.fromEntries(tempFolders.map(([path, list]) => [join(temp!, path), list])) },
+      changes: await changes,
+      ...(tempFolders[0]?.[1].length && { temp }),
+    }
   }
 
   private async history(agent: Agent): Promise<SessionHistory> {

@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { FakeAgentAdapter } from '../core/agent/fake'
@@ -7,10 +6,11 @@ import { TmuxServer } from '../core/tmux/server'
 import { Tmux, locateTmux } from '../core/tmux/tmux'
 import { UiClient } from '../core/ui-client'
 import type { AgentFiles, AgentInfo, Entry, SessionHistory } from '../core/ui-protocol'
-import { tempDir, waitUntil } from '../test/helpers'
+import { tempDir, testSocket, waitUntil } from '../test/helpers'
 import { Agentd } from './daemon'
 import { callControl } from '../mcp/server'
 import { Store } from './store'
+import { TempDisk } from './temp-disk'
 import { WorktreeManager, git } from './worktrees'
 import { mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
@@ -91,7 +91,7 @@ describe('Agentd', () => {
 
   it.skipIf(!locateTmux())('streams an agent window to the raw terminal', async () => {
     const dir = await tempDir('agentd terminal')
-    const tmux = new TmuxServer(new Tmux(resolve(__dirname, '../../config/tmux.conf'), `husshuss-test-${randomUUID().slice(0, 8)}`))
+    const tmux = new TmuxServer(new Tmux(resolve(__dirname, '../../config/tmux.conf'), testSocket()))
     // A fake agent that also has a tmux window, as the real adapters do.
     class WindowedFake extends FakeAgentAdapter {
       override async launch(config: LaunchConfig): Promise<AgentSession> {
@@ -115,7 +115,7 @@ describe('Agentd', () => {
     await expect(client.call({ type: 'openTerminal', agent: plain.id, cols: 80, rows: 24 })).rejects.toMatchObject({ code: 'notSupported' })
 
     const { id: agent, attachCommand } = (await client.call({ type: 'launch', kind: 'fake', name: 'boxed', workingDirectory: dir.path })) as AgentInfo
-    expect(attachCommand).toMatch(/ -L husshuss-test-\w+ new-session -t agents \\; set destroy-unattached on \\; select-window -t @\d+$/)
+    expect(attachCommand).toMatch(/ -[LS] \S*husshuss-test-\w+ new-session -t agents \\; set destroy-unattached on \\; select-window -t @\d+$/)
     await client.call({ type: 'openTerminal', agent, cols: 80, rows: 24 })
     expect(screen).toContain('\x1b[2J') // the snapshot clears the screen first
     await client.call({ type: 'terminalInput', agent, data: 'ping\r' })
@@ -126,7 +126,7 @@ describe('Agentd', () => {
 
     // Two terminals attached with the copied commands each keep their own agent while the other switches (T45).
     const other = (await client.call({ type: 'launch', kind: 'fake', name: 'other', workingDirectory: dir.path })) as AgentInfo
-    const terminals = new Tmux('/dev/null', `husshuss-test-terminals-${randomUUID().slice(0, 8)}`)
+    const terminals = new Tmux('/dev/null', testSocket('terminals-'))
     for (const [name, command] of [['a', attachCommand!], ['b', other.attachCommand!]]) await terminals.run(['new-session', '-d', '-s', name!, '-x', '80', '-y', '24', `unset TMUX; ${command}`])
     const showing = async (terminal: string) => {
       const tty = (await terminals.run(['display', '-p', '-t', terminal, '#{pane_tty}'])).trim()
@@ -580,7 +580,7 @@ describe('Agentd', () => {
       const store = Store.open(join(base, 'husshuss.db'))
       const worktrees = new WorktreeManager(join(base, 'trees'))
       const viaShim = (token: string, tool: string, args: Record<string, unknown>) => callControl(join(base, 'control.sock'), { token, tool, args })
-      const agentd = new Agentd({ adapters: { fake: new TokenFake(undefined, viaShim) }, stamp: 's', onQuit: () => undefined, store, worktrees })
+      const agentd = new Agentd({ adapters: { fake: new TokenFake(undefined, viaShim) }, stamp: 's', onQuit: () => undefined, store, worktrees, temp: new TempDisk(join(base, 'temps'), '') })
       await agentd.listen(join(base, 'ui.sock'), join(base, 'control.sock'))
       let agents: AgentInfo[] = []
       const client = await UiClient.connect(join(base, 'ui.sock'), { agents: (list) => (agents = list), backlog: () => undefined, entry: () => undefined, closed: () => undefined })
@@ -729,7 +729,7 @@ describe('Agentd', () => {
         await waitUntil('the result', () =>
           store.entries(lead.id).slice(store.lastHandoff(lead.id)!.boundary).some((e) => e.event.type === 'userMessage' && e.event.message.text.includes('Sub-agent "child"')),
         )
-        expect(status(child)).toBe('idle')
+        await waitUntil('the list shows the child done', () => status(child) === 'idle')
         client.close()
       } finally { await done() }
     })
@@ -841,7 +841,7 @@ describe('Agentd', () => {
     })
 
     it("shows an agent's files, and its session's commits from the one it started from (T70)", async () => {
-      const { lead, client, ids, spawn, commit, done } = await setup()
+      const { base, lead, client, ids, spawn, commit, done } = await setup()
       const kid = await spawn('lead', 'kid')
       await commit(kid, 'changed\n', 'kid work')
       await writeFile(join(lead.workingDirectory, 'draft.txt'), 'd\n')
@@ -856,6 +856,18 @@ describe('Agentd', () => {
       expect(own.changes).toEqual([{ status: 'M', path: 'calc.py' }])
       expect(Object.keys(own.folders)).toEqual([''])
       expect(own.folders['']).toContainEqual({ name: 'calc.py', folder: false })
+
+      // Its commands' temporary files are listed by their full paths, and only its own.
+      expect(own.temp).toBeUndefined()
+      const temp = join(base, 'temps', ids.get('kid')!.slice(0, 8))
+      await mkdir(join(temp, 'repo'), { recursive: true })
+      await writeFile(join(temp, 'repo/a.txt'), 'a\n')
+      const opened = (await client.call({ type: 'files', agent: ids.get('kid')!, folders: ['', join(temp, 'repo'), join(temp, '..'), '/etc'] })) as AgentFiles
+      expect(opened).toMatchObject({ temp, folders: { [temp]: [{ name: 'repo', folder: true }], [join(temp, 'repo')]: [{ name: 'a.txt', folder: false }] } })
+      expect(Object.keys(opened.folders)).toHaveLength(3)
+      expect((await files(lead.id)).temp).toBeUndefined()
+      await client.call({ type: 'discard', agent: ids.get('kid')! })
+      expect(existsSync(temp)).toBe(false)
       await done()
     })
 

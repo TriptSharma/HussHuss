@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { afterAll, expect, test } from 'vitest'
+import { canSandbox } from '../../test/helpers'
 import { type InstallSystem, SWAP_SCRIPT, bundleOf, checkInstallable, cleanOldCopies, helpersOf, nodeInstallSystem, parseElapsed, stageUpdate } from './install'
 
 /** An InstallSystem with scripted command results and an in-memory file list. */
@@ -208,7 +209,8 @@ test('the swap helper waits for the app to quit, swaps the bundles and deletes t
   expect(readdirSync(f.updates)).toEqual([])
 })
 
-test('the swap helper keeps the old copy while helpers from it still run', async () => {
+// It counts them with ps, which the agents' sandbox doesn't start.
+test.runIf(canSandbox)('the swap helper keeps the old copy while helpers from it still run', async () => {
   const f = fakeInstall('helpers')
   fakeProcess(`${f.app}/Contents/MacOS/HussHuss ${f.app}/Contents/Resources/app.asar/out/main/runner.js --hub x`)
   await sleep(200)

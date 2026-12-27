@@ -1,5 +1,5 @@
 import { mkdirSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { AgyAdapter } from '../core/agent/agy/adapter'
 import { ClaudeCodeAdapter } from '../core/agent/claude/adapter'
@@ -13,6 +13,7 @@ import { buildStamp, uiSocketPath } from '../core/paths'
 import { Agentd } from './daemon'
 import { AgentdDoctor } from './doctor'
 import { Store } from './store'
+import { TempDisk } from './temp-disk'
 import { AgentdTools } from './tools'
 import { WorktreeManager } from './worktrees'
 
@@ -76,6 +77,7 @@ tools
       worktrees: new WorktreeManager(join(dirname(socket), 'worktrees')),
       tools,
       doctor: new AgentdDoctor(tools, host, undefined, codexHome, agyHome),
+      temp: new TempDisk(`/private/tmp/${basename(dirname(socket))}-${process.getuid!()}`, join(dirname(socket), 'temp.sparseimage')),
     })
     return agentd.listen(socket)
   }) // refuses when another agentd answers, so the runner socket is free after it

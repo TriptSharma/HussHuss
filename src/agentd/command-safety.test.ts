@@ -1,14 +1,16 @@
-import { execFileSync } from 'node:child_process'
-import { mkdir, readdir, readFile, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { execFileSync, spawn } from 'node:child_process'
+import { access, mkdir, readdir, readFile, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { tempDir } from '../test/helpers'
-import { runCommand } from './command'
+import { locateTmux } from '../core/tmux/tmux'
+import { canSandbox, tempDir, waitUntil } from '../test/helpers'
+import { runCommand, stopLeftovers } from './command'
 import { commandPlan } from './command-safety'
+import { TempDisk } from './temp-disk'
 
-describe.runIf(process.platform === 'darwin')('managed command policy', () => {
+describe.runIf(canSandbox)('managed command policy', () => {
   it('auto-approves only exact inspection forms, never shell expressions', () => {
     for (const script of ['ls', 'pwd', 'ls -la', 'cat package.json', 'git status', 'git diff'])
       expect(commandPlan(script).approval, script).toBe(false)
@@ -103,6 +105,71 @@ describe.runIf(process.platform === 'darwin')('managed command policy', () => {
       expect((await readdir(join(repo, '.git/worktrees'))).sort()).toEqual(['other', 'session'])
     } finally {
       vi.unstubAllEnvs()
+      await dir.remove()
+    }
+  })
+
+  it('runs a project’s tests: its installed packages, git repositories, sockets and tmux in the temp folder, with no way out', async () => {
+    const dir = await tempDir('hh') // short: a socket's path can't be longer than 104 bytes
+    const root = await realpath(dir.path)
+    const [repo, cwd, mount] = [join(root, 'vendor', 'main'), join(root, 'session'), join(root, 't')]
+    const outside = createServer((socket) => socket.end('reached'))
+    const bystander = spawn('/bin/sleep', ['60'])
+    const disk = new TempDisk(mount, join(root, 'temp.sparseimage'))
+    try {
+      await mkdir(join(repo, 'node_modules/pkg'), { recursive: true })
+      await mkdir(join(cwd, 'app'), { recursive: true })
+      await writeFile(join(repo, 'node_modules/pkg/index.js'), 'installed')
+      await writeFile(join(repo, 'private'), 'private')
+      await writeFile(join(cwd, 'app/.env'), 'private')
+      await new Promise<void>((resolve, reject) => outside.once('error', reject).listen(join(root, 'out.sock'), resolve))
+      const temp = await disk.open('agent-one')
+      expect(await new TempDisk(mount, join(root, 'temp.sparseimage')).open('agent-one')).toBe(temp) // agentd restarted
+      const run = (script: string, folder: string | undefined = temp) => runCommand(commandPlan(script), cwd, new AbortController().signal, () => {}, 10, repo, folder)
+      const refused = (script: string, folder?: string) => expect(run(script, folder), script).rejects.toThrow(/not permitted|permission denied|cross-device/i)
+
+      expect(await run('cp -Rc ../vendor/main/node_modules . && cat node_modules/pkg/index.js')).toBe('Exit 0\ninstalled')
+      await refused('cat ../vendor/main/private') // though the project is in a folder called vendor
+      await refused('echo x > ../vendor/main/node_modules/pkg/index.js')
+
+      await run('mkdir "$TMPDIR/repo" && cd "$TMPDIR/repo" && git init -q && echo SECRET=1 > .env && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm one')
+      expect(await run('git -C "$TMPDIR/repo" log --format=%s')).toBe('Exit 0\none\n') // kept for the next command
+      // In the project, its config would run outside the sandbox. macOS tells `mv` to copy instead, which stops at .git.
+      await refused('mv "$TMPDIR/repo" moved')
+      await refused(`python3 -c 'import os, sys; os.rename(sys.argv[1], "renamed")' "$TMPDIR/repo"`)
+      await refused('cp -R "$TMPDIR/repo" copied')
+      await refused('ln "$TMPDIR/repo/.git/config" config')
+      for (const name of ['moved', 'renamed', 'copied']) await expect(access(join(cwd, name, '.git')), name).rejects.toThrow('ENOENT')
+      await refused('mv app "$TMPDIR/app" && cat "$TMPDIR/app/.env"')
+      await refused('rmdir "$TMPDIR"')
+      const shared = join(root, 'shared') // on the project's own disk, where a move would work
+      await mkdir(shared)
+      await refused('mkdir "$TMPDIR/repo" && cd "$TMPDIR/repo" && git init -q', shared)
+
+      const connect = (path: string) => `python3 -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); print(s.recv(9).decode())' ${path}`
+      expect(await run(`python3 -c 'import os, socket; s = socket.socket(socket.AF_UNIX); s.bind(os.environ["TMPDIR"] + "/in.sock"); s.listen(); c = socket.socket(socket.AF_UNIX); c.connect(os.environ["TMPDIR"] + "/in.sock"); print("own server")'`)).toContain('own server')
+      await refused(connect('../out.sock'))
+      await refused(`ln -s "$PWD/../out.sock" "$TMPDIR/link.sock"; ${connect('"$TMPDIR/link.sock"')}`)
+
+      expect(await run('sleep 60 & kill $! && echo stopped')).toContain('stopped')
+      await refused(`kill ${bystander.pid}`)
+      expect(bystander.exitCode ?? bystander.signalCode).toBeNull()
+      if (locateTmux()) expect(await run('tmux new-session -d -s one && tmux list-sessions -F "#S"; tmux kill-server')).toBe('Exit 0\none\n')
+
+      // Out of the command's process group, so it outlives the command.
+      const left = Number((await run(`python3 -c 'import subprocess, sys; print(subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)'`)).split('\n')[1])
+      await stopLeftovers(temp, () => true)
+      expect(process.kill(left, 0)).toBe(true)
+      await stopLeftovers(temp, () => false)
+      await waitUntil('the leftover stopped', () => { try { return !process.kill(left, 0) } catch { return true } })
+      expect(bystander.exitCode ?? bystander.signalCode).toBeNull()
+
+      await disk.remove('agent-one')
+      expect(disk.find('agent-one')).toBeUndefined()
+    } finally {
+      bystander.kill()
+      outside.close()
+      execFileSync('/usr/bin/hdiutil', ['detach', '-quiet', '-force', mount])
       await dir.remove()
     }
   })

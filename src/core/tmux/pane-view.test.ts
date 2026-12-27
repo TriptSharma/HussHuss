@@ -1,7 +1,6 @@
-import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { tempDir, waitUntil } from '../../test/helpers'
+import { tempDir, testSocket, waitUntil } from '../../test/helpers'
 import { PaneView, unescapeOutput } from './pane-view'
 import { TmuxServer } from './server'
 import { Tmux, locateTmux } from './tmux'
@@ -14,7 +13,7 @@ describe('unescapeOutput', () => {
 
 describe.skipIf(!locateTmux())('PaneView', () => {
   const config = resolve(__dirname, '../../../config/tmux.conf')
-  const server = new TmuxServer(new Tmux(config, `husshuss-test-${randomUUID().slice(0, 8)}`))
+  const server = new TmuxServer(new Tmux(config, testSocket()))
   afterEach(() => server.kill())
 
   it('shows the screen, streams output, takes keys and resizes', async () => {

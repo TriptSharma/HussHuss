@@ -5,7 +5,7 @@ import { FakeAgentAdapter } from '../core/agent/fake'
 import { UiClient } from '../core/ui-client'
 import type { AgentInfo, Entry } from '../core/ui-protocol'
 import { callControl } from '../mcp/server'
-import { tempDir, waitUntil } from '../test/helpers'
+import { canSandbox, tempDir, waitUntil } from '../test/helpers'
 import { commandOptions, QuotaError, runCommand } from './command'
 import { commandPlan as command } from './command-safety'
 import { Agentd } from './daemon'
@@ -22,21 +22,21 @@ describe('run_command', () => {
     for (const timeout_seconds of [0, 0.1, 1801, '10']) expect(() => commandOptions('ls', { timeout_seconds })).toThrow('timeout_seconds')
   })
 
-  it('stops terminal quota errors early, but lets transient errors recover', async () => {
+  it.runIf(canSandbox)('stops terminal quota errors early, but lets transient errors recover', async () => {
     const run = (script: string) => runCommand(command(script), process.cwd(), new AbortController().signal, () => {}, 1)
     await expect(run('echo "Error 429: daily quota exceeded" >&2; sleep 10')).rejects.toBeInstanceOf(QuotaError)
     await expect(run('echo "Error 429: retry in 1 second" >&2; echo recovered')).resolves.toContain('recovered')
     await expect(run('echo "Error 503: high demand" >&2; sleep 10')).rejects.toThrow('execution deadline')
   })
 
-  it('bounds output, reports failures and excludes inherited agent credentials', async () => {
+  it.runIf(canSandbox)('bounds output, reports failures and excludes inherited agent credentials', async () => {
     const run = (script: string) => runCommand(command(script), process.cwd(), new AbortController().signal, () => {})
     expect(await run('printf "%s" "${AGENT_TOKEN-unset}"')).toBe('Exit 0\nunset')
     expect(await run("printf '%09000d' 0")).toBe('Exit 0\n[earlier output omitted]\n' + '0'.repeat(8000))
     await expect(run('echo oops >&2; exit 3')).rejects.toThrow('Exit 3\noops')
   })
 
-  it('sends repeated silent heartbeats only to the preview and stops at exit', async () => {
+  it.runIf(canSandbox)('sends repeated silent heartbeats only to the preview and stops at exit', async () => {
     vi.useFakeTimers()
     try {
       const previews: string[] = []
@@ -56,12 +56,12 @@ describe('run_command', () => {
     }
   })
 
-  it('interrupts a running process group on abort', async () => {
+  it.runIf(canSandbox)('interrupts a running process group on abort', async () => {
     const controller = new AbortController()
     await expect(runCommand(command('echo ready; sleep 10'), process.cwd(), controller.signal, () => controller.abort())).rejects.toThrow('cancelled')
   })
 
-  it('approves inspections, asks for scripts, streams only to watchers and refuses read-only callers', async () => {
+  it.runIf(canSandbox)('approves inspections, asks for scripts, streams only to watchers and refuses read-only callers', async () => {
     const dir = await tempDir('commands')
     const control = join(dir.path, 'control.sock')
     const ui = join(dir.path, 'ui.sock')

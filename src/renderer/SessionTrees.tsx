@@ -51,7 +51,7 @@ const Chevron = ({ open }: { open: boolean }) => (
 /** The folders you opened in each chat's tree, so they're still open when you come back to it. */
 const opened = new Map<string, string[]>()
 
-/** The tree of the folder the open chat works in, with a mark on what changed since its branch started. */
+/** The tree of the folder the open chat works in, with a mark on what changed since its branch started, then its commands' temporary files. */
 export function FilesView({ agent }: { agent: AgentInfo }) {
   const [open, setOpen] = useState(() => opened.get(agent.id) ?? [])
   const { data, error } = useLive(() => window.husshuss.files(agent.id, ['', ...open]), open.join('\n'), agent.status === 'running')
@@ -98,6 +98,14 @@ export function FilesView({ agent }: { agent: AgentInfo }) {
         {agent.workingDirectory.split('/').at(-1)}
       </p>
       {list('', 0)}
+      {data.temp && (
+        <>
+          <p className="muted side-note" title={`${data.temp}\nKept until your Mac restarts`}>
+            Temporary files
+          </p>
+          {list(data.temp, 0)}
+        </>
+      )}
     </nav>
   )
 }

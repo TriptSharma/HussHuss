@@ -128,10 +128,12 @@ export interface FolderEntry {
 
 /** The files where an agent works (T70). */
 export interface AgentFiles {
-  /** What's in each folder asked for, by its path from the agent's folder ('' is that folder). One that is gone is left out. */
+  /** What's in each folder asked for, by its path from the agent's folder ('' is that folder), or its full path in `temp`. One that is gone is left out. */
   folders: Record<string, FolderEntry[]>
   /** What differs from the commit its branch started from, committed or not. Empty outside git. */
   changes: FileChange[]
+  /** The folder with its commands' temporary files, which is in `folders` too; absent when it has none. */
+  temp?: string
 }
 
 export interface Commit {

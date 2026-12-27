@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { chmod, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -13,7 +12,7 @@ import type { DiscoveryHost, RunResult } from '../core/tools'
 import type { ToolName, ToolReport, ToolStatus } from '../core/tools/types'
 import { UiClient } from '../core/ui-client'
 import type { DoctorReport } from '../core/ui-protocol'
-import { tempDir, waitUntil } from '../test/helpers'
+import { tempDir, testSocket, waitUntil } from '../test/helpers'
 import { Agentd } from './daemon'
 import { AgentdDoctor, setupCommand } from './doctor'
 import { Store } from './store'
@@ -229,7 +228,7 @@ describe('doctor over the UI protocol', () => {
     const { host } = fakeHost({ [claude]: SIGNED_OUT_CLAUDE })
     host.env = { HOME: dir.path, SHELL: '/bin/sh' } // no rc files of yours in the test's shell
     host.home = dir.path
-    const tmux = new TmuxServer(new Tmux(resolve(__dirname, '../../config/tmux.conf'), `husshuss-test-${randomUUID().slice(0, 8)}`))
+    const tmux = new TmuxServer(new Tmux(resolve(__dirname, '../../config/tmux.conf'), testSocket()))
     const tools = fakeTools(report)
     const agentd = new Agentd({ adapters: {}, stamp: 's', onQuit: () => undefined, store: Store.open(':memory:'), tmux, tools, doctor: new AgentdDoctor(tools, host) })
     await agentd.listen(join(dir.path, 'ui.sock'))

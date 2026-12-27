@@ -1,7 +1,8 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { waitPattern } from '../core/command-policy'
 import { type CommandPlan, sandboxCommand } from './command-safety'
 import { git } from './worktrees'
@@ -36,14 +37,27 @@ async function gitSetup(plan: CommandPlan, cwd: string): Promise<Record<string, 
   return Object.fromEntries(user.split('\n').filter(Boolean).map((line) => [line.slice(0, line.indexOf(' ')), line.slice(line.indexOf(' ') + 1)]))
 }
 
-/** One foreground process group. Only the final, bounded result goes back through MCP. */
-export async function runCommand(plan: CommandPlan, cwd: string, signal: AbortSignal, preview: (tail: string) => void, seconds = 1800, repo?: string): Promise<string> {
-  const temp = await mkdtemp(join(await realpath(tmpdir()), 'hh-command-'))
+/** One foreground process group. Only the final, bounded result goes back through MCP. `folder` keeps the command's temporary files; without it they go when it ends. */
+export async function runCommand(plan: CommandPlan, cwd: string, signal: AbortSignal, preview: (tail: string) => void, seconds = 1800, repo?: string, folder?: string): Promise<string> {
+  const temp = folder ?? await mkdtemp(join(await realpath(tmpdir()), 'hh-command-'))
   try {
     const spec = sandboxCommand(plan, cwd, temp, repo, await gitSetup(plan, cwd))
     return await execute(spec, signal, preview, seconds)
   } finally {
-    await rm(temp, { recursive: true, force: true })
+    if (!folder) await rm(temp, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Stops what an agent's commands left running, such as a test's tmux server, which leaves its command's process group.
+ * Whatever a command starts has the agent's temp folder as its home. `busy`: another command of the agent is running.
+ */
+export async function stopLeftovers(home: string, busy: () => boolean): Promise<void> {
+  const { stdout } = await promisify(execFile)('/bin/ps', ['-axwwE', '-o', 'pid=,command='], { maxBuffer: 64 * 1024 * 1024 })
+  if (busy()) return // it may own some of them; its own end comes back here
+  for (const line of stdout.split('\n')) {
+    if (!`${line} `.includes(` HOME=${home} `)) continue
+    try { process.kill(Number.parseInt(line, 10), 'SIGKILL') } catch { /* already exited */ }
   }
 }
 

@@ -7,7 +7,7 @@ import { type DoctorCheck, type DoctorReport, diagnose } from '../core/doctor'
 import { locateTmux } from '../core/tmux/tmux'
 import { nodeHost } from '../core/tools'
 import type { ToolName, ToolReport, ToolStatus } from '../core/tools/types'
-import { tempDir } from '../test/helpers'
+import { tempDir, testSocket } from '../test/helpers'
 import { OlderAgentdError, checkLocally, checkViaAgentd, formatChecks, readOverrides, summary, tmuxSelfTest } from './check'
 import { Store } from './store'
 
@@ -120,7 +120,7 @@ describe('the user check (I7)', () => {
   })
 
   it.skipIf(!locateTmux())('self-tests tmux on a throwaway server with the app config', async () => {
-    const check = await tmuxSelfTest(toolReport({ tmux: locateTmux()! }), resolve('config/tmux.conf'))
+    const check = await tmuxSelfTest(toolReport({ tmux: locateTmux()! }), resolve('config/tmux.conf'), testSocket('selftest-'))
     expect(check).toMatchObject({ status: 'ok', title: 'tmux self-test' })
     expect(check.message).toContain('TERM=tmux-256color')
   })

@@ -1,8 +1,7 @@
-import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { tempDir, waitUntil } from '../../test/helpers'
+import { tempDir, testSocket, waitUntil } from '../../test/helpers'
 import { TMUX_SOCKET } from '../identity'
 import { type TmuxEvent, TmuxControlClient, TmuxControlParser } from './control'
 import { TmuxServer } from './server'
@@ -49,7 +48,7 @@ describe.skipIf(!locateTmux())('TmuxServer', () => {
   let dir: { path: string; remove: () => Promise<void> }
 
   beforeEach(async () => {
-    server = new TmuxServer(new Tmux(config, `husshuss-test-${randomUUID().slice(0, 8)}`))
+    server = new TmuxServer(new Tmux(config, testSocket()))
     dir = await tempDir('tmux test')
   })
 

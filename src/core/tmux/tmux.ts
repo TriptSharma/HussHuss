@@ -78,9 +78,14 @@ export class Tmux {
     this.executable = executable
   }
 
+  /** The socket: a name in tmux's own folder, or a path. */
+  get address(): [flag: string, socket: string] {
+    return [this.socket.includes('/') ? '-S' : '-L', this.socket]
+  }
+
   /** `-f` only matters when a call starts the server; tmux ignores it otherwise. */
   get baseArgs(): string[] {
-    return ['-L', this.socket, '-f', this.config]
+    return [...this.address, '-f', this.config]
   }
 
   /** Runs one tmux command and resolves with its stdout; rejects with tmux's stderr. */
