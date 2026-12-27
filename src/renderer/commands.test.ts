@@ -15,6 +15,9 @@ test("the More menu offers each chat's own actions, and forks cut at the last fi
   expect(chatMenu({} as AgentInfo, ['*']).find((item) => item?.id === 'ask')).toMatchObject({ checked: false })
   expect(chatMenu({} as AgentInfo, ['Bash'])[1]).toMatchObject({ label: 'Ask Before Tools Run, Except Bash', checked: true })
 
+  expect(chatMenu({} as AgentInfo, ['*', 'run_command']).some(item => item?.id === 'askShell')).toBe(true)
+  expect(chatMenu({} as AgentInfo, ['*']).some(item => item?.id === 'askShell')).toBe(false)
+
   const text = (key: string, open = false): Item => ({ kind: 'text', key, text: key, open })
   const user: Item = { kind: 'user', key: 'u0', message: { text: 'hi', author: 'user' } }
   const any = () => undefined

@@ -8,9 +8,11 @@ export function chatMenu(agent: AgentInfo, allowed: string[] = [], showCalls = f
   const items: (MenuChoice | null)[] = []
   if (agent.sessionBranch) items.push({ id: 'merge', label: 'Merge Session Branch' })
   items.push({ id: 'review', label: 'Review Merges', checked: agent.review === true })
-  // Off, the session's tools run without asking you; questions and plans still come to you. On again, it asks for every tool.
+  // The general tool toggle leaves the explicit sandboxed shell grant unchanged.
   const all = allowed.includes('*')
-  items.push({ id: 'ask', label: all || !allowed.length ? 'Ask Before Tools Run' : `Ask Before Tools Run, Except ${allowed.join(', ')}`, checked: !all })
+  const other = allowed.filter(tool => tool !== 'run_command')
+  items.push({ id: 'ask', label: all || !other.length ? 'Ask Before Tools Run' : `Ask Before Tools Run, Except ${other.join(', ')}`, checked: !all })
+  if (allowed.includes('run_command')) items.push({ id: 'askShell', label: 'Revoke Session Shell Approval' })
   if (!agent.parent) items.push({ id: 'project', label: 'Project Settings…' })
   if (agent.branch) items.push({ id: 'discard', label: 'Discard Branch…' })
   if (agent.attachCommand) items.push(null, { id: 'copy', label: 'Copy Attach Command' })

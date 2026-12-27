@@ -6,17 +6,17 @@ import type { AgentInfo } from '../preload/api'
 import { rootOf } from './agent-tree'
 import { components, prettyJSON } from './ChatItem'
 
-/** Lets the agent's whole session, sub-agents included, run `tool` without asking you; "*" is every tool. */
+/** Lets the agent's whole session, sub-agents included, run `tool` without asking you; "*" excludes managed commands. */
 export function allowTool(agents: AgentInfo[], agent: AgentInfo, tool: string): Promise<void> {
   const { allowed = [] } = rootOf(agent, new Map(agents.map((a) => [a.id, a])))
-  return window.husshuss.allowTools(agent.id, tool === '*' ? ['*'] : [...allowed, tool])
+  return window.husshuss.allowTools(agent.id, tool === '*' ? [...allowed.filter(t => t === 'run_command'), '*'] : [...allowed, tool])
 }
 
 interface CardProps<K extends RequestKind['type']> {
   kind: Extract<RequestKind, { type: K }>
   busy: boolean
   answer: (answer: Answer) => void
-  /** Allow a tool ("*": every tool) for the rest of the session. */
+  /** Allow a tool ("*": other tools) for the rest of the session. */
   allow?: (tool: string) => void
 }
 
@@ -32,7 +32,7 @@ export function RequestCard({ request, respond, allow }: { request: UserRequest;
   const { kind } = request
   switch (kind.type) {
     case 'permission':
-      return <PermissionCard kind={kind} busy={busy} answer={answer} allow={kind.tool === 'run_command' ? undefined : allowFor} />
+      return <PermissionCard key={request.id} kind={kind} busy={busy} answer={answer} allow={kind.tool === 'run_command' && !kind.managedCommand ? undefined : allowFor} />
     case 'question':
       return <QuestionCard kind={kind} busy={busy} answer={answer} />
     case 'plan':
@@ -41,6 +41,7 @@ export function RequestCard({ request, respond, allow }: { request: UserRequest;
 }
 
 function PermissionCard({ kind, busy, answer, allow }: CardProps<'permission'>) {
+  const [network, setNetwork] = useState(false)
   return (
     <section className="card" aria-label="Permission request">
       <p>
@@ -50,19 +51,33 @@ function PermissionCard({ kind, busy, answer, allow }: CardProps<'permission'>) 
         <summary className="muted">Input</summary>
         <pre>{prettyJSON(kind.inputJSON)}</pre>
       </details>
+      {kind.managedCommand && (
+        <label>
+          <input type="checkbox" checked={network} disabled={busy} onChange={e => setNetwork(e.target.checked)} />
+          Allow outbound TCP and DNS once. This command and its children could send project data to other hosts.
+        </label>
+      )}
+      {allow && kind.managedCommand && !network && (
+        <p className="muted">Session approval covers pending and future offline commands in this chat and its sub-agents, including after resume. Revoke it from More.</p>
+      )}
       <div className="actions">
         <button type="button" disabled={busy} onClick={() => answer({ type: 'deny' })}>
           Deny
         </button>
-        <button type="button" disabled={busy} onClick={() => answer({ type: 'allow' })}>
-          Allow
+        <button type="button" disabled={busy} onClick={() => answer(network ? { type: 'allow', network: true } : { type: 'allow' })}>
+          {network ? 'Allow once with network' : kind.managedCommand ? 'Allow once offline' : 'Allow'}
         </button>
-        {allow && (
+        {allow && kind.managedCommand && !network && (
+          <button type="button" disabled={busy} onClick={() => allow('run_command')}>
+            Allow run_command this session
+          </button>
+        )}
+        {allow && !kind.managedCommand && (
           <>
             <button type="button" disabled={busy} title={`Don't ask again for ${kind.tool} in this session, its sub-agents included`} onClick={() => allow(kind.tool)}>
               Allow {kind.tool} this session
             </button>
-            <button type="button" disabled={busy} title="Don't ask before any tool runs in this session. Commands, questions and plans still come to you." onClick={() => allow('*')}>
+            <button type="button" disabled={busy} title="Don't ask before any tool runs in this session. This does not grant shell access or approve questions or plans." onClick={() => allow('*')}>
               Allow all this session
             </button>
           </>

@@ -111,10 +111,7 @@ export class AgyAdapter implements AgentAdapter {
     return monitorAgy(join(this.options.home, 'logs', agentID + '.log'), notify)
   }
 
-  command(command: string) {
-    // agy has no sandbox to run a single command in.
-    return { summary: 'Local shell with your account permissions, outside agy’s own command checks', argv: ['/bin/zsh', '-f', '-c', command] }
-  }
+  readonly managedCommands = true
 
   launch(config: LaunchConfig): Promise<AgentSession> {
     return this.start(config, { method: 'session/new' })

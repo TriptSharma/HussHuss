@@ -1,9 +1,10 @@
+import { commandPlan } from './command-safety'
 import { commandOptions, QuotaError, runCommand } from './command'
 import { chatContext, handoffContext, historyPage } from './handoff-context'
 import { PONYTAIL } from './ponytail'
 import { route, type RoutingSignal } from './routing'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { chmod, mkdir, rm } from 'node:fs/promises'
 import { type Server, type Socket, connect, createServer } from 'node:net'
 import { dirname } from 'node:path'
@@ -786,7 +787,7 @@ export class Agentd {
     switch (tool) {
       case 'tools':
         // Not a tool itself: the MCP shim's tools/list, with the CLIs installed and their models (T63).
-        return JSON.stringify(toolsFor(this.kinds().map((kind) => ({ kind, label: this.adapters[kind]!.label, models: this.adapters[kind]!.models })), !caller.readOnly && !!this.adapters[caller.info.kind]?.command))
+        return JSON.stringify(toolsFor(this.kinds().map((kind) => ({ kind, label: this.adapters[kind]!.label, models: this.adapters[kind]!.models })), !caller.readOnly && !!this.adapters[caller.info.kind]?.managedCommands))
       case 'run_command':
         return this.command(caller, args, socket)
       case 'spawn_agent': {
@@ -1219,9 +1220,9 @@ export class Agentd {
   private async command(agent: Agent, args: Record<string, unknown>, socket: Socket): Promise<string> {
     const { command } = args
     const adapter = this.adapters[agent.info.kind]
-    if (!midTurn(agent.info.status) || agent.readOnly || !adapter?.command) throw new Error('Shell commands unavailable for this agent')
+    if (!midTurn(agent.info.status) || agent.readOnly || !adapter?.managedCommands) throw new Error('Shell commands unavailable for this agent')
     if (typeof command !== 'string' || !command.trim() || command.includes('\0')) throw new Error('Expected a shell command')
-    const cwd = agent.info.workingDirectory
+    const cwd = realpathSync(agent.info.workingDirectory)
     const { seconds, wait, reason } = commandOptions(command, args)
     const key = hash(command.trim())
     const failures = (agent.failures ??= new Map<string, number>())
@@ -1231,7 +1232,7 @@ export class Agentd {
       if (count >= 3) throw new Error('This command failed three times this turn. Stop retrying and report the failure or change the approach.')
     }
     checkBudget()
-    const spec = adapter.command(command)
+    const spec = commandPlan(command)
     const id = ASK + 'command-' + randomUUID()
     const controller = new AbortController()
     const cancel = () => controller.abort()
@@ -1245,25 +1246,27 @@ export class Agentd {
       for (const watcher of agent.watchers) watcher.send({ type: 'commandOutput', agent: agent.info.id, id, output })
     }
     try {
-      await new Promise<void>((resolve, reject) => {
+      let network = false
+      if (spec.approval) await new Promise<void>((resolve, reject) => {
         const withdraw = () => finish()
         const finish = (answer?: Answer) => {
           if (!agent.asks.delete(id)) return
           controller.signal.removeEventListener('abort', withdraw)
           if (answer) agent.answers.set(id, answer)
           this.emit(agent, { type: 'requestResolved', id })
-          if (answer?.type === 'allow') resolve()
-          else reject(new Error('Command denied or withdrawn'))
+          if (answer?.type !== 'allow') return reject(new Error('Command denied or withdrawn'))
+          network = answer.network === true && !answer.forSession
+          resolve()
         }
         controller.signal.addEventListener('abort', withdraw, { once: true })
         agent.asks.set(id, finish)
         const summary = wait ? `${spec.summary} · ${wait} requested` : spec.summary
         const inputJSON = JSON.stringify({ cwd, command, timeout_seconds: seconds, ...(wait && { wait_reason: reason }) })
-        this.emit(agent, { type: 'request', request: { id, kind: { type: 'permission', tool: 'run_command', summary, inputJSON } } })
+        this.emit(agent, { type: 'request', request: { id, kind: { type: 'permission', tool: 'run_command', managedCommand: true, summary, inputJSON } } })
       })
       checkBudget()
       try {
-        const result = await runCommand(spec, cwd, controller.signal, publish, seconds)
+        const result = await runCommand({ ...spec, network }, cwd, controller.signal, publish, seconds, rootOf(agent).project)
         if (failures.get(key) !== Infinity) failures.delete(key)
         return result
       } catch (error) {
@@ -2008,10 +2011,18 @@ export class Agentd {
   /** Answers a permission request whose tool you allowed for the session. Says whether it did. */
   private autoAllow(agent: Agent, request: UserRequest): boolean {
     const { kind } = request
-    if (agent.commands?.has(request.id) || kind.type !== 'permission' || agent.answers.has(request.id)) return false
+    if (kind.type !== 'permission' || agent.answers.has(request.id)) return false
     const allowed = this.store.allowedTools(agent.info.id)
-    if (!allowed.includes('*') && !allowed.includes(kind.tool)) return false
     const answer: Answer = { type: 'allow', forSession: true }
+    if (agent.commands?.has(request.id)) {
+      // The wildcard predates shell approval. Require an explicit grant, always offline.
+      if (!allowed.includes('run_command')) return false
+      // Record the request before its resolution. Only agentd owns this approval.
+      queueMicrotask(() => agent.asks.get(request.id)?.(answer))
+      return true
+    }
+    // A CLI-native tool with the same name does not use our sandbox.
+    if (kind.tool === 'run_command' || (!allowed.includes('*') && !allowed.includes(kind.tool))) return false
     agent.answers.set(request.id, answer)
     agent.session.respond(request.id, answer).catch(() => agent.answers.delete(request.id))
     return true

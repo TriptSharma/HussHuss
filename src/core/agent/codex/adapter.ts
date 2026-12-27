@@ -86,13 +86,7 @@ export class CodexAdapter implements AgentAdapter {
     return [this.codex, ...DISABLED_FEATURES, ...(managedShell ? ['--disable', 'shell_tool', '--disable', 'unified_exec'] : []), '-c', 'notify=[]', 'app-server']
   }
 
-  command(command: string) {
-    return {
-      summary: 'Codex workspace sandbox',
-      argv: [this.codex, 'sandbox', '-c', 'sandbox_mode="workspace-write"', '-c', 'sandbox_workspace_write.network_access=false', '--', '/bin/zsh', '-f', '-c', command],
-      env: this.environment(),
-    }
-  }
+  readonly managedCommands = true
 
   launch(config: LaunchConfig): Promise<AgentSession> {
     return this.start(config, { method: 'thread/start', params: {} })

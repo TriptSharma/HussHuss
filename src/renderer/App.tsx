@@ -379,7 +379,12 @@ function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen
       localStorage.setItem(MODEL_CALLS, showCalls ? '0' : '1')
       setShowCalls(!showCalls)
     }
-    if (choice === 'ask') window.husshuss.allowTools(agent.id, root.allowed?.includes('*') ? [] : ['*']).catch(fail)
+    if (choice === 'ask' || choice === 'askShell') {
+      const allowed = rootOf(agent, new Map(latest.current.map(a => [a.id, a]))).allowed ?? []
+      const tools = choice === 'askShell' ? allowed.filter(t => t !== 'run_command')
+        : [...allowed.filter(t => t === 'run_command'), ...(allowed.includes('*') ? [] : ['*'])]
+      window.husshuss.allowTools(agent.id, tools).catch(fail)
+    }
     if (choice === 'merge') window.husshuss.mergeSession(agent.id).then((notice) => dispatch({ notice }), fail)
     if (choice === 'review') window.husshuss.setReview(agent.id, !agent.review).catch(fail)
     if (choice === 'project') setEditingProject(true)
@@ -427,7 +432,7 @@ function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen
         <div className="heading">
           <span className="title">{agent.parent ? agent.name : chatTitle(agent)}</span>
           <span className="muted">
-            {[agent.parent && `in ${chatTitle(root)}`, agent.project && projectName(agent), kindLabel[agent.kind], agent.model, root.allowed?.includes('*') && 'tools except run_command run without asking'].filter(Boolean).join(' · ')}
+            {[agent.parent && `in ${chatTitle(root)}`, agent.project && projectName(agent), kindLabel[agent.kind], agent.model, root.allowed?.includes('*') && 'other tools allowed', root.allowed?.includes('run_command') && 'offline shell allowed for session'].filter(Boolean).join(' · ')}
             {(agent.branch ?? agent.sessionBranch) && (
               <>
                 {' · '}

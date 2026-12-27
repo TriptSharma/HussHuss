@@ -101,9 +101,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     return this.start(id, config, ['--resume', session.id, '--resume-session-at', entry, '--fork-session', '--session-id', id])
   }
 
-  command(command: string) {
-    return { summary: 'Local shell with your account permissions, outside Claude’s shell checks', argv: ['/bin/zsh', '-f', '-c', command] }
-  }
+  readonly managedCommands = true
 
   private start(id: string, config: LaunchConfig, sessionArgs: string[]): Promise<AgentSession> {
     const args = [...BASE_ARGS, '--settings', ISOLATION, ...sessionArgs]

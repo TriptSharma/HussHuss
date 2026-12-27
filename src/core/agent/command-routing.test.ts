@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { toolsFor } from '../control-protocol'
+import { AgyAdapter } from './agy/adapter'
 import { ClaudeCodeAdapter } from './claude/adapter'
 import { CodexAdapter } from './codex/adapter'
 import { type RunnerOptions, startRunner } from './runner-link'
@@ -12,6 +13,8 @@ it('removes native shell tools only with a writable HussHuss command route', asy
   for (const mcp of [undefined, { script: 'shim', socket: 'control' }]) {
     const claude = new ClaudeCodeAdapter({ ...runner, mcp, claude: 'claude' })
     const codex = new CodexAdapter({ ...runner, mcp, codex: 'codex', home: undefined })
+    const agy = new AgyAdapter({ ...runner, mcp, agy: 'agy', home: '/tmp' })
+    for (const adapter of [claude, codex, agy]) expect(adapter.managedCommands).toBe(true)
     await claude.launch(config)
     const args = vi.mocked(startRunner).mock.lastCall![4]
     expect(args.includes('Bash')).toBe(!!mcp)

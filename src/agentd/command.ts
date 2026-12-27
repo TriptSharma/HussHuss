@@ -1,6 +1,9 @@
 import { spawn } from 'node:child_process'
+import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { waitPattern } from '../core/command-policy'
-import { cleanEnvironment } from '../core/tmux/tmux'
+import { type CommandPlan, sandboxCommand } from './command-safety'
 
 export function commandOptions(command: string, args: Record<string, unknown>) {
   const seconds = args.timeout_seconds ?? 1800
@@ -22,16 +25,21 @@ function exhausted(text: string): boolean {
     && /(?:insufficient_quota|billing_hard_limit_reached|requestsperday|tokensperday|daily (?:request |token )?(?:limit|quota) (?:reached|exceeded|exhausted)|quota exceeded for metric:[^\n]*limit: 0\b)/i.test(text)
 }
 
-export interface CommandSpec {
-  argv: string[]
-  env?: Record<string, string>
+/** One foreground process group. Only the final, bounded result goes back through MCP. */
+export async function runCommand(plan: CommandPlan, cwd: string, signal: AbortSignal, preview: (tail: string) => void, seconds = 1800, repo?: string): Promise<string> {
+  const temp = await mkdtemp(join(await realpath(tmpdir()), 'hh-command-'))
+  try {
+    const spec = sandboxCommand(plan, cwd, temp, repo)
+    return await execute(spec, signal, preview, seconds)
+  } finally {
+    await rm(temp, { recursive: true, force: true })
+  }
 }
 
-/** One foreground process group. Only the final, bounded result goes back through MCP. */
-export function runCommand({ argv, env }: CommandSpec, cwd: string, signal: AbortSignal, preview: (tail: string) => void, seconds = 1800): Promise<string> {
+function execute({ argv, env, cwd }: ReturnType<typeof sandboxCommand>, signal: AbortSignal, preview: (tail: string) => void, seconds: number): Promise<string> {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted()
-    const child = spawn(argv[0]!, argv.slice(1), { cwd, env: { ...cleanEnvironment(), ...env }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(argv[0]!, argv.slice(1), { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
     let output = ''
     let trimmed = false
     let pending: NodeJS.Timeout | undefined
@@ -68,6 +76,9 @@ export function runCommand({ argv, env }: CommandSpec, cwd: string, signal: Abor
       }
     })
     signal.addEventListener('abort', stop, { once: true })
+    // The route is foreground-only. Do not leave a background job in this group
+    // holding the approval (or the output pipes) after its shell exits.
+    child.once('exit', stop)
     child.once('error', reject)
     child.once('close', (code, killed) => {
       signal.removeEventListener('abort', stop)

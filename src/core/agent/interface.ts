@@ -18,8 +18,8 @@ export type ProviderIssue = 'quota' | 'overload'
 
 export interface AgentAdapter {
   monitorProvider?(agentID: string, notify: (issue: ProviderIssue) => void): { progress(): void; close(failure?: string): void }
-  /** Wrapper for app-run commands, preserving the CLI's execution boundary. */
-  command?(command: string): { summary: string; argv: string[]; env?: Record<string, string> }
+  /** Opt into agentd’s sandboxed run_command route. */
+  readonly managedCommands?: boolean
   readonly kind: AgentKind
   /** Its CLI's name, as the app and spawn_agent show it (T63). */
   readonly label: string
@@ -193,7 +193,7 @@ export interface FileDiff {
 }
 
 export type RequestKind =
-  | { type: 'permission'; tool: string; summary: string; inputJSON: string }
+  | { type: 'permission'; tool: string; summary: string; inputJSON: string; managedCommand?: boolean }
   | { type: 'question'; questions: Question[] }
   /** Markdown plan text. */
   | { type: 'plan'; plan: string }
@@ -212,7 +212,7 @@ export interface Question {
 
 export type Answer =
   /** `forSession`: and don't ask again for this tool in this chat, its sub-agents included. */
-  | { type: 'allow'; forSession?: boolean }
+  | { type: 'allow'; forSession?: boolean; network?: boolean }
   | { type: 'deny'; reason?: string }
   /** One answer per question, in order. Several choices are joined with ", ". */
   | { type: 'answers'; answers: string[] }
