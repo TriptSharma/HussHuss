@@ -25,13 +25,16 @@ const SCROLLBACK = 1000
  * A live view of one agent window for the raw terminal (T14). It has its own control-mode client on
  * a session grouped with the agents' session, so it can pick the window and size without moving
  * anyone else; the grouped session goes when the view closes. Output starts with a snapshot of the
- * screen, then streams the pane's bytes.
+ * screen, then streams the pane's bytes. When the pane's program ends, the snapshot is drawn again: tmux
+ * drops the output it hasn't sent by then, often the last lines.
  */
 export class PaneView {
   private readonly replies: Reply[] = []
   private block?: { lines: Buffer[]; ours: boolean; end: string; error: string }
   /** Set once the snapshot is out: earlier output is already in it. */
   private pane?: string
+  /** Draws the snapshot again, once the pane's program has ended. */
+  private onEnded?: () => void
 
   private constructor(
     private readonly child: ChildProcess,
@@ -64,25 +67,39 @@ export class PaneView {
       child.once('error', reject)
       view.send('set-option destroy-unattached on')
       view.resize(cols, rows)
-      let screen: Buffer[] = []
-      // One line, so tmux runs all three before any more pane output: the cursor matches the capture.
-      // A failing command ends the line, so a missing window only answers the first.
-      // With recent scrollback: when a pane dies tmux scrolls it a line for "Pane is dead", so its first line is only there.
-      // The screen's rows come last, so the cursor below still counts from the top of the view.
-      view.send(
-        `select-window -t ${window} ; capture-pane -p -e -S -${SCROLLBACK} -t ${window} ; display -p -t ${window} '#{cursor_x} #{cursor_y} #{pane_id}'`,
-        (_, ok) => {
-          if (ok) return
+      const draw = (clear: string, drawn: (pane: string, dead: boolean) => void, failed = () => {}) => {
+        let screen: Buffer[] = []
+        // One line, so tmux runs all three before any more pane output: the cursor matches the capture.
+        // A failing command ends the line, so a missing window only answers the first.
+        // With recent scrollback: when a pane dies tmux scrolls it a line for "Pane is dead", so its first line is only there.
+        // The screen's rows come last, so the cursor below still counts from the top of the view.
+        view.send(
+          `select-window -t ${window} ; capture-pane -p -e -S -${SCROLLBACK} -t ${window} ; display -p -t ${window} '#{cursor_x} #{cursor_y} #{pane_id} #{pane_dead}'`,
+          (_, ok) => {
+            if (!ok) failed()
+          },
+          (lines) => (screen = lines),
+          (lines) => {
+            const [x, y, pane, dead] = (lines[0]?.toString() ?? '').split(' ')
+            const rows = screen.flatMap((line, i) => (i === 0 ? [line] : [Buffer.from('\r\n'), line]))
+            onData(Buffer.concat([Buffer.from(`\x1b[0m\x1b[H${clear}`), ...rows, Buffer.from(`\x1b[0m\x1b[${Number(y) + 1};${Number(x) + 1}H`)]))
+            drawn(pane!, dead === '1')
+          },
+        )
+      }
+      draw(
+        '\x1b[2J',
+        (pane, dead) => {
+          view.pane = pane
+          if (!dead) {
+            view.onEnded = () => draw('\x1b[2J\x1b[3J', () => undefined) // 3J: the scrollback too, which is drawn again
+            view.send(`refresh-client -B 'ended:${window}:#{pane_dead}'`) // checked once a second; on the window, since tmux skips dead panes
+          }
+          resolve(view)
+        },
+        () => {
           void view.close()
           reject(new Error(`no tmux window ${window}`))
-        },
-        (lines) => (screen = lines),
-        (lines) => {
-          const [x, y, pane] = (lines[0]?.toString() ?? '').split(' ')
-          const rows = screen.flatMap((line, i) => (i === 0 ? [line] : [Buffer.from('\r\n'), line]))
-          onData(Buffer.concat([Buffer.from('\x1b[0m\x1b[H\x1b[2J'), ...rows, Buffer.from(`\x1b[0m\x1b[${Number(y) + 1};${Number(x) + 1}H`)]))
-          view.pane = pane
-          resolve(view)
         },
       )
     })
@@ -131,6 +148,8 @@ export class PaneView {
       this.block = { lines: [], ours: fields.endsWith(' 1'), end: `%end${fields}`, error: `%error${fields}` }
       return
     }
+    // `%subscription-changed <name> <session> <window> <index> - : <value>`, also sent once with the first value.
+    if (text.startsWith('%subscription-changed ended ') && text.endsWith(' : 1')) return this.onEnded?.()
     const prefix = `%output ${this.pane} `
     if (this.pane && text.startsWith(prefix)) this.onData(unescapeOutput(line.subarray(prefix.length)))
   }
