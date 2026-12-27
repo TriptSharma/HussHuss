@@ -43,4 +43,15 @@ describe.skipIf(!locateTmux())('PaneView', () => {
     await expect(PaneView.open(server, '@999', 60, 10, () => undefined, () => undefined)).rejects.toThrow('no tmux window @999')
     await dir.remove()
   })
+
+  it("keeps a finished window's first line, which tmux scrolls off the screen for its \"Pane is dead\" line", async () => {
+    const dir = await tempDir('pane view dead')
+    const window = await server.createWindow({ agentID: 'a2', name: 'done', command: ['/bin/sh', '-c', 'echo first; echo last'], directory: dir.path })
+    await waitUntil('dead', async () => (await server.tmux.run(['display', '-p', '-t', window, '#{pane_dead}'])).trim() === '1')
+    let out = ''
+    const view = await PaneView.open(server, window, 60, 10, (bytes) => (out += bytes.toString()), () => undefined)
+    expect(out).toMatch(/first\r\nlast/)
+    await view.close()
+    await dir.remove()
+  })
 })

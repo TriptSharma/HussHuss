@@ -247,7 +247,13 @@ describe('doctor over the UI protocol', () => {
     const { terminal } = (await client.call({ type: 'runFix', check: 'claude-signin', action: 'sign-in' })) as { terminal: string }
     expect(terminal).toBe('setup-claude-signin-sign-in')
     await client.call({ type: 'openTerminal', agent: terminal, cols: 80, rows: 24 })
-    await waitUntil('sign-in ran', () => screen.includes('SIGNIN-auth-login-OK') && screen.includes('Finished.'), 20_000) // a login shell in tmux is slow to start on CI runners
+    // Under the test's 20 s, so a timeout says what the window holds: it passes in 0.3 s locally but has timed out on CI.
+    await waitUntil('sign-in ran', () => screen.includes('SIGNIN-auth-login-OK') && screen.includes('Finished.'), 15_000).catch(async (error: Error) => {
+      const window = (await tmux.windows()).find((w) => w.agentID === terminal)?.id
+      const state = window ? await tmux.tmux.run(['display', '-p', '-t', window, '#{pane_dead} #{pane_dead_status} #{pane_current_command}']).catch(String) : 'no window'
+      const pane = window ? await tmux.tmux.run(['capture-pane', '-p', '-t', window]).catch(String) : ''
+      throw new Error(`${error.message}\npane (dead, status, command): ${state}\npane:\n${pane}\nview:\n${JSON.stringify(screen)}`)
+    })
     // Running it again replaces its window rather than adding one.
     await client.call({ type: 'closeTerminal', agent: terminal })
     await client.call({ type: 'runFix', check: 'claude-signin', action: 'sign-in' })

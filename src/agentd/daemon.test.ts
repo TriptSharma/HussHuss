@@ -1160,7 +1160,8 @@ describe('Agentd', () => {
       const { lead, store, client, control, ids, spawn, done } = await setup()
       await spawn('lead', 'helper', false)
       const helper = ids.get('helper')!
-      const told = () => store.entries(lead.id).flatMap((e) => (e.event.type === 'userMessage' && e.event.message.author === 'system' ? [e.event.message.text] : []))
+      // Only notes about your message: under load helper's first "ok" can finish before spawn's wait, and is then also sent to the lead.
+      const told = () => store.entries(lead.id).flatMap((e) => (e.event.type === 'userMessage' && e.event.message.author === 'system' && e.event.message.text.includes('messaged helper directly') ? [e.event.message.text] : []))
       // Your message to it starts a turn the lead didn't ask for: its reply reaches the lead saying so.
       await client.call({ type: 'send', agent: helper, text: 'reply hello' })
       await waitUntil('told', () => told().length > 0)
@@ -1486,7 +1487,8 @@ describe('Agentd', () => {
       expect(await readFile(join(writer, 'draft.txt'), 'utf8')).toBe('draft\n')
 
       // Its turns don't reach the lead, which didn't start it; a reply to the lead's own message does.
-      const heard = () => store.entries(lead.id).some((e) => e.event.type === 'userMessage' && e.event.message.text.includes('writer (fork)'))
+      // Only its own turn's reply ("forked") counts: under load the reply to the lead ("asked") can finish before the lead waits, and is then also sent to it as a message.
+      const heard = () => store.entries(lead.id).some((e) => e.event.type === 'userMessage' && e.event.message.text.includes('writer (fork)') && e.event.message.text.includes('forked'))
       const turns = () => store.entries(same.id).filter((e) => e.event.type === 'turnFinished').length // its history has the original's
       const copied = turns()
       await client.call({ type: 'send', agent: same.id, text: 'reply forked' })

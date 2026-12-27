@@ -18,6 +18,9 @@ export function unescapeOutput(data: Buffer): Buffer {
 
 type Reply = (lines: Buffer[], ok: boolean) => void
 
+/** Lines of scrollback a view starts with, above the screen. */
+const SCROLLBACK = 1000
+
 /**
  * A live view of one agent window for the raw terminal (T14). It has its own control-mode client on
  * a session grouped with the agents' session, so it can pick the window and size without moving
@@ -64,8 +67,10 @@ export class PaneView {
       let screen: Buffer[] = []
       // One line, so tmux runs all three before any more pane output: the cursor matches the capture.
       // A failing command ends the line, so a missing window only answers the first.
+      // With recent scrollback: when a pane dies tmux scrolls it a line for "Pane is dead", so its first line is only there.
+      // The screen's rows come last, so the cursor below still counts from the top of the view.
       view.send(
-        `select-window -t ${window} ; capture-pane -p -e -t ${window} ; display -p -t ${window} '#{cursor_x} #{cursor_y} #{pane_id}'`,
+        `select-window -t ${window} ; capture-pane -p -e -S -${SCROLLBACK} -t ${window} ; display -p -t ${window} '#{cursor_x} #{cursor_y} #{pane_id}'`,
         (_, ok) => {
           if (ok) return
           void view.close()
