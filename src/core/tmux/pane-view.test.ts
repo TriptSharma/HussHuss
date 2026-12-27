@@ -54,4 +54,17 @@ describe.skipIf(!locateTmux())('PaneView', () => {
     await view.close()
     await dir.remove()
   })
+
+  it('shows the last lines of a command that ends while you watch, which tmux drops from the stream', async () => {
+    const dir = await tempDir('pane view ends')
+    const window = await server.createWindow({ agentID: 'a3', name: 'ends', command: ['/bin/sh', '-c', 'read go; seq 1 3000; echo LAST'], directory: dir.path })
+    let out = ''
+    const view = await PaneView.open(server, window, 60, 10, (bytes) => (out += bytes.toString()), () => undefined)
+    view.input(Buffer.from('\r'))
+    await waitUntil('drawn again', () => out.includes('\x1b[3J'))
+    // Drawn again from an empty view, so nothing shows twice.
+    expect(out.slice(out.lastIndexOf('\x1b[3J'))).toMatch(/\b2999\r\n3000\r\nLAST/)
+    await view.close()
+    await dir.remove()
+  })
 })
