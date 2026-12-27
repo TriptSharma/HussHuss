@@ -68,6 +68,8 @@ export interface AgentInfo {
   workingDirectory: string
   status: AgentStatus
   capabilities: Capability[]
+  /** Latest successful turn in this daemon run, cleared when a new turn starts. */
+  completedAt?: number
   /** The agent that started this one with `spawn_agent`. */
   parent?: string
   /** Set when the agent runs in tmux: the command that opens its window in a terminal. The raw terminal view needs it too. */

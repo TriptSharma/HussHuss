@@ -242,6 +242,7 @@ button.chip:disabled { opacity: 1; }
 .chat-row .line { display: flex; align-items: center; gap: 8px; }
 .chat-row .sub { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat-row .dot { width: 7px; height: 7px; }
+.chat-row .dot.completed { background: var(--added); }
 .steps { display: flex; flex-direction: column; padding: 2px 0; border: 1px solid var(--border); border-radius: 10px; }
 .steps .tool details { border: none; border-radius: 0; }
 .steps > * + * { border-top: 1px solid color-mix(in srgb, currentColor 7%, transparent); }

@@ -1980,6 +1980,9 @@ export class Agentd {
     const auto = event.type === 'request' && this.autoAllow(agent, event.request)
     if (!auto) agent.tracker.apply(event)
     const entry: Entry = { event, status: agent.tracker.status, at: Date.now() }
+    const previousCompletion = agent.info.completedAt
+    if (event.type === 'turnStarted') delete agent.info.completedAt
+    if (event.type === 'turnFinished' && event.outcome.type === 'completed') agent.info.completedAt = entry.at
     trackSpent(agent, event, entry.at!)
     if (event.type === 'requestResolved' && agent.answers.has(event.id)) {
       entry.answer = agent.answers.get(event.id)
@@ -2002,7 +2005,7 @@ export class Agentd {
     const titled = event.type === 'userMessage' && event.message.author === 'user' && !agent.info.parent && !agent.info.title
     if (titled) agent.info.title = titleOf(event.message.text)
     const read = event.type === 'userMessage' && event.message.author === 'user' && this.unqueue(agent, event.message.text)
-    if (before !== agent.info.providerIssue || statusChanged || requestsChanged || titled || read) this.broadcastAgents()
+    if (before !== agent.info.providerIssue || statusChanged || requestsChanged || titled || read || previousCompletion !== agent.info.completedAt) this.broadcastAgents()
   }
 
   /** Answers a permission request whose tool you allowed for the session. Says whether it did. */
