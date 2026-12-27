@@ -9,7 +9,7 @@ import { buildStamp, supportDir, uiSocketPath } from '../core/paths'
 import { bundledTool } from '../core/tools/bundled'
 import { RUNNER_PROTOCOL } from '../core/agent/runner-link'
 import { handover } from '../core/agentd-handover'
-import type { AgentInfo, AgentdHello, CliModels, DoctorCheck, DoctorReport, ToolName, UiCall } from '../core/ui-protocol'
+import type { AgentInfo, AgentdHello, CliModels, CliUpdate, DoctorCheck, DoctorReport, ToolName, UiCall } from '../core/ui-protocol'
 import type { OpenTarget } from '../preload/api'
 import { notifier } from './notifier'
 
@@ -159,6 +159,15 @@ async function adopt(connected: UiClient): Promise<UiClient> {
 
 const call = async (body: UiCall) => (await agentd()).call(body)
 
+/** The agent CLIs with a newer version (I5), from agentd; `check` looks them up online first. */
+export const cliUpdates = async (check: boolean): Promise<CliUpdate[]> => ((await call({ type: 'cliUpdates', check })) as CliUpdate[] | undefined) ?? []
+
+const rescanned: (() => void)[] = []
+/** `listener` hears each Check again of the setup screen: the tools were looked for again, so the CLIs' versions may have changed. */
+export function onToolsRescanned(listener: () => void): void {
+  rescanned.push(listener)
+}
+
 /** Tells `listener` when an older agentd must finish its agents before this build's takes over (I5), and when it has. */
 export function onAgentdWaiting(listener: (running: number | undefined) => void): void {
   onWaiting = listener
@@ -186,16 +195,16 @@ export function serveAgents(window: () => BrowserWindow): void {
     if (opening) sender.send('app:open', opening)
     opening = undefined
   })
-  // The kinds agentd can run: the CLIs that are installed, and the fake agent in development.
+  // The kinds agentd can run: the CLIs that are installed.
   const hello = async () => (await call({ type: 'hello' })) as { kinds: AgentKind[]; labels?: Record<string, string> }
-  const kinds = async () => (await hello()).kinds.filter((kind) => kind !== 'fake' || !app.isPackaged)
+  const kinds = async () => (await hello()).kinds
   // Each with its CLI's name from its adapter (T63).
   ipcMain.handle('agents:kinds', async () => {
     const { labels } = await hello()
     return (await kinds()).map((kind) => ({ kind, label: labels?.[kind] ?? kind }))
   })
-  // The picker's models (T69); fake ones only in development, as with the kinds.
-  ipcMain.handle('agents:models', async () => ((await call({ type: 'models' })) as CliModels[]).filter(({ kind }) => kind !== 'fake' || !app.isPackaged))
+  // The picker's models (T69).
+  ipcMain.handle('agents:models', async () => call({ type: 'models' }) as Promise<CliModels[]>)
   ipcMain.handle('agent:setModel', (_event, agent: unknown, kind: unknown, model: unknown, effort: unknown) =>
     call({ type: 'setModel', agent: String(agent), kind: kind as AgentKind, model: String(model), effort: effort == null ? undefined : String(effort) }),
   )
@@ -283,7 +292,11 @@ export function serveAgents(window: () => BrowserWindow): void {
     call({ type: 'review', merge: String(merge), report: String(report), approve: approve === true, feedback: String(feedback ?? ''), rejected: Array.isArray(rejected) ? rejected.map(Number) : [] }),
   )
   // The setup screen (I2): agentd's checks plus where the app itself runs from.
-  const doctor = async (rescan: boolean) => withAppLocation((await call({ type: 'doctor', rescan })) as DoctorReport)
+  const doctor = async (rescan: boolean) => {
+    const report = withAppLocation((await call({ type: 'doctor', rescan })) as DoctorReport)
+    if (rescan) for (const listener of rescanned) listener()
+    return report
+  }
   ipcMain.handle('setup:doctor', (_event, rescan: unknown) => doctor(rescan === true))
   ipcMain.handle('setup:runFix', async (_event, check: unknown, action: unknown) => ((await call({ type: 'runFix', check: String(check) as DoctorCheck['id'], action: String(action) })) as { terminal: string }).terminal)
   ipcMain.handle('setup:setGeminiKey', async (_event, key: unknown) => withAppLocation((await call({ type: 'setGeminiKey', key: String(key) })) as DoctorReport))

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { DoctorCheck, DoctorReport } from '../preload/api'
-import { lineActions, lineState, shouldShowSetup, summary } from './setup-logic'
+import { lineActions, lineState, shouldShowSetup, summary, updateAction } from './setup-logic'
 
 const check = (id: DoctorCheck['id'], status: DoctorCheck['status'], required = true, actions: DoctorCheck['actions'] = []): DoctorCheck => ({ id, title: id, status, message: '', required, actions })
 const report = (ready: boolean, usable: DoctorReport['usable'], checks: DoctorCheck[] = []): DoctorReport => ({ ready, usable, checks, checkedAt: 0 })
@@ -46,6 +46,13 @@ describe('lines', () => {
     expect(lineActions(check('codex', 'ok', true, actions)).map((a) => a.id)).toEqual(['choose-path'])
     const signIn: DoctorCheck['actions'] = [{ kind: 'signIn', id: 'sign-in', label: 'Sign in', command: 'codex login' }]
     expect(lineActions(check('codex-signin', 'ok', true, signIn))).toEqual(signIn)
+  })
+  it('keeps a CLI’s update on its passing line, where the status bar finds it', () => {
+    const update: DoctorCheck['actions'][number] = { kind: 'update', id: 'update', label: 'Update to 0.180.0', command: 'brew upgrade --cask codex' }
+    const line = check('codex', 'ok', true, [update, { kind: 'choosePath', id: 'choose-path', label: 'Choose path…', tool: 'codex' }])
+    expect(lineActions(line).map((a) => a.id)).toEqual(['update', 'choose-path'])
+    expect(updateAction(report(true, ['codex'], [line]), 'codex')).toEqual(update)
+    expect(updateAction(report(true, ['codex'], [line]), 'claude')).toBeUndefined()
   })
 })
 

@@ -1,4 +1,5 @@
 import type { ToolName, ToolReport } from './tools/types'
+import type { CliUpdate } from './update/cli'
 
 // The setup checks (I2): agentd's `doctor` request turns the tool scan (I1) and each CLI's sign-in status into a
 // checklist, with the fixes for each line. The window's setup screen only renders it, and so can setup.sh's user check
@@ -17,8 +18,8 @@ export type LoginCli = Exclude<AgentCli, 'agy'>
 export const AGENT_CLIS: readonly AgentCli[] = ['claude', 'codex', 'agy']
 
 export type FixAction =
-  /** A command to run in a terminal the user watches (`terminal`), or to copy. `id` names it for `runFix`. */
-  | { kind: 'install' | 'signIn'; id: string; label: string; command: string }
+  /** A command to run in a terminal the user watches (`terminal`), or to copy. `id` names it for `runFix`. `update` updates an installed CLI (src/core/update/cli.ts). */
+  | { kind: 'install' | 'signIn' | 'update'; id: string; label: string; command: string }
   /** Pick the tool's executable with a file picker; sets HussHuss's path for it (`setToolOverride`). */
   | { kind: 'choosePath'; id: string; label: string; tool: ToolName }
   /** The setup screen asks for the Gemini API key (a password field, sent to agentd, never read back); `url` is where to get one. */
@@ -88,6 +89,8 @@ export interface InstallContext {
   brew?: string
   /** HussHuss's own Codex folder (T46): its agents' login, apart from the user's `~/.codex`. */
   codexHome?: string
+  /** The CLIs with a newer version, from the updater's last check: their lines offer the update. */
+  updates?: CliUpdate[]
 }
 
 export const GEMINI_KEY_URL = 'https://aistudio.google.com/apikey'
@@ -156,6 +159,11 @@ export function diagnose(report: ToolReport, signIns: Partial<Record<AgentCli, S
     // Only one CLI is needed: the others are optional once one works.
     const required = !others.some((c) => usable.includes(c))
     const check = toolCheck(cli, label, required)
+    const update = context.updates?.find((u) => u.cli === cli)
+    if (check.status === 'ok' && update) {
+      check.message += ` ${update.latest} is available.`
+      check.actions.unshift({ kind: 'update', id: 'update', label: `Update to ${update.latest}`, command: update.command })
+    }
     if (check.status === 'missing') check.message = `${label} isn't installed, or HussHuss can't find it.${required ? ' Install Claude Code or Codex (or Antigravity): HussHuss needs at least one.' : ' Optional: you can use ' + others.filter((c) => usable.includes(c)).map((c) => CLI_LABEL[c]).join(' or ') + '.'}`
     checks.push(check)
     const path = tools[cli].path

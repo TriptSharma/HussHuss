@@ -1,6 +1,6 @@
 # Design doc: HussHuss
 
-**Status:** draft v1, 2026-12-02. Written from [improved-prompt.md](improved-prompt.md), then updated with the spike results in [spikes/FINDINGS.md](spikes/FINDINGS.md) (Claude Code 2.1.331, Codex 0.173.0). Approved to proceed on 2026-12-02 (T07 in [TASKS.md](TASKS.md)), with the defaults in §9.
+**Status:** draft v1, 2026-12-02. Written from the original spec, then updated with the results of the early spikes (Claude Code 2.1.331, Codex 0.173.0). Approved to proceed on 2026-12-02 (T07 in [TASKS.md](TASKS.md)), with the defaults in §9.
 
 ---
 
@@ -86,7 +86,7 @@ The program running in each tmux pane is `agent-runner`, not the CLI. The runner
 - **Output:** each JSON line from the CLI goes through that CLI's adapter parser and becomes common `AgentEvent`s. The runner sends the events to `agentd` (which feeds the app's chat) and also prints them in the pane as text. Because the pane renders the common events, it looks the same for Claude Code and Codex.
 - **Input:** messages from the app arrive through the `agentd` socket, and lines typed in the pane come from the keyboard. The runner is the only thing that writes to the CLI's stdin, so the two sources never get mixed up. Anything typed in the pane also shows up in the app's chat.
 - **How it looks:** text streams in as it arrives. Each tool call is one line with its result. A file edit shows the file name and the number of lines added and removed. Questions and permission requests appear as a prompt that can be answered in the pane or in the app. Whichever answer comes first is used, and the other side updates.
-- **Keyboard:** the runner switches the terminal to raw mode, turns on bracketed paste and handles line editing itself, so long or pasted input isn't cut at the terminal's 1024-byte limit. A paste, newlines included, becomes part of one message and shows as `[pasted N chars, L lines]`; Backspace removes it whole. Enter sends, Ctrl-U clears the line, and Ctrl-C interrupts the current turn without killing the agent (with no turn running it clears the line). Tested in the pane input spike (spikes/FINDINGS.md).
+- **Keyboard:** the runner switches the terminal to raw mode, turns on bracketed paste and handles line editing itself, so long or pasted input isn't cut at the terminal's 1024-byte limit. A paste, newlines included, becomes part of one message and shows as `[pasted N chars, L lines]`; Backspace removes it whole. Enter sends, Ctrl-U clears the line, and Ctrl-C interrupts the current turn without killing the agent (with no turn running it clears the line). Tested in the pane input spike.
 - **History:** the pane's scrollback holds the session. When a runner starts for a resumed session, it first prints the stored history it gets from `agentd`.
 
 Example of an attached pane:

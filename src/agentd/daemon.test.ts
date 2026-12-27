@@ -427,6 +427,9 @@ describe('Agentd', () => {
     expect(notes.get('doer')).not.toContain('a coordinator')
     expect(notes.get('writer')).toContain('submit_work')
     expect(notes.get('reader')).toContain('read-only sub-agent')
+    // Ponytail's ruleset goes to the agents that write, not to the read-only ones.
+    expect(notes.get('writer')).toContain('Ponytail, lazy senior dev mode')
+    expect(notes.get('reader')).not.toContain('Ponytail')
     expect(reader.text).toContain('It is read-only.')
     // A writer it starts still gets its own worktree, not the folder the reader shares with the lead.
     const delegate = await control('reader', 'spawn_agent', { task: 'reply ok', name: 'delegate' })
@@ -963,7 +966,9 @@ describe('Agentd', () => {
 
       // get_agent_status says what the agent is doing, with its sub-agents and last result.
       const w = JSON.parse((await control('lead', 'get_agent_status', { agent_id: id('w') })).text)
-      expect(w).toMatchObject({ name: 'w', status: 'idle', parent_id: lead.id, writes: true, sub_agents: [{ agent_id: id('ws'), name: 'ws', status: 'idle' }], last_result: 'ok' })
+      expect(w).toMatchObject({ name: 'w', status: 'idle', parent_id: lead.id, writes: true, sub_agents: [{ agent_id: id('ws'), name: 'ws', status: 'idle' }] })
+      // Under load ws's result can reach w as a message after w's turn, and w's fake echoes it: its last result then ends in "ok".
+      expect(w.last_result).toMatch(/(^|\n)ok$/)
       expect(w.meaning).toBe('Not working: waiting for a message. Its last turn finished: last_result has its result.')
 
       // send_to_agent: the direct parent's message goes as it is, and the reply comes back to the sender.
@@ -1155,7 +1160,8 @@ describe('Agentd', () => {
       const { lead, store, client, control, ids, spawn, done } = await setup()
       await spawn('lead', 'helper', false)
       const helper = ids.get('helper')!
-      const told = () => store.entries(lead.id).flatMap((e) => (e.event.type === 'userMessage' && e.event.message.author === 'system' ? [e.event.message.text] : []))
+      // Only notes about your message: under load helper's first "ok" can finish before spawn's wait, and is then also sent to the lead.
+      const told = () => store.entries(lead.id).flatMap((e) => (e.event.type === 'userMessage' && e.event.message.author === 'system' && e.event.message.text.includes('messaged helper directly') ? [e.event.message.text] : []))
       // Your message to it starts a turn the lead didn't ask for: its reply reaches the lead saying so.
       await client.call({ type: 'send', agent: helper, text: 'reply hello' })
       await waitUntil('told', () => told().length > 0)
@@ -1420,8 +1426,11 @@ describe('Agentd', () => {
       expect(await readFile(join(writer, 'calc.py'), 'utf8')).toContain('a * b')
 
       // A forked main agent gets its own session branch, from the original's as it was at the message: here, with what was merged into it.
+      // Wait for this turn's end, not an earlier one's: otherwise the fork below can land on an older message.
+      const turns = () => store.entries(lead.id).filter((e) => e.event.type === 'turnFinished').length
+      const finished = turns()
       await client.call({ type: 'send', agent: lead.id, text: 'reply hi' })
-      await waitUntil('lead reply', () => store.entries(lead.id).some((e) => e.event.type === 'turnFinished'))
+      await waitUntil('lead reply', () => turns() > finished)
       await snapshotted(lead.id)
       const leadFork = (await client.call({ type: 'fork', agent: lead.id, message: messages(lead.id).at(-1) })) as AgentInfo
       expect(leadFork).toMatchObject({ forkedFrom: lead.id, sessionBranch: expect.stringMatching(/^husshuss\/session-/) })
@@ -1478,7 +1487,8 @@ describe('Agentd', () => {
       expect(await readFile(join(writer, 'draft.txt'), 'utf8')).toBe('draft\n')
 
       // Its turns don't reach the lead, which didn't start it; a reply to the lead's own message does.
-      const heard = () => store.entries(lead.id).some((e) => e.event.type === 'userMessage' && e.event.message.text.includes('writer (fork)'))
+      // Only its own turn's reply ("forked") counts: under load the reply to the lead ("asked") can finish before the lead waits, and is then also sent to it as a message.
+      const heard = () => store.entries(lead.id).some((e) => e.event.type === 'userMessage' && e.event.message.text.includes('writer (fork)') && e.event.message.text.includes('forked'))
       const turns = () => store.entries(same.id).filter((e) => e.event.type === 'turnFinished').length // its history has the original's
       const copied = turns()
       await client.call({ type: 'send', agent: same.id, text: 'reply forked' })

@@ -1,6 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import type { AgentKind, AgentStatus } from '../core/agent/interface'
-import type { AgentInfo, CliModels, Command, DiscardInfo, DoctorReport, ProjectSettings, SearchHit } from '../preload/api'
+import type { AgentCli, AgentInfo, CliModels, Command, DiscardInfo, DoctorReport, ProjectSettings, SearchHit } from '../preload/api'
 import { conversations, rootOf, sessionTree } from './agent-tree'
 import { Board } from './Board'
 import { badge, byProject, chatTitle, crew, projectName, statusWord, taskWord } from './columns'
@@ -83,7 +83,8 @@ export function App() {
     return () => window.removeEventListener('focus', load)
   }, [])
   // The setup screen (I2): on first launch, and whenever no CLI is usable. Reopened from the app menu's Setup….
-  const [setup, setSetup] = useState<{ report?: DoctorReport }>()
+  // `update`: opened from the status bar to update that CLI.
+  const [setup, setSetup] = useState<{ report?: DoctorReport; update?: AgentCli }>()
   useEffect(() => {
     const completed = localStorage.getItem(SETUP_COMPLETED) === '1'
     window.husshuss.doctor().then(
@@ -166,7 +167,7 @@ export function App() {
   if (setup)
     return (
       <div className="app">
-        <Setup initial={setup.report} onReport={refreshKinds} done={finishSetup} />
+        <Setup initial={setup.report} update={setup.update} onReport={refreshKinds} done={finishSetup} />
       </div>
     )
 
@@ -284,7 +285,7 @@ export function App() {
               </nav>
             )}
             {error && view !== 'new' && <p className="notice error">{error}</p>}
-            <UpdateItem />
+            <UpdateItem updateCli={(cli) => setSetup({ update: cli })} />
           </aside>
           {view === 'new' ? (
             <NewChat key={newFor.n} agents={agents} clis={clis} initialKind={newFor.kind} initialProject={newFor.project} starting={!!starting} error={error} start={newChat} fail={fail} />
@@ -471,7 +472,7 @@ function AgentChat({ agent, agents, origin, select, review, team, flow, treeOpen
                 </button>
               </p>
             )}
-            {items.length === 0 && <p className="muted">{agent.kind === 'fake' ? 'Try “reply hi”, “slow”, “tool”, “permission”, “question” or “plan”.' : `Working in ${agent.workingDirectory}`}</p>}
+            {items.length === 0 && <p className="muted">Working in {agent.workingDirectory}</p>}
             {(() => {
               // Your message is edited in a fork cut at the agent message before it, or in an empty chat for your first.
               let before: TextItem | undefined
@@ -609,7 +610,7 @@ function TaskChips({ agent, agents, select, fail }: { fail: (error: unknown) => 
           {assignee && task.status === 'inProgress' && <button className="chip" title="Stop this CLI and continue in a fresh session" onClick={async () => {
             try {
               const choices = await window.husshuss.kinds()
-              const kind = await window.husshuss.menu(choices.filter(c => c.kind !== 'fake' || assignee.kind === 'fake').map(c => ({ id: c.kind, label: 'Hand off to ' + c.label })))
+              const kind = await window.husshuss.menu(choices.map(c => ({ id: c.kind, label: 'Hand off to ' + c.label })))
               if (kind) { await window.husshuss.handoff(assignee.id, task.id, kind as AgentKind); select(assignee.id) }
             } catch (error) { fail(error) }
           }}>Hand off</button>}

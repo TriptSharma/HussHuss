@@ -4,6 +4,8 @@ A Mac app for working with Claude Code, Codex and Antigravity agents. You chat w
 
 Every agent runs inside tmux, so it keeps working when you close the window, and you can attach to any agent from a terminal. Your checkout doesn't change until you merge a session's branch.
 
+Every agent that writes code gets the [Ponytail](https://github.com/DietrichGebert/ponytail) ruleset (MIT) added to its CLI's instructions. Ponytail asks for the smallest complete change: reuse what the project already has, add no code nobody asked for, and still finish the tests and callers the change touches.
+
 For how it works inside, see [DESIGN.md](DESIGN.md).
 
 **Requirements:**
@@ -63,6 +65,14 @@ Click **Check again** once the fix is done. You need one CLI that works, not all
 
 Then click **New chat**, pick a project folder (a git repository), and say what you want done.
 
+## Updates
+
+HussHuss checks for a new version of itself, and of Claude Code, Codex and Antigravity, when it starts, every 12 hours, and from **HussHuss › Check for Updates…**. An update shows at the foot of the sidebar; a CLI's update also shows on its line in **Setup…**.
+
+For each CLI, HussHuss reads the latest version from where it was installed from: Homebrew's API for a Homebrew install, and the npm registry for an npm install or the Claude Code and Codex installers. **Update** runs that install's own command in a terminal inside HussHuss: `brew upgrade [--cask] …`, `npm install -g …@latest`, `claude update` or `codex update`. When you hide the terminal, HussHuss checks the versions again.
+
+Antigravity installed with its own script updates itself, and publishes no version to compare with, so HussHuss checks it only when it came from Homebrew. A check that can't reach the network fails silently.
+
 ## Troubleshooting
 
 **Run the check from a terminal.** It shows the same checklist as the setup screen, and also checks the app's location, its signature and the quarantine flag:
@@ -106,4 +116,14 @@ You need Node 24 or 26+, npm 11+, Homebrew's tmux, and the Command Line Tools.
 | `npm run typecheck` | Runs the type checker. |
 | `npm run package` | Builds the app, its zip and its DMG. |
 
-How to release: [docs/RELEASING.md](docs/RELEASING.md). Plans for Linux and Windows: [docs/PLATFORMS.md](docs/PLATFORMS.md).
+The tests drive agentd with a scripted fake agent (`src/core/agent/fake.ts`), so they need no CLI or network. The app itself only offers the real CLIs.
+
+| Where | What |
+|---|---|
+| `src/main`, `src/preload`, `src/renderer` | The Electron app: window, menus, updater, and the React UI. |
+| `src/agentd` | The background daemon that runs agents, worktrees, tasks and merges. |
+| `src/core` | Shared code: the CLI adapters, tmux, tool discovery, the update checks. |
+| `src/runner`, `src/mcp` | What runs in each tmux window, and the MCP server agents call. |
+| `scripts`, `config` | Setup, doctor, tmux build and packaging scripts; the tmux config. |
+
+Roadmap: [TASKS.md](TASKS.md). How to release: [docs/RELEASING.md](docs/RELEASING.md). Plans for Linux and Windows: [docs/PLATFORMS.md](docs/PLATFORMS.md).

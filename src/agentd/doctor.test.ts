@@ -180,6 +180,30 @@ describe('doctor', () => {
     await expect(doctor.command('claude', 'rm -rf /')).rejects.toThrow()
   })
 
+  it('offers a CLI’s update once a check finds a newer version, and drops it after a rescan finds it installed', async () => {
+    const report = toolReport({ ...BASE, claude: '/opt/homebrew/bin/claude', codex: '/n/bin/codex', agy: '/Users/me/.local/bin/agy' })
+    report.tools.claude.version = '1.0.0'
+    report.tools.codex.version = '1.0.0'
+    const tools = fakeTools(report)
+    const doctor = new AgentdDoctor(tools, fakeHost({ '/opt/homebrew/bin/claude': SIGNED_IN_CLAUDE }).host)
+    doctor.realPath = (path) => ({ '/opt/homebrew/bin/claude': '/opt/homebrew/Caskroom/claude-code/1.0/claude', '/n/bin/codex': '/n/lib/node_modules/@openai/codex/bin/codex.js' })[path] ?? path
+    const asked: string[] = []
+    const fetcher = (async (url: string) => {
+      asked.push(url)
+      if (url.includes('codex')) throw new TypeError('fetch failed') // offline: skipped quietly
+      return new Response(JSON.stringify({ version: '1.2.0' }))
+    }) as typeof fetch
+    expect(await doctor.updates(true, fetcher)).toEqual([{ cli: 'claude', current: '1.0.0', latest: '1.2.0', command: 'brew upgrade --cask claude-code' }])
+    // agy's own installer has no latest version to read: it isn't looked up.
+    expect(asked).toEqual(['https://formulae.brew.sh/api/cask/claude-code.json', 'https://registry.npmjs.org/@openai/codex/latest'])
+    const line = byID(await doctor.run())['claude']!
+    expect(line.actions[0]).toEqual({ kind: 'update', id: 'update', label: 'Update to 1.2.0', command: 'brew upgrade --cask claude-code' })
+    expect(await doctor.command('claude', 'update')).toBe('brew upgrade --cask claude-code')
+    report.tools.claude.version = '1.2.0'
+    expect(await doctor.updates()).toEqual([])
+    expect(byID(await doctor.run(true))['claude']!.actions.map((a) => a.kind)).toEqual(['choosePath'])
+  })
+
   it('reads each CLI’s sign-in output', () => {
     expect(parseClaudeSignIn({ stdout: 'noise\n{"loggedIn": true}', code: 0, timedOut: false })).toEqual({ state: 'signedIn' })
     expect(parseClaudeSignIn({ stdout: 'error: unknown command auth', code: 1, timedOut: false }).state).toBe('unknown')
@@ -223,7 +247,13 @@ describe('doctor over the UI protocol', () => {
     const { terminal } = (await client.call({ type: 'runFix', check: 'claude-signin', action: 'sign-in' })) as { terminal: string }
     expect(terminal).toBe('setup-claude-signin-sign-in')
     await client.call({ type: 'openTerminal', agent: terminal, cols: 80, rows: 24 })
-    await waitUntil('sign-in ran', () => screen.includes('SIGNIN-auth-login-OK') && screen.includes('Finished.'))
+    // Under the test's 20 s, so a timeout says what the window holds: it passes in 0.3 s locally but has timed out on CI.
+    await waitUntil('sign-in ran', () => screen.includes('SIGNIN-auth-login-OK') && screen.includes('Finished.'), 15_000).catch(async (error: Error) => {
+      const window = (await tmux.windows()).find((w) => w.agentID === terminal)?.id
+      const state = window ? await tmux.tmux.run(['display', '-p', '-t', window, '#{pane_dead} #{pane_dead_status} #{pane_current_command}']).catch(String) : 'no window'
+      const pane = window ? await tmux.tmux.run(['capture-pane', '-p', '-t', window]).catch(String) : ''
+      throw new Error(`${error.message}\npane (dead, status, command): ${state}\npane:\n${pane}\nview:\n${JSON.stringify(screen)}`)
+    })
     // Running it again replaces its window rather than adding one.
     await client.call({ type: 'closeTerminal', agent: terminal })
     await client.call({ type: 'runFix', check: 'claude-signin', action: 'sign-in' })

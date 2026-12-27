@@ -4,7 +4,6 @@ import { parseArgs } from 'node:util'
 import { AgyAdapter } from '../core/agent/agy/adapter'
 import { ClaudeCodeAdapter } from '../core/agent/claude/adapter'
 import { CodexAdapter } from '../core/agent/codex/adapter'
-import { FakeAgentAdapter } from '../core/agent/fake'
 import { RunnerHub } from '../core/agent/runner-link'
 import { bundleGuard } from '../core/agentd-handover'
 import { TmuxServer } from '../core/tmux/server'
@@ -68,7 +67,7 @@ tools
     for (const status of Object.values(report.tools)) console.log(status.path ? `${status.tool}: ${status.path} (${status.source}${status.version ? `, ${status.version}` : ''})` : `${status.tool}: ${status.error}`)
     if (report.shellError) console.log(report.shellError)
     agentd = new Agentd({
-      adapters: { ...adaptersFor(report), fake: new FakeAgentAdapter() },
+      adapters: adaptersFor(report),
       stamp: buildStamp(__filename),
       onQuit: quit,
       store,

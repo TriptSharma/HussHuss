@@ -10,7 +10,7 @@ import { GEMINI_KEY_HOME_ENV, readGeminiKey } from './key'
 import { monitorAgy } from './monitor'
 import type { AgyStart } from './protocol'
 
-// Antigravity's CLI through agent-runner, speaking `agy acp` (spike G1, spikes/FINDINGS.md). The runner speaks the
+// Antigravity's CLI through agent-runner, speaking `agy acp` (spike G1). The runner speaks the
 // protocol (./protocol.ts); this file builds the command line, and the settings and custom agents in the app's agy folder.
 
 /** agy as tool discovery found it (src/core/tools). */

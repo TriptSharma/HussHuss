@@ -10,7 +10,7 @@ import { askCli } from '../ask-cli'
 import { type RunnerOptions, startRunner } from '../runner-link'
 import { type CodexStart, MID_TURN } from './protocol'
 
-// Codex through agent-runner, speaking `codex app-server` (spike T05, spikes/FINDINGS.md). The runner
+// Codex through agent-runner, speaking `codex app-server` (spike T05). The runner
 // speaks the protocol (./protocol.ts); this file builds the command line and how the thread opens.
 
 /** codex as tool discovery found it (src/core/tools), including npm installs under nvm, Volta or fnm. */

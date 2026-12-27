@@ -1,23 +1,22 @@
-# Dependencies and build output
+# Dependencies
 node_modules/
+
+# Build output: electron-vite's bundle (out/) and electron-builder's app, zip and DMG (dist/)
 out/
 dist/
-
-# Spike output (raw CLI traffic, generated schemas, FIFOs)
-spikes/out/
-
-# macOS
-.DS_Store
-
-# Python bytecode from the spikes
-__pycache__/
+# Where release.yml collects the artifacts, if you reproduce it locally
+release/
 
 # Bundled tmux build (scripts/build-tmux.sh)
 vendor/
 
+# macOS
+.DS_Store
+
 .env
 
-# Kept local, not pushed: reports and the agy spike's files
+# Development notes kept local, not pushed
 reports/
-spikes/agy_driver.py
-spikes/agy-FINDINGS.md
+spikes/
+improved-prompt.md
+scripts/handoff/
