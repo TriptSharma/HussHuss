@@ -8,7 +8,7 @@
 # Output (git-ignored): vendor/tmux/dist/{bin/tmux,terminfo/,terminfo-extended/,licenses/}, copied to Contents/Resources/.
 #
 # Needs only the Xcode command-line tools (clang, make, yacc) and curl: no Homebrew, no pkg-config.
-# Runs as is on a GitHub Actions `macos-14` (arm64) runner:
+# Runs as is on a GitHub Actions `macos-15` (arm64) runner:
 #   - run: scripts/build-tmux.sh
 # To cache it there: actions/cache with path vendor/tmux, key tmux-${{ hashFiles('scripts/build-tmux.sh', 'scripts/tmux-sources.sh') }}.
 #

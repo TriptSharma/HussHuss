@@ -26,7 +26,7 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - runner: macos-14
+          - runner: macos-15
             platform: mac
             arch: arm64
     runs-on: ${{ matrix.runner }}

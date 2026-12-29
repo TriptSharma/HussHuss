@@ -19,7 +19,7 @@ Releases are built by GitHub Actions (`.github/workflows/release.yml`) when a `v
    git push origin main v0.2.0
    ```
 
-4. The workflow runs typecheck, tests and `npm run package` on `macos-14`, then tests `install.sh` against the built zip. It then publishes the release `v0.2.0`, with generated notes and these files:
+4. The workflow runs typecheck, tests and `npm run package` on `macos-15`, then tests `install.sh` against the built zip. It then publishes the release `v0.2.0`, with generated notes and these files:
    - `HussHuss-0.2.0-mac-arm64.zip`, which `install.sh` downloads;
    - `HussHuss-0.2.0-mac-arm64.dmg`;
    - `install.sh`, with `HUSSHUSS_REPO` set to this repository;
