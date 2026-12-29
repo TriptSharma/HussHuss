@@ -172,7 +172,7 @@ describe.runIf(canSandbox)('managed command policy', () => {
       execFileSync('/usr/bin/hdiutil', ['detach', '-quiet', '-force', mount])
       await dir.remove()
     }
-  })
+  }, 60_000) // about 2 s on a Mac in use; GitHub's macOS 26 machine took over 20 s
 
   it('runs in a private home and confines child processes, symlinks and Git', async () => {
     const dir = await tempDir('command safety')
