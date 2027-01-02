@@ -8,4 +8,5 @@ it("phrases Antigravity's tools", () => {
   expect(toolPhrase(call('write_file', {}, 'b.ts'))).toEqual({ text: 'Wrote', detail: 'b.ts' })
   expect(toolPhrase(call('search_web', { query: 'x' }))).toEqual({ text: 'Searched the web for', detail: 'x' })
   expect(toolPhrase(call('husshuss.run_command', { command: 'ls' }))).toEqual({ text: 'Shell', detail: 'ls' })
+  expect(toolPhrase(call('husshuss.github', { action: 'merge_pull_request', number: 4 }))).toEqual({ text: 'GitHub', detail: 'merge pull request #4' })
 })

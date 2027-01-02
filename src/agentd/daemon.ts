@@ -1,4 +1,5 @@
 import { commandPlan } from './command-safety'
+import { githubPlan } from './github'
 import { commandOptions, QuotaError, runCommand, stopLeftovers } from './command'
 import { chatContext, handoffContext, historyPage } from './handoff-context'
 import { PONYTAIL } from './ponytail'
@@ -16,6 +17,7 @@ import {
   type AgentSession,
   type AgentStatus,
   type Answer,
+  type RequestKind,
   type SessionEnd,
   type SessionRef,
   type UserRequest,
@@ -204,8 +206,9 @@ function oneOf<T extends string>(value: unknown, values: readonly T[], name: str
 const instructionsFor = (readOnly: boolean, steer: boolean, parent?: Agent, worktree?: WorktreeRow) => {
   const role = !parent ? (readOnly ? COORDINATOR : LEAD) : worktree ? WORKER : readOnly ? READER : undefined
   const commands = !readOnly && 'Use HussHuss run_command for shell commands. Run finite commands in the foreground. HussHuss streams output to the user and returns the result on exit. Use timeout_seconds instead of sleeping, polling or killing a process. Batch related tests in one invocation and rerun only failing checks. Stop on exhausted quota. Do not retry unchanged failures without diagnosing them.'
+  const github = !readOnly && !parent && 'Commands have no GitHub login: when the user asks you to push, open a pull request or merge one, use HussHuss github.'
   // Ponytail's ruleset for every agent that writes code; on its own lines, as it's markdown.
-  return [[role, role && steer && MID_TURN, commands].filter(Boolean).join(' '), !readOnly && PONYTAIL].filter(Boolean).join('\n\n')
+  return [[role, role && steer && MID_TURN, commands, github].filter(Boolean).join(' '), !readOnly && PONYTAIL].filter(Boolean).join('\n\n')
 }
 
 /** A report as the parent reads it, with the result. */
@@ -234,6 +237,10 @@ function trackRequests(info: AgentInfo, event: AgentEvent): boolean {
 const ASK = 'ask-'
 /** How long ask_user waits for the user, within the CLIs' 31-minute MCP tool timeout. */
 const ASK_SECONDS = 1800
+/** The id prefix of the github tool's permission cards. */
+const GITHUB_ASK = `${ASK}github-`
+/** How long those wait, which leaves time for GitHub within the same 31 minutes. */
+const GITHUB_SECONDS = 1500
 
 /** For get_agent_status: what each status means to the agent asking. */
 const STATUS_MEANING: Record<AgentStatus, string> = {
@@ -792,9 +799,11 @@ export class Agentd {
     switch (tool) {
       case 'tools':
         // Not a tool itself: the MCP shim's tools/list, with the CLIs installed and their models (T63).
-        return JSON.stringify(toolsFor(this.kinds().map((kind) => ({ kind, label: this.adapters[kind]!.label, models: this.adapters[kind]!.models })), !caller.readOnly && !!this.adapters[caller.info.kind]?.managedCommands))
+        return JSON.stringify(toolsFor(this.kinds().map((kind) => ({ kind, label: this.adapters[kind]!.label, models: this.adapters[kind]!.models })), !caller.readOnly && !!this.adapters[caller.info.kind]?.managedCommands, !caller.readOnly && !caller.parent))
       case 'run_command':
         return this.command(caller, args, socket)
+      case 'github':
+        return this.github(caller, args, socket)
       case 'spawn_agent': {
         const task = typeof args.task === 'string' ? args.task.trim() : ''
         if (!task) throw new Error('spawn_agent needs a task')
@@ -1253,23 +1262,13 @@ export class Agentd {
     let temp: string | undefined
     try {
       let network = false
-      if (spec.approval) await new Promise<void>((resolve, reject) => {
-        const withdraw = () => finish()
-        const finish = (answer?: Answer) => {
-          if (!agent.asks.delete(id)) return
-          controller.signal.removeEventListener('abort', withdraw)
-          if (answer) agent.answers.set(id, answer)
-          this.emit(agent, { type: 'requestResolved', id })
-          if (answer?.type !== 'allow') return reject(new Error('Command denied or withdrawn'))
-          network = answer.network === true && !answer.forSession
-          resolve()
-        }
-        controller.signal.addEventListener('abort', withdraw, { once: true })
-        agent.asks.set(id, finish)
+      if (spec.approval) {
         const summary = wait ? `${spec.summary} · ${wait} requested` : spec.summary
         const inputJSON = JSON.stringify({ cwd, command, timeout_seconds: seconds, ...(wait && { wait_reason: reason }) })
-        this.emit(agent, { type: 'request', request: { id, kind: { type: 'permission', tool: 'run_command', managedCommand: true, summary, inputJSON } } })
-      })
+        const answer = await this.approval(agent, id, { type: 'permission', tool: 'run_command', managedCommand: true, summary, inputJSON }, controller.signal)
+        if (answer?.type !== 'allow') throw new Error('Command denied or withdrawn')
+        network = answer.network === true && !answer.forSession
+      }
       checkBudget()
       try {
         temp = spec.approval ? await this.temp?.open(agent.info.id).catch((error: unknown) => void console.error(`No disk for temporary files: ${String(error)}`)) : undefined
@@ -1286,6 +1285,43 @@ export class Agentd {
       commands.delete(id)
       if (running.output) publish('')
       if (temp) void stopLeftovers(temp, () => commands.size > 0).catch(() => undefined)
+    }
+  }
+
+  /** A permission card in the agent's chat, for something agentd does itself. Undefined when it's withdrawn: `signal`, or the end of the turn. */
+  private approval(agent: Agent, id: string, kind: RequestKind, signal: AbortSignal): Promise<Answer | undefined> {
+    return new Promise((resolve) => {
+      const withdraw = () => finish()
+      const finish = (answer?: Answer) => {
+        if (!agent.asks.delete(id)) return
+        signal.removeEventListener('abort', withdraw)
+        if (answer) agent.answers.set(id, answer)
+        this.emit(agent, { type: 'requestResolved', id })
+        resolve(answer)
+      }
+      signal.addEventListener('abort', withdraw, { once: true })
+      agent.asks.set(id, finish)
+      this.emit(agent, { type: 'request', request: { id, kind } })
+    })
+  }
+
+  /** github: what the call would do, then your approval of exactly that, then doing it. */
+  private async github(agent: Agent, args: Record<string, unknown>, socket: Socket): Promise<string> {
+    if (agent.readOnly || agent.parent) throw new Error('github is for main agents that can write. A sub-agent hands its work in with submit_work.')
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    socket.once('close', cancel)
+    const timer = setTimeout(cancel, GITHUB_SECONDS * 1000)
+    try {
+      const plan = await githubPlan(agent.project ?? agent.info.workingDirectory, agent.info.workingDirectory, args)
+      // The turn may have ended meanwhile: a card then would outlive it.
+      if (controller.signal.aborted || !midTurn(agent.info.status)) throw new Error('Your turn ended, so nothing was done.')
+      const answer = await this.approval(agent, GITHUB_ASK + randomUUID(), { type: 'permission', tool: 'github', everyTime: true, summary: plan.summary, inputJSON: JSON.stringify(plan.details) }, controller.signal)
+      if (answer?.type !== 'allow') throw new Error("The user didn't allow it, so nothing was done on GitHub. Don't try again unless they ask.")
+      return await plan.run()
+    } finally {
+      clearTimeout(timer)
+      socket.off('close', cancel)
     }
   }
 
@@ -1407,8 +1443,8 @@ export class Agentd {
         const agent = this.agent(request.agent)
         const ask = agent.asks.get(request.request)
         if (ask) {
-          if (agent.commands?.has(request.request)) {
-            if (request.answer.type !== 'allow' && request.answer.type !== 'deny') throw new AgentError('answerDoesNotMatchRequest', 'Allow or deny this command.')
+          if (agent.commands?.has(request.request) || request.request.startsWith(GITHUB_ASK)) {
+            if (request.answer.type !== 'allow' && request.answer.type !== 'deny') throw new AgentError('answerDoesNotMatchRequest', 'Allow or deny this.')
             return ask(request.answer)
           }
           if (request.answer.type !== 'answers' || request.answer.answers.length !== 1) throw new AgentError('answerDoesNotMatchRequest', 'Answer the question with one answer.')
@@ -2030,7 +2066,7 @@ export class Agentd {
   /** Answers a permission request whose tool you allowed for the session. Says whether it did. */
   private autoAllow(agent: Agent, request: UserRequest): boolean {
     const { kind } = request
-    if (kind.type !== 'permission' || agent.answers.has(request.id)) return false
+    if (kind.type !== 'permission' || kind.everyTime || agent.answers.has(request.id)) return false
     const allowed = this.store.allowedTools(agent.info.id)
     const answer: Answer = { type: 'allow', forSession: true }
     if (agent.commands?.has(request.id)) {

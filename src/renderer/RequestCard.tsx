@@ -32,7 +32,7 @@ export function RequestCard({ request, respond, allow }: { request: UserRequest;
   const { kind } = request
   switch (kind.type) {
     case 'permission':
-      return <PermissionCard key={request.id} kind={kind} busy={busy} answer={answer} allow={kind.tool === 'run_command' && !kind.managedCommand ? undefined : allowFor} />
+      return <PermissionCard key={request.id} kind={kind} busy={busy} answer={answer} allow={kind.everyTime || (kind.tool === 'run_command' && !kind.managedCommand) ? undefined : allowFor} />
     case 'question':
       return <QuestionCard kind={kind} busy={busy} answer={answer} />
     case 'plan':
@@ -47,8 +47,8 @@ function PermissionCard({ kind, busy, answer, allow }: CardProps<'permission'>) 
       <p>
         Allow <strong>{kind.tool}</strong> <span className="mono">{kind.summary}</span>?
       </p>
-      <details open={kind.tool === 'run_command'}>
-        <summary className="muted">Input</summary>
+      <details open={kind.tool === 'run_command' || kind.everyTime}>
+        <summary className="muted">{kind.everyTime ? 'Details' : 'Input'}</summary>
         <pre>{prettyJSON(kind.inputJSON)}</pre>
       </details>
       {kind.managedCommand && (

@@ -239,6 +239,17 @@ Within one agent turn, three failures of the same trimmed command block further 
 
 The Performance panel uses entry timestamps and CLI usage events. Active time is the sum of turns, excluding idle gaps. Outstanding input requests take precedence over tools, and concurrent tools occupy one interval. The chart caps reported model time at the remaining active time because some CLIs include tool waits. Unattributed time includes calls whose usage hasn't arrived. The delay count flags command text, including historical native shell calls, without claiming the delays actually ran. Updates stay in the renderer.
 
+### 4.5 GitHub
+
+Commands never get a GitHub login: the sandbox closes Keychain, `~/.config` and `~/.ssh`, and allowing network doesn't change that. Instead, a main agent that can write has the `github` tool (T92), and agentd does the work itself, outside the sandbox (`src/agentd/github.ts`). It can push the branch checked out in the agent's folder, open a pull request from it, and merge a pull request in the project's repository. Pushing uses your git login. Pull requests use the GitHub CLI (`gh`), which you install and sign in to. The repository is the project's `origin`, which must be on github.com.
+
+Every call waits for you on a card of its own. No session grant covers it, including “Allow all this session”. An approval covers only what the card shows:
+- **Push** sends the commit on the card, even if the agent moves the branch meanwhile, and never by force.
+- **Open a pull request** is refused until GitHub has the branch's last commit.
+- **Merge** names the head commit, so GitHub refuses it if the branch has moved. A card says so when GitHub doesn't call the pull request ready, for example because a check failed.
+
+Git runs in your project folder, whose config the sandbox can't change, and without hooks. `core.hooksPath` may point into the project, such as `.husky`, and an agent could change those scripts to run outside the sandbox with your login. So your `pre-push` checks don't run, and Git LFS files aren't uploaded.
+
 ## 5. Data model (SQLite)
 
 | Table | Key columns |

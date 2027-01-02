@@ -193,7 +193,7 @@ export interface FileDiff {
 }
 
 export type RequestKind =
-  | { type: 'permission'; tool: string; summary: string; inputJSON: string; managedCommand?: boolean }
+  | { type: 'permission'; tool: string; summary: string; inputJSON: string; managedCommand?: boolean; /** Can't be allowed for the session. */ everyTime?: boolean }
   | { type: 'question'; questions: Question[] }
   /** Markdown plan text. */
   | { type: 'plan'; plan: string }
