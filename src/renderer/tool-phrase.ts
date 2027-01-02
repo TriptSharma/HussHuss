@@ -59,6 +59,7 @@ const APP_TOOLS: Record<string, (i: Input, name: (id: unknown) => string) => Phr
   transfer_task: (i, name) => ({ text: `Transferred a task to ${name(i.agent_id)}` }),
   list_tasks: () => ({ text: 'Checked the task list' }),
   run_command: (i) => ({ text: 'Shell', detail: str(i.command) }),
+  github: (i) => ({ text: 'GitHub', detail: i.action === 'push' ? 'push' : i.action === 'merge_pull_request' ? `merge pull request #${Number(i.number)}` : `open pull request ${str(i.title) ?? ''}`.trim() }),
   ask_user: (i) => ({ text: 'Asked you', detail: str(i.question) }),
 }
 

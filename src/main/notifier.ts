@@ -26,7 +26,7 @@ export interface NotifierHooks {
 }
 
 /** What a permission is for, by the tool names Claude Code and Codex use. */
-const ASKS_TO: Record<string, string> = { Bash: 'run a command', commandExecution: 'run a command', Edit: 'change files', Write: 'change files', MultiEdit: 'change files', NotebookEdit: 'change files', fileChange: 'change files' }
+const ASKS_TO: Record<string, string> = { Bash: 'run a command', commandExecution: 'run a command', Edit: 'change files', Write: 'change files', MultiEdit: 'change files', NotebookEdit: 'change files', fileChange: 'change files', github: 'use GitHub' }
 
 /** At most this many options become buttons; a longer question is answered in the app. */
 const BUTTONS = 4

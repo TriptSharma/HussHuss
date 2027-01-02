@@ -65,6 +65,8 @@ Click **Check again** once the fix is done. You need one CLI that works, not all
 
 Then click **New chat**, pick a project folder (a git repository), and say what you want done.
 
+**To use GitHub,** ask the main agent to push, open a pull request or merge one. You approve each on a card, and agents never get your login. The project's `origin` must be on github.com. Pushing uses your git login; pull requests need the [GitHub CLI](https://cli.github.com): `brew install gh`, then `gh auth login`. Hooks don't run on these pushes, and Git LFS files aren't uploaded.
+
 ## Updates
 
 HussHuss checks for a new version of itself, and of Claude Code, Codex and Antigravity, when it starts, every 12 hours, and from **HussHuss › Check for Updates…**. An update shows at the foot of the sidebar; a CLI's update also shows on its line in **Setup…**.

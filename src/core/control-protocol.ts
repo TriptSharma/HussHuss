@@ -36,6 +36,27 @@ export const RUN_COMMAND = {
   },
 } as const
 
+/** For a main agent that can write: agentd runs it outside the sandbox, once the user allows that one call. */
+const GITHUB = {
+  name: 'github',
+  description:
+    "Push your branch to GitHub, open a pull request from it, or merge a pull request, with the user's login, which run_command doesn't have. The user approves every call on a card. " +
+    'Use it only when the user asked for that step. Commit first: push sends your branch\'s last commit, never by force. Push before create_pull_request.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      action: { type: 'string', enum: ['push', 'create_pull_request', 'merge_pull_request'] },
+      title: { type: 'string', description: 'create_pull_request: its title.' },
+      body: { type: 'string', description: 'create_pull_request: its description, in Markdown.' },
+      base: { type: 'string', description: "create_pull_request: the branch to merge into. Default: the repository's default branch." },
+      number: { type: 'integer', minimum: 1, description: 'merge_pull_request: which one.' },
+      method: { type: 'string', enum: ['merge', 'squash', 'rebase'], description: 'merge_pull_request: default merge.' },
+    },
+    required: ['action'],
+    additionalProperties: false,
+  },
+} as const
+
 export const TOOLS = [
   {
     name: 'spawn_agent',
@@ -243,10 +264,10 @@ export interface CliChoice {
 }
 
 /** The tools with spawn_agent's CLIs and models filled in from what agentd has installed (T63). */
-export function toolsFor(clis: CliChoice[], commands = false): object[] {
+export function toolsFor(clis: CliChoice[], commands = false, github = false): object[] {
   const choices = clis.map((c) => `${c.kind} (${c.label})`).join(', ')
   const models = clis.map((c) => (c.models ? `${c.label}: ${c.models.map((m) => `${m.id}, ${m.note}`).join('; ')}.` : `${c.label}: any model name it accepts.`)).join(' ')
-  const tools = commands ? [...TOOLS, RUN_COMMAND] : TOOLS
+  const tools = [...TOOLS, ...(commands ? [RUN_COMMAND] : []), ...(github ? [GITHUB] : [])]
   return tools.map((tool) =>
     tool.name !== 'spawn_agent'
       ? tool
